@@ -23,6 +23,7 @@ Every raw item has its platform ID. A task from a ticket, review request, PR or 
 
 - A source that was not read completely opens and closes nothing. Missing data is never evidence.
 - Structured items close on their live state. What you closed or dropped returns only when the source changes.
+- A review requested in a repository that is not synced opens from GitHub's notification email and closes on its Merged or Closed email. Your own review sends no email, so it needs a tick.
 - Reviews and QA asked for in messages close when every PR or issue they name is finished. A bare `#N` in the title blocks this, because numbers repeat across repositories.
 - Other asks close when a message proves it, by a tick, or with `close`.
 

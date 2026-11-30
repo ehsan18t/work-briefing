@@ -471,6 +471,7 @@ def _check_dismissed(
     known = set(items)
     # Code opens tasks only for my tickets: someone else's tracks nothing of mine.
     tracked = {ref for ref, p in items.items() if "key" not in p or p.get("mine")}
+    tracked |= {r.lower() for t in tasks.values() if t["source_id"] for r in t["refs"]}
     for n, e in enumerate(entries or [], start=1):
         where = f"dismissed[{n}]"
         if not isinstance(e, dict) or e.get("a") not in aliases:

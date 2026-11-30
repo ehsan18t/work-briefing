@@ -13,6 +13,10 @@ from core.groups import find_refs
 
 RSVP_DAYS = 7
 _DEADLINE_RE = re.compile(r"\b(freeze|deadline|release|cut-?off)\b", re.IGNORECASE)
+_MAIL_SENDER_RE = re.compile(r"<notifications@github\.com>\s*$", re.IGNORECASE)
+_REQUEST_RE = re.compile(r"@([\w-]+) requested your review on:\s*([\w.-]+/[\w.-]+)#(\d+)\s+(.+)")
+_STATE_RE = re.compile(r"(Merged|Closed|Reopened) #(\d+)\b")
+_PR_URL_RE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 _KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
 
 
@@ -131,6 +135,48 @@ def _github(
     return wanted, closed
 
 
+def _project(title: str, config: dict[str, Any]) -> str:
+    known = {str(p.get("shorthand") or "").upper() for p in config.get("projects") or []}
+    return next((k.split("-")[0] for k in _KEY_RE.findall(title) if k.split("-")[0] in known), "General")
+
+
+def _mail_reviews(
+    mails: list[dict[str, Any]], config: dict[str, Any]
+) -> tuple[dict[str, Wanted], dict[str, str]]:
+    """Reviews requested in repositories that are not synced, from GitHub's notification emails."""
+    github = config.get("github") or {}
+    repos = (github.get("repos") or []) if github.get("enabled", False) else []
+    synced = {str(r.get("repo", "") if isinstance(r, dict) else r).strip().lower() for r in repos}
+    wanted: dict[str, Wanted] = {}
+    closed: dict[str, str] = {}
+    for row in sorted(mails, key=lambda r: r["item_timestamp"]):
+        sender, body = row["payload"].get("from") or "", (row["payload"].get("body") or "").strip()
+        if not _MAIL_SENDER_RE.search(sender):
+            continue
+        if m := _REQUEST_RE.match(body):
+            login, repo, number, title = m.groups()
+            source_id = f"review:{repo}#{number}"
+            if repo.lower() in synced:
+                continue
+            title = title.strip().removesuffix(".")
+            author = sender.split("<")[0].strip().strip('"') or login
+            wanted[source_id] = Wanted(
+                source_id, "review", clear_title(title, title), f"https://github.com/{repo}/pull/{number}",
+                _project(title, config), row["source_key"], row["item_timestamp"], "github",
+                [f"{repo}#{number}".lower(), *_KEY_RE.findall(title)], waiting=author,
+                facts={"pr": f"{repo.split('/')[-1]} #{number}", "author": author},
+            )
+            closed.pop(source_id, None)
+        elif (m := _STATE_RE.match(body)) and (url := _PR_URL_RE.search(body)) and url.group(2) == m.group(2):
+            source_id = f"review:{url.group(1)}#{url.group(2)}"
+            if url.group(1).lower() in synced:
+                continue
+            closed.pop(source_id, None)
+            if m.group(1) != "Reopened":
+                closed[source_id] = m.group(1).lower()
+    return {k: w for k, w in wanted.items() if k not in closed}, closed
+
+
 def _rsvp(events: list[dict[str, Any]], now: datetime) -> tuple[dict[str, Wanted], dict[str, str]]:
     wanted: dict[str, Wanted] = {}
     closed: dict[str, str] = {}
@@ -172,7 +218,9 @@ def sync_structured(
     jira_w, jira_c = _jira(db.get_raw_items("jira"), prs, handed_off)
     # Without a fresh Jira read the ticket's line cannot show the PR's problems.
     tickets = {w.refs[0] for w in jira_w.values()} if "jira" in fresh else set()
+    mail_w, mail_c = _mail_reviews(db.get_raw_items("gmail"), config)
     for name, (w, c) in (
+        ("gmail", (mail_w, mail_c)),
         ("jira", (jira_w, jira_c)),
         ("github", _github(prs, tickets, About(db))),
         ("calendar", _rsvp(db.get_raw_items("calendar"), now)),
@@ -230,7 +278,8 @@ def sync_structured(
                     "outcome = ? WHERE id = ?", (stamp, reason, row["id"]),
                 )
                 log.append(f"{row['id']} closed ({reason}): {row['title']}")
-        _close_asks(conn, db, log, stamp, fresh)
+        finished = {s.removeprefix("review:").lower() for s in mail_c} if "gmail" in fresh else set()
+        _close_asks(conn, db, log, stamp, fresh, finished)
         if log:
             db.log_undo_point(conn, "sync", backup, {"changes": len(log)})
     if not log:
@@ -238,7 +287,7 @@ def sync_structured(
     return log
 
 
-def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: set[str]) -> None:
+def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: set[str], finished: set[str]) -> None:
     """Reviews and QA asked for in messages, once every PR or issue they name is finished."""
     prs = {
         f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r["payload"]
@@ -250,7 +299,7 @@ def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: s
         if t["kind"] == "review":
             refs = {r for r in refs if "#" in r}
             done = [
-                r in prs and (prs[r]["live_state"] in ("MERGED", "CLOSED") or prs[r]["my_review"] == "APPROVED")
+                r in finished or r in prs and (prs[r]["live_state"] in ("MERGED", "CLOSED") or prs[r]["my_review"] == "APPROVED")
                 for r in refs
             ]
         elif t["kind"] == "qa":

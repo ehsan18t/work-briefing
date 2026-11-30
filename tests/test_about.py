@@ -8,8 +8,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from connectors import jira
-from core import about, page, review
-from test_briefing import Base
+from core import about, extract, page, review
+from test_briefing import Base, iso
 
 
 class Descriptions(Base):
@@ -130,6 +130,69 @@ class OlderTickets(Base):
 
     def test_failed_extra_read_leaves_jira_complete(self):
         self.assertTrue(self.run_sync(fail=True)[0]["complete"])
+
+
+class MailedReviews(Base):
+    def mail(self, n, body, *, minutes=0, sender="Ana Lee <notifications@github.com>"):
+        self.item("gmail", f"gmail:{n}", {"from": sender, "subject": "s", "body": body}, when=iso(minutes=minutes - 60))
+
+    def request(self, n=1, **kw):
+        self.mail(n, "@ana requested your review on: Org/web#38 feat(ALP-95): build the overview.\n\n--\nReply", **kw)
+
+    def state(self, n, word, minutes):
+        self.mail(n, f"{word} #38 into main.\n--\nhttps://github.com/Org/web/pull/38#event-1", minutes=minutes)
+
+    def status(self):
+        self.sync("gmail")
+        row = self.by_source("review:Org/web#38")
+        return row and row["status"]
+
+    def test_request_opens_a_task_and_the_merge_closes_it(self):
+        self.request()
+        self.assertEqual(self.status(), "open")
+        t = self.by_source("review:Org/web#38")
+        self.assertEqual((t["title"], t["waiting_on_me"], t["project"]), ("Build the overview", "Ana Lee", "ALP"))
+        self.assertIn("[web #38](https://github.com/Org/web/pull/38)", page.build(self.db, self.config)[0])
+        self.state(2, "Merged", 1)
+        self.assertEqual(self.status(), "completed")
+        self.state(3, "Reopened", 2)
+        self.assertEqual(self.status(), "open")
+
+    def test_ticked_review_returns_only_when_asked_again(self):
+        self.request()
+        self.status()
+        self.db.close_tasks([self.by_source("review:Org/web#38")["id"]])
+        self.assertEqual(self.status(), "completed")
+        self.request(2, minutes=5)
+        self.assertEqual(self.status(), "open")
+
+    def test_synced_repositories_and_other_senders_open_nothing(self):
+        self.request(sender="notifications@github.com <x@example.com>")
+        self.assertIsNone(self.status())
+        self.config["github"] = {"enabled": True, "repos": [{"repo": "org/WEB"}]}
+        self.request(2)
+        self.assertIsNone(self.status())
+
+    def test_unread_gmail_changes_nothing(self):
+        self.request()
+        self.sync("github", "jira", "calendar")
+        self.assertIsNone(self.by_source("review:Org/web#38"))
+
+    def test_message_ask_for_the_same_pr_closes_with_it(self):
+        ask = self.add_task(kind="review", title="Review the overview", refs=["Org/web#38"])
+        self.request()
+        self.state(2, "Merged", 1)
+        self.status()
+        self.assertEqual(self.db.get_task_status_map()[ask["id"]], "completed")
+
+    def test_mailed_review_is_proof_that_an_ask_is_tracked(self):
+        self.request()
+        self.status()
+        tasks = {t["id"]: t for t in self.db.get_tasks()}
+        errors = []
+        entry = {"a": "c1", "why": "tracked_by_code", "proof": "Org/web#38"}
+        self.assertEqual(extract._check_dismissed(self.db, [entry], {"c1": "x"}, tasks, errors), {"c1"})
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":
