@@ -132,6 +132,8 @@ def _rsvp(events: list[dict[str, Any]], now: datetime) -> tuple[dict[str, Wanted
         p = row["payload"]
         source_id = f"rsvp:{row['thread_id'] or row['source_key']}"
         start = localtime.parse_iso(row["item_timestamp"])
+        # Per occurrence, a dropped series would return every week.
+        token = f"{p.get('title')}|{localtime.to_local(row['item_timestamp']):%H:%M}" if row["thread_id"] else p.get("start", "")
         pending = (
             p.get("my_rsvp") == "needsAction"
             and p.get("status") != "cancelled"
@@ -143,7 +145,7 @@ def _rsvp(events: list[dict[str, Any]], now: datetime) -> tuple[dict[str, Wanted
             closed[source_id] = "answered, cancelled or over"
         elif source_id not in wanted:
             wanted[source_id] = Wanted(
-                source_id, "rsvp", p["title"], p.get("link") or "", "General", p["start"],
+                source_id, "rsvp", p["title"], p.get("link") or "", "General", token,
                 row["item_timestamp"], "calendar", due=row["item_timestamp"],
             )
     return wanted, {k: v for k, v in closed.items() if k not in wanted}
@@ -160,7 +162,8 @@ def sync_structured(
     statuses = config.get("jira", {}).get("handed_off_statuses", ["QA"])
     handed_off = {str(s).lower() for s in statuses}
     jira_w, jira_c = _jira(db.get_raw_items("jira"), prs, handed_off)
-    tickets = {w.refs[0] for w in jira_w.values()}
+    # Without a fresh Jira read the ticket's line cannot show the PR's problems.
+    tickets = {w.refs[0] for w in jira_w.values()} if "jira" in fresh else set()
     for name, (w, c) in (
         ("jira", (jira_w, jira_c)),
         ("github", _github(prs, tickets)),
@@ -194,14 +197,16 @@ def sync_structured(
                 row["closed_by"] != "me" or row["closed_token"] != w.token
             )
             status = "open" if reopen else row["status"]
-            due = row["due_date"] if row["facts"].get("my_due") else w.due
-            if row["facts"].get("my_due"):
-                facts["my_due"] = True
+            known = {} if reopen else {k: True for k in ("my_due", "ai_due", "ai_waiting") if row["facts"].get(k)}
+            facts |= known
+            due = row["due_date"] if known.get("my_due") or known.get("ai_due") else w.due
+            waiting = row["waiting_on_me"] if known.get("ai_waiting") else w.waiting
+            seen = max(row["last_activity"], w.seen)
             conn.execute(
                 "UPDATE tasks SET title = ?, link = ?, project = ?, due_date = ?, waiting_on_me = ?, "
                 "refs_json = ?, facts_json = ?, last_activity = ?, status = ?, updated_at = ? WHERE id = ?",
-                (row["title"] if row["user_title"] else w.title, w.link, w.project, due, w.waiting,
-                 json.dumps(w.refs), json.dumps(facts), w.seen, status, stamp, row["id"]),
+                (row["title"] if row["user_title"] else w.title, w.link, w.project, due, waiting,
+                 json.dumps(w.refs), json.dumps(facts), seen, status, stamp, row["id"]),
             )
             if reopen:
                 conn.execute(

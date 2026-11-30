@@ -619,7 +619,7 @@ class Page(Base):
         self.render()
         text = (self.root / "briefings" / "LATEST.md").read_text(encoding="utf-8")
         self.assertIn("## Still relevant?", text)
-        shown = page._DUE_RE.search(next(l for l in text.splitlines() if l.endswith(t["id"]))).group(1)
+        shown = page.short_day(day(-40), weekday=False)
         self.edit(lambda x: x.replace(f"due {shown}", f"due {day(3)}"))
         self.assertEqual(self.db.get_tasks()[0]["due_date"], day(3))
 
@@ -628,8 +628,9 @@ class Page(Base):
         with self.db.connect() as c:
             c.execute("UPDATE tasks SET due_date = ?", (day(-40),))
         self.render()
-        log = self.edit(lambda x: page._DUE_RE.sub(" · due whenever", x))
-        self.assertIn("not understood", log[0])
+        shown = page.short_day(day(-40), weekday=False)
+        log = self.edit(lambda x: x.replace(f"due {shown}", "due whenever"))
+        self.assertIn("is not a date", log[0])
 
     def test_dates(self):
         for text, want in (("5 Dec", "2026-12-05"), ("Mon 7 Dec", "2026-12-07"), ("3 Jan", "2027-01-03"),

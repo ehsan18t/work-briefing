@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from connectors.chat import load_chat_users
 from core import localtime
@@ -146,10 +146,22 @@ def fit_chunk(
             break
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO batches(id, aliases_json, created_at) VALUES (?, ?, ?)",
-            (base, json.dumps(aliases), utc_now_iso()),
+            "INSERT INTO batches(id, aliases_json, versions_json, created_at) VALUES (?, ?, ?, ?)",
+            (base, json.dumps(aliases), json.dumps(_versions(conn, aliases.values())), utc_now_iso()),
         )
     return base, prompt
+
+
+def _versions(conn: Any, sources: Iterable[str]) -> dict[str, str]:
+    out = {}
+    for source in sources:
+        if source.startswith("transcript:"):
+            sql, key = "SELECT modified_time FROM transcripts WHERE file_id = ?", source.split(":", 1)[1]
+        else:
+            sql, key = "SELECT modified_token FROM raw_items WHERE source_key = ?", source
+        row = conn.execute(sql, (key,)).fetchone()
+        out[source] = row[0] if row else ""
+    return out
 
 
 def get_batch(db: WorkspaceDB, batch_id: str) -> dict[str, str]:
@@ -210,6 +222,7 @@ def check(
     good: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
     tasks = {t["id"]: t for t in db.get_tasks()}
     used: set[str] = set()
+    rejected: set[str] = set()
 
     for section in SECTIONS:
         entries = data.get(section) or []
@@ -222,7 +235,8 @@ def check(
                 errors.append(f"{where} must be an object.")
                 continue
             entry = dict(raw)
-            evidence = [str(a) for a in entry.get("evidence") or [] if isinstance(a, str)]
+            listed = entry.get("evidence")
+            evidence = [a for a in listed if isinstance(a, str)] if isinstance(listed, list) else []
             unknown = [a for a in evidence if a not in aliases]
             if unknown:
                 errors.append(f"{where}: unknown aliases {unknown}.")
@@ -237,8 +251,14 @@ def check(
                 problem = "title is missing."
             elif section == "new_tasks" and entry.get("kind") not in KINDS:
                 problem = f"kind must be one of {KINDS}."
-            elif section in ("updates", "resolved", "reopened") and entry.get("id") not in tasks:
+            elif section in ("updates", "resolved", "reopened") and (
+                not isinstance(entry.get("id"), str) or entry["id"] not in tasks
+            ):
                 problem = f"unknown task id '{entry.get('id')}'."
+            elif section == "updates" and tasks[entry["id"]]["status"] in CLOSED_STATUSES:
+                problem = f"{entry['id']} is closed. Use reopened, or new_tasks for a new ask."
+            elif section == "reopened" and tasks[entry["id"]]["source_id"]:
+                problem = f"{entry['id']} is tracked by code and cannot be reopened here."
             elif section == "resolved" and tasks[entry["id"]]["source_id"]:
                 problem = f"{entry['id']} is tracked by code and cannot be resolved here."
             elif section == "resolved" and entry.get("outcome") not in ("done", "cancelled"):
@@ -248,6 +268,7 @@ def check(
             elif section == "waiting_on_others" and not (entry.get("who") and entry.get("what")):
                 problem = "who and what are required."
             if problem:
+                rejected.update(known)
                 errors.append(f"{where}: {problem}")
                 continue
 
@@ -266,7 +287,7 @@ def check(
                     entry["due"] = None
             if not entry.get("due"):
                 entry["due_quote"] = ""
-            refs = entry.get("refs") or []
+            refs = entry.get("refs") if isinstance(entry.get("refs"), list) else []
             entry["refs"] = sorted(find_refs(" ".join(str(r) for r in refs)))
             good[section].append(entry)
             used.update(known)
@@ -282,6 +303,7 @@ def check(
         if not isinstance(listed, list):
             errors.append(f"ignored.{reason} must be a list of aliases.")
             continue
+        listed = [a if isinstance(a, str) else str(a) for a in listed]
         unknown = [a for a in listed if a not in aliases]
         if unknown:
             errors.append(f"ignored.{reason}: unknown aliases {unknown[:10]}.")
@@ -290,7 +312,8 @@ def check(
     missing = sorted(set(aliases) - used, key=lambda a: (a[0], int(a[1:])))
     if missing:
         errors.append(f"{len(missing)} alias(es) not accounted for: {', '.join(missing)}.")
-    good["_used"] = [{"aliases": used}]
+    # A message behind a rejected entry stays pending even if another entry also cites it.
+    good["_used"] = [{"aliases": used - rejected}]
     return good, errors
 
 
@@ -335,21 +358,25 @@ def _source_time(db: WorkspaceDB, source: str) -> str:
 
 
 def _merge_target(
-    entry: dict[str, Any], tasks: list[dict[str, Any]], linked: dict[str, list[str]]
+    entry: dict[str, Any], tasks: list[dict[str, Any]], linked: dict[str, list[str]], taken: set[str]
 ) -> dict[str, Any] | None:
-    ids = {tid for s in entry["sources"] for tid in linked.get(s, [])}
-    for t in tasks:
-        if t["id"] in ids and t["kind"] == entry["kind"]:
-            return t
+    """An open task this ask repeats. One source can hold several asks, so each is used once."""
+    # A meeting doc grows: sharing it says nothing about being the same ask.
+    ids = {
+        tid for s in entry["sources"] if not s.startswith("transcript:") for tid in linked.get(s, [])
+    }
     refs = set(entry["refs"])
     for t in tasks:
-        if (
+        if t["status"] in CLOSED_STATUSES or t["kind"] != entry["kind"] or t["id"] in taken:
+            continue
+        same_title = _normal(t["title"]) == _normal(str(entry["title"]))
+        same_refs = (
             refs
-            and t["status"] not in CLOSED_STATUSES
-            and t["kind"] == entry["kind"]
             and entry["kind"] in ("review", "qa")
             and refs == {r if "#" not in r else r.lower() for r in t["refs"]}
-        ):
+        )
+        shares = any(s in linked and t["id"] in linked[s] for s in entry["sources"])
+        if t["id"] in ids or same_refs or (same_title and shares):
             return t
     return None
 
@@ -368,7 +395,7 @@ def apply(
     report = Report(skipped=errors)
     used: set[str] = good.pop("_used")[0]["aliases"]
     report.unprocessed = len(aliases) - len(used)
-    listed = {a for v in (data.get("ignored") or {}).values() if isinstance(v, list) for a in v if a in aliases} if isinstance(data.get("ignored"), dict) else set()
+    listed = {a for v in (data.get("ignored") or {}).values() if isinstance(v, list) for a in v if isinstance(a, str) and a in aliases} if isinstance(data.get("ignored"), dict) else set()
     report.ignored = len(listed)
 
     tasks = db.get_tasks()
@@ -376,8 +403,22 @@ def apply(
     linked = db.get_source_to_task_map()
     times = {s: _source_time(db, s) for s in aliases.values()}
     prepared = []
+    taken: set[str] = set()
+    by_refs: dict[tuple[str, str], dict[str, Any]] = {}
     for entry in good["new_tasks"]:
-        target = _merge_target(entry, tasks, linked)
+        target = _merge_target(entry, tasks, linked, taken)
+        if target is not None:
+            taken.add(target["id"])
+        elif entry["refs"] and entry["kind"] in ("review", "qa"):
+            twin = by_refs.setdefault((entry["kind"], "|".join(entry["refs"])), entry)
+            if twin is not entry:
+                twin["sources"] = list(dict.fromkeys(twin["sources"] + entry["sources"]))
+                for key in ("waiting", "due"):
+                    if entry.get(key) and not twin.get(key):
+                        twin[key] = entry[key]
+                        if key == "due":
+                            twin["due_quote"] = entry["due_quote"]
+                continue
         first = entry["sources"][0]
         prepared.append((entry, target, source_link(db, first), _origin(db, first)))
     note_links = {s: source_link(db, s) for s in aliases.values()}
@@ -397,17 +438,20 @@ def apply(
             t = by_id[tid]
             t["sources"] = list(dict.fromkeys(t["sources"] + entry["sources"]))
             t["last_activity"] = max([t["last_activity"], *(times[s] for s in entry["sources"])])
-            if entry.get("due"):
+            # A date I wrote on the page wins, and an invite's date is its start.
+            if entry.get("due") and not t["facts"].get("my_due") and t["kind"] != "rsvp":
                 t["due_date"], t["due_quote"] = entry["due"], entry["due_quote"]
+                t["facts"]["ai_due"] = True
             if entry.get("waiting"):
                 t["waiting_on_me"] = str(entry["waiting"])
+                t["facts"]["ai_waiting"] = True
             if entry.get("impact") not in (None, "none"):
                 t["impact"] = entry["impact"]
             conn.execute(
                 "UPDATE tasks SET sources_json = ?, last_activity = ?, due_date = ?, due_quote = ?, "
-                "waiting_on_me = ?, impact = ?, updated_at = ? WHERE id = ?",
+                "waiting_on_me = ?, impact = ?, facts_json = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(t["sources"]), t["last_activity"], t["due_date"], t["due_quote"],
-                 t["waiting_on_me"], t["impact"], now, tid),
+                 t["waiting_on_me"], t["impact"], json.dumps(t["facts"]), now, tid),
             )
 
         for entry, target, link, origin in prepared:
@@ -457,17 +501,21 @@ def apply(
             report.reopened.append(f"{entry['id']} {t['title']}")
 
         def note(prefix: str, kind: str, title: str, entry: dict[str, Any], who: str, link: str) -> None:
-            # The same URL shared twice, or an edited message, is one note.
+            if kind == "waiting":
+                same = ("who = ? AND title = ? AND closed_at IS NULL", (who, title))
+            elif kind == "learning" and entry.get("url"):
+                same = ("link = ?", (link,))
+            else:
+                same = ("title = ? AND link = ?", (title, link))
             if conn.execute(
-                "SELECT 1 FROM notes WHERE type = ? AND (title = ? OR (link = ? AND link != '' "
-                "AND title = ?))", (kind, title, link, title)
+                f"SELECT 1 FROM notes WHERE type = ? AND {same[0]}", (kind, *same[1])
             ).fetchone():
                 return
             conn.execute(
                 "INSERT INTO notes (id, type, title, who, due, link, sources_json, first_seen) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (db.allocate_note_id(conn, prefix), kind, title, who, entry.get("due"), link,
-                 json.dumps(entry["sources"]), max(times[s] for s in entry["sources"])),
+                 json.dumps(entry["sources"]), now),
             )
             report.notes += 1
 
@@ -480,16 +528,22 @@ def apply(
             note("W", "waiting", str(entry["what"]).strip(), entry, str(entry["who"]),
                  note_links[entry["sources"][0]])
 
+        # Content that changed after the export has not been seen by the AI.
+        versions = json.loads(
+            conn.execute("SELECT versions_json FROM batches WHERE id = ?", (batch_id,)).fetchone()[0]
+        )
         for source in {aliases[a] for a in used}:
             if source.startswith("transcript:"):
                 conn.execute(
-                    "UPDATE transcripts SET status = 'bundled', exported_batch_id = ? WHERE file_id = ?",
-                    (batch_id, source.split(":", 1)[1]),
+                    "UPDATE transcripts SET status = 'bundled', exported_batch_id = ? "
+                    "WHERE file_id = ? AND status = 'extracted' AND modified_time = ?",
+                    (batch_id, source.split(":", 1)[1], versions[source]),
                 )
             else:
                 conn.execute(
-                    "UPDATE raw_items SET processed = 1, exported_batch_id = ? WHERE source_key = ?",
-                    (batch_id, source),
+                    "UPDATE raw_items SET processed = 1, exported_batch_id = ? "
+                    "WHERE source_key = ? AND modified_token = ?",
+                    (batch_id, source, versions[source]),
                 )
         conn.execute(
             "INSERT INTO patch_logs (batch_id, applied_at, backup_path, patch_yaml, summary_json) "

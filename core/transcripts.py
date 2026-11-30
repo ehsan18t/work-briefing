@@ -58,7 +58,7 @@ def parse_extraction(raw_text: str, expected_id: str | None = None) -> tuple[str
     body = next((b for b in reversed(blocks) if re.search(r"^file_id\s*:", b, re.M)), raw_text)
     try:
         data = yaml.safe_load(body)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
         raise TranscriptError(f"Invalid transcript YAML:\n{exc}") from exc
     if not isinstance(data, dict) or not data.get("file_id"):
         raise TranscriptError("Transcript extraction must be a YAML mapping with a 'file_id'.")
@@ -77,14 +77,15 @@ def dump_extraction(data: dict[str, Any]) -> str:
 
 
 def merge_extractions(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    if len(parts) == 1:
+        return parts[0]
     merged = dict(parts[0])
     for name in LIST_FIELDS:
         seen: dict[str, Any] = {}
         for part in parts:
             for entry in part[name]:
                 # Overlapping parts repeat an entry word for word.
-                label = entry.get("quote") or entry.get("item") if isinstance(entry, dict) else entry
-                seen.setdefault(str(label or entry).strip().lower(), entry)
+                seen.setdefault(str(entry).strip().lower(), entry)
         merged[name] = list(seen.values())
     merged["summary"] = " ".join(str(p.get("summary") or "").strip() for p in parts).strip()
     return merged

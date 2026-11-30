@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import app
+from core import extract, groups, models, page, ranking, transcripts
+from core.db import WorkspaceDB
+from core.llm import LLMResult
+from test_briefing import Base, day, iso, localtime
+
+
+class Extraction(Base):
+    def meeting(self, when="2026-11-30T10:00:00Z", text="a"):
+        self.db.upsert_transcript("F", "Sync", when, "raw")
+        self.db.save_transcript_extraction("F", text)
+
+    def apply(self, batch_id, salvage=False, **sections):
+        return extract.apply(self.db, self.config, self.reply(batch_id, **sections), salvage=salvage)
+
+    def titles(self, where="1=1"):
+        return sorted(t["title"] for t in self.db.get_tasks(where))
+
+    def test_running_meeting_doc_adds_new_asks(self):
+        self.meeting()
+        self.apply(self.batch()[0], new_tasks=[self.ask(title="One", evidence=["m1"])])
+        self.meeting("2026-12-01T10:00:00Z", "b")
+        self.apply(self.batch()[0], new_tasks=[self.ask(title=t, evidence=["m1"]) for t in ("One", "Two", "Three")])
+        self.assertEqual(self.titles(), ["One", "Three", "Two"])
+
+    def test_second_ask_in_an_edited_message(self):
+        key = self.chat(1, "a")
+        self.apply(self.batch()[0], new_tasks=[self.ask(title="One")])
+        self.edit_message(key, "a and b")
+        self.apply(self.batch()[0], new_tasks=[self.ask(title="One"), self.ask(title="Two")])
+        self.assertEqual(self.titles(), ["One", "Two"])
+
+    def edit_message(self, key, text, token="2"):
+        self.db.upsert_raw_item(source_key=key, source_type="chat", item_timestamp=iso(), modified_token=token,
+                                payload={"text": text, "sender": "Ana"}, thread_id="t", container="Team (SPACE)")
+
+    def test_ask_matching_a_closed_task_is_new(self):
+        key = self.chat(1, "a")
+        self.apply(self.batch()[0], new_tasks=[self.ask(title="One")])
+        self.db.close_tasks(["T-001"])
+        self.edit_message(key, "b")
+        self.apply(self.batch()[0], new_tasks=[self.ask(title="Two")])
+        self.assertEqual(self.titles("status = 'open'"), ["Two"])
+
+    def test_update_of_a_closed_task_is_rejected(self):
+        self.add_task()
+        self.db.close_tasks(["T-001"])
+        self.chat(1, "again")
+        with self.assertRaisesRegex(extract.PatchError, "Use reopened"):
+            self.apply(self.batch()[0], updates=[{"id": "T-001", "evidence": ["c1"]}])
+
+    def test_salvage_keeps_evidence_of_rejected_entries_pending(self):
+        key = self.chat(1, "a")
+        self.apply(self.batch()[0], salvage=True, new_tasks=[self.ask(kind="bad")], ignored={"chatter": ["c1"]})
+        self.assertEqual([i.source_key for g in groups.build_groups(self.db) for i in g.items], [key])
+
+    def test_stale_export_does_not_hide_an_edit(self):
+        key = self.chat(1, "a")
+        bid, _ = self.batch()
+        self.edit_message(key, "edited")
+        self.apply(bid, ignored={"chatter": ["c1"]})
+        self.assertEqual(len(groups.build_groups(self.db)), 1)
+
+    def test_stale_export_does_not_bundle_a_newer_doc(self):
+        self.meeting()
+        bid, _ = self.batch()
+        self.db.upsert_transcript("F", "Sync", "2026-12-02T10:00:00Z", "new")
+        self.apply(bid, ignored={"handled": ["m1"]})
+        self.assertEqual(len(self.db.get_pending_transcripts()), 1)
+
+    def test_two_people_can_promise_the_same_thing(self):
+        self.chat(1, "a")
+        both = [{"who": w, "what": "API keys", "evidence": ["c1"]} for w in ("Ana", "Bob", "Ana")]
+        self.assertEqual(self.apply(self.batch()[0], waiting_on_others=both).notes, 2)
+
+    def test_same_shared_url_is_one_note(self):
+        self.chat(1, "a")
+        fyi = [{"type": "learning", "title": t, "url": "https://v/1", "evidence": ["c1"]} for t in "ab"]
+        self.assertEqual(self.apply(self.batch()[0], fyi=fyi).notes, 1)
+
+    def test_repeated_announcement_is_shown_again(self):
+        for n in (1, 2):
+            self.chat(n, "freeze", thread=f"t{n}")
+            got = self.apply(self.batch()[0], fyi=[{"type": "announcement", "title": "Freeze", "evidence": ["c1"]}])
+            self.assertEqual(got.notes, 1)
+
+    def test_old_announcement_processed_late_is_shown(self):
+        self.chat(1, "x", when=iso(days=-6))
+        self.apply(self.batch()[0], fyi=[{"type": "announcement", "title": "Moved", "evidence": ["c1"]}])
+        self.assertIn("Moved", page.build(self.db, self.config)[0])
+
+    def test_same_refs_twice_in_one_reply(self):
+        for n in (1, 2):
+            self.chat(n, "x", thread=f"t{n}")
+        asks = [self.ask(kind="qa", refs=["ALP-5"], title=f"QA {n}", evidence=[f"c{n}"]) for n in (1, 2)]
+        self.apply(self.batch()[0], new_tasks=asks)
+        self.assertEqual([len(t["sources"]) for t in self.db.get_tasks()], [2])
+
+    def test_wrong_types_are_errors_not_crashes(self):
+        self.chat(1, "x")
+        bid, _ = self.batch()
+        for bad in (
+            {"new_tasks": [self.ask(evidence=5)]}, {"new_tasks": [self.ask(refs=5, kind="x")]},
+            {"ignored": {"chatter": [{}]}}, {"updates": [{"id": ["T"], "evidence": ["c1"]}]},
+        ):
+            with self.subTest(bad), self.assertRaises(extract.PatchError):
+                self.apply(bid, **bad)
+        self.apply(bid, salvage=True, ignored={"chatter": [{}]})
+
+    def test_distinct_items_with_the_same_quote_survive(self):
+        items = [{"task": t, "quote": "Sam: sure, will do"} for t in "ab"]
+        base = {k: [] for k in transcripts.LIST_FIELDS} | {"file_id": "F", "my_action_items": items}
+        for parts in ([base], [base, base]):
+            self.assertEqual(len(transcripts.merge_extractions(parts)["my_action_items"]), 2)
+
+    def test_impossible_yaml_date(self):
+        with self.assertRaises(transcripts.TranscriptError):
+            transcripts.parse_extraction('```yaml\nfile_id: "F"\nmeeting_date: 2026-02-30\n```')
+
+    def test_failing_transcript_does_not_stop_the_others(self):
+        for f in "AB":
+            self.db.upsert_transcript(f, f, iso(), "Ana: hi")
+        good = '```yaml\nfile_id: "B"\n```'
+        client = SimpleNamespace(
+            spec=models.load_profile(self.config)["transcript"],
+            generate=mock.Mock(side_effect=[RuntimeError("HTTP 400"), LLMResult(good)]),
+        )
+        self.config["storage"]["extracted_dir"] = str(self.root / "x")
+        with mock.patch("builtins.print"):
+            app.extract_pending_transcripts(self.db.get_pending_transcripts(), self.config, self.db, client, 0)
+        self.assertEqual(len(self.db.get_pending_transcripts()), 1)
+
+    def test_paid_reply_is_kept_when_the_retry_hits_the_limit(self):
+        for n in (1, 2):
+            self.chat(n, "x")
+        bid, prompt = self.batch()
+        client = SimpleNamespace(generate=mock.Mock(side_effect=[
+            LLMResult(self.reply(bid, new_tasks=[self.ask()])), models.DailyLimitReached("x")]))
+        with mock.patch("builtins.print"), self.assertRaises(models.DailyLimitReached):
+            app.process_chunk(prompt, self.config, self.db, client, 2)
+        self.assertEqual(len(self.db.get_tasks()), 1)
+
+
+class Sync(Base):
+    def test_ai_update_on_a_ticket_survives_sync(self):
+        self.issue()
+        self.sync()
+        tid = self.by_source("jira:ALP-1")["id"]
+        self.chat(1, "need ALP-1 by Friday")
+        bid, _ = self.batch()
+        extract.apply(self.db, self.config, self.reply(bid, updates=[
+            {"id": tid, "waiting": "Ana", "due": day(3), "due_quote": "by Friday", "evidence": ["c1"]}]))
+        self.sync()
+        t = self.by_source("jira:ALP-1")
+        self.assertEqual((t["waiting_on_me"], t["due_date"]), ("Ana", day(3)))
+
+    def test_dropped_series_does_not_return_each_week(self):
+        start = datetime.now(timezone.utc) + timedelta(hours=5)
+        for n in (0, 1):
+            when = (start + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            p = {"title": "Weekly", "status": "confirmed", "start": when, "end": when[:-4] + "59Z",
+                 "my_rsvp": "needsAction", "has_call": True}
+            self.item("calendar", f"calendar:p:{n}", p, when=when, thread="series")
+        self.sync()
+        self.db.close_tasks([self.by_source("rsvp:series")["id"]], status="cancelled")
+        with self.db.connect() as c:
+            c.execute("DELETE FROM raw_items WHERE source_key = 'calendar:p:0'")
+        self.sync()
+        self.assertEqual(self.by_source("rsvp:series")["status"], "cancelled")
+
+    def test_failing_pr_is_shown_when_jira_is_down(self):
+        self.issue()
+        self.pr(mine=True, ci_failing=True, title="ALP-1 x")
+        self.sync("github")
+        self.assertEqual(self.by_source("github:Org/api#7")["status"], "open")
+
+
+class Edits(Base):
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / "briefings" / "LATEST.md"
+
+    def make(self, **over):
+        t = self.add_task(title=over.pop("title", "Send report"))
+        for k, v in over.items():
+            with self.db.connect() as c:
+                c.execute(f"UPDATE tasks SET {k} = ? WHERE id = ?", (v, t["id"]))
+        page.render(self.db, self.config)
+        return t["id"]
+
+    def line(self, tid):
+        return next(l for l in self.path.read_text(encoding="utf-8").splitlines() if l.endswith(tid))
+
+    def edit(self, old, new):
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        self.path.write_text(text.replace(old, new), encoding="utf-8")
+        return page.apply_feedback(self.db)
+
+    def get(self, tid):
+        return self.db.get_tasks("id = ?", (tid,))[0]
+
+    def test_unbolded_title_changes_nothing_and_warns(self):
+        tid = self.make(due_date=day(0))
+        log = self.edit("**Send report**", "Send report final")
+        self.assertEqual(self.get(tid)["title"], "Send report")
+        self.assertIn("bold", log[0])
+
+    def test_due_inside_a_title(self):
+        for title in ("Ship · due Fri 4 Dec · beta", "due diligence report"):
+            with self.subTest(title):
+                tid = self.make(title=title, due_date=day(5))
+                shown = page.short_day(day(5))
+                line = self.line(tid)
+                head, tail = line.rsplit(f"due {shown}", 1)
+                self.edit(line, f"{head}due {day(9)}{tail}")
+                self.assertEqual((self.get(tid)["due_date"], self.get(tid)["title"]), (day(9), title))
+
+    def test_title_edited_to_look_like_a_date(self):
+        tid = self.make(due_date=day(5))
+        self.edit("**Send report**", "**due Fri 11 Dec**")
+        self.assertEqual((self.get(tid)["title"], self.get(tid)["due_date"]), ("due Fri 11 Dec", day(5)))
+
+    def test_date_edits_on_every_tier(self):
+        soon = page.short_day(day(6))
+        for due, old, new, want in (
+            (day(0), "**due today**", "**due tomorrow**", day(1)),
+            (day(-3), "**overdue 3d**", f"due {soon}", day(6)),
+            (day(-3), "**overdue 3d**", "**tomorrow**", day(1)),
+            (day(5) + "T17:00", f"due {page.short_day(day(5))} 5:00 PM", f"due {soon} 5:30 PM", day(6) + "T17:30"),
+            (day(20), f"due {page.short_day(day(20))}", f"due {soon} {day(6)[:4]}", day(6)),
+            (None, "· TASK ·", f"· TASK · due {soon} ·", day(6)),
+        ):
+            with self.subTest(old=old, new=new):
+                tid = self.make(due_date=due)
+                line = self.line(tid)
+                self.assertIn(old, line)
+                self.edit(line, line.replace(old, new))
+                self.assertEqual(self.get(tid)["due_date"], want)
+
+    def test_edits_are_not_applied_again_without_a_render(self):
+        tid = self.make()
+        self.make(title="Other")
+        self.edit(self.line(tid), self.line(tid).replace("[ ]", "[x]"))
+        with self.db.connect() as c:
+            c.execute("UPDATE tasks SET status = 'open' WHERE id = ?", (tid,))
+        self.edit("**Other**", "**Other two**")
+        self.assertEqual(self.get(tid)["status"], "open")
+        self.assertEqual(self.edit("## Schedule", "## My schedule"), [])
+
+    def test_ignored_edits_are_reported(self):
+        self.issue()
+        self.sync()
+        page.render(self.db, self.config)
+        self.assertIn("edit ignored", self.edit("**Fix login**", "**Mine**")[0])
+
+    def test_id_mentioned_elsewhere_is_reported(self):
+        tid = self.make()
+        self.make(title=f"After {tid}")
+        log = self.edit(self.line(tid) + "\n", "")
+        self.assertIn("not recognised", log[0])
+
+    def test_date_written_by_me_beats_a_message(self):
+        tid = self.make(due_date=day(5))
+        self.edit(f"due {page.short_day(day(5))}", f"due {day(9)}")
+        self.chat(1, "by Monday")
+        bid, _ = self.batch()
+        extract.apply(self.db, self.config, self.reply(bid, updates=[
+            {"id": tid, "due": day(2), "due_quote": "by Monday", "evidence": ["c1"]}]))
+        self.assertEqual(self.get(tid)["due_date"], day(9))
+
+    def test_failed_page_write_is_not_read_as_an_edit(self):
+        tid = self.make()
+        real = Path.write_text
+
+        def write(path, *a, **k):
+            if path.name == "LATEST.md":
+                raise PermissionError
+            return real(path, *a, **k)
+
+        with self.db.connect() as c:
+            c.execute("UPDATE tasks SET title = 'Renamed' WHERE id = ?", (tid,))
+        with mock.patch.object(Path, "write_text", write), self.assertRaises(PermissionError):
+            page.render(self.db, self.config)
+        page.apply_feedback(self.db)
+        self.assertFalse(self.get(tid)["user_title"])
+
+    def test_close_then_undo_keeps_page_edit(self):
+        a, b = self.make(title="A one"), self.make(title="B one")
+        text = self.path.read_text(encoding="utf-8")
+        self.path.write_text(text.replace("**B one**", "**B two**"), encoding="utf-8")
+        args = SimpleNamespace(all_suggested=False, task_ids=[a], cancel=False, outcome="x")
+        with mock.patch("builtins.print"):
+            app.cmd_close(args, self.config, self.db)
+            app.cmd_undo(args, self.config, self.db)
+        self.assertEqual((self.get(a)["status"], self.get(b)["title"]), ("open", "B two"))
+
+
+class Upgrade(Base):
+    def old_database(self):
+        with self.db.connect() as c:
+            c.execute("DROP INDEX idx_tasks_source_id")
+            for column in ("kind", "source_id", "link", "refs_json", "waiting_on_me", "impact", "due_quote", "first_seen",
+                           "last_activity", "user_title", "facts_json", "closed_by", "closed_token"):
+                c.execute(f"ALTER TABLE tasks DROP COLUMN {column}")
+            for name in ("notes", "pages", "batches"):
+                c.execute(f"DROP TABLE {name}")
+            c.execute("INSERT INTO tasks(id,title,category,due_date,sources_json,created_at,updated_at) VALUES"
+                      "('T-001','Old','action','end of sprint','[\"jira:ALP-1\"]','2026-02-01','2026-02-01')")
+            c.execute("UPDATE sync_state SET value = '2' WHERE key = 'next_task_seq'")
+
+    def test_free_text_due_duplicates_and_backup(self):
+        self.old_database()
+        db = self.db = WorkspaceDB(self.root / "w.db", self.root / "backups")
+        self.assertTrue(list((self.root / "backups").glob("*pre-migration*")))
+        page.render(db, self.config)
+        self.assertIn("end of sprint", db.get_tasks()[0]["notes"])
+        self.issue()
+        self.sync()
+        self.assertEqual([t["id"] for t in db.get_tasks()], ["T-001"])
+
+    def test_undo_to_a_backup_from_before_the_upgrade(self):
+        self.old_database()
+        backup = self.root / "backups" / "old.db"
+        import shutil
+        shutil.copy(self.root / "w.db", backup)
+        db = WorkspaceDB(self.root / "w.db", self.root / "backups")
+        with db.connect() as c:
+            db.log_undo_point(c, "B-old", backup, {})
+        db.restore_latest_backup()
+        page.render(db, self.config)
+        self.assertEqual(db.get_tasks()[0]["title"], "Old")
+
+
+class Run(Base):
+    def test_auto_with_fake_model_end_to_end(self):
+        self.config["storage"] |= {"transcripts_dir": str(self.root / "t"), "extracted_dir": str(self.root / "x")}
+        for n in range(6):
+            self.chat(n, f"message {n} " + "x" * 300, thread=f"t{n}")
+
+        def generate(messages, **_):
+            import json
+            data = json.loads(messages[0][1].split("\nDATA\n", 1)[1])
+            found = [m["a"] for g in data["groups"] for m in g["messages"]]
+            return LLMResult(self.reply(data["batch_id"], new_tasks=[self.ask(title=f"Ask {found[0]}")],
+                                        ignored={"chatter": found[1:]}))
+
+        args = SimpleNamespace(profile=None, no_sync=True, dry_run=False, skip_transcripts=False,
+                               max_transcripts=None, from_date=None, to_date=None)
+        client = SimpleNamespace(spec=models.load_profile(self.config)["briefing"], generate=generate,
+                                 count_tokens=groups.estimate_tokens)
+        with mock.patch("builtins.print"), mock.patch("core.llm.LLMClient", return_value=client):
+            app.cmd_auto(SimpleNamespace(**{**vars(args), "dry_run": True}), self.config, self.db)
+            self.assertFalse((self.root / "briefings").exists())
+            app.cmd_auto(args, self.config, self.db)
+        self.assertEqual(groups.build_groups(self.db), [])
+        self.assertIn("Ask c1", (self.root / "briefings" / "LATEST.md").read_text(encoding="utf-8"))
+
+    def test_page_is_written_even_when_a_run_fails(self):
+        self.config["storage"] |= {"transcripts_dir": str(self.root / "t")}
+        args = SimpleNamespace(profile=None, no_sync=True, dry_run=False, skip_transcripts=False,
+                               max_transcripts=None, from_date="2026-13-99", to_date=None)
+        with mock.patch("builtins.print"), self.assertRaises(ValueError):
+            app.cmd_auto(args, self.config, self.db)
+        self.assertTrue((self.root / "briefings" / "LATEST.md").exists())
+
+
+del Base
+
+if __name__ == "__main__":
+    unittest.main()

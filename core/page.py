@@ -15,8 +15,10 @@ from core.structured import is_deadline_event, is_marker_event
 
 LABELS = {"reply": "REPLY", "review": "REVIEW", "rsvp": "RSVP", "qa": "QA", "task": "TASK"}
 _LINE_RE = re.compile(r"^\s*- \[([ xX])\] (.*) · ([TFLW]-\d+)\s*$")
-_TITLE_RE = re.compile(r"\*\*((?:\\.|[^\\])+?)\*\*")
-_DUE_RE = re.compile(r"(?:^| · )(?:\*\*)?due ([^·*]+?)(?:\*\*)?(?= · |$)")
+_BODY_RE = re.compile(
+    r"^(?:(?:⇈ Highest|↑ High) · )?(?:\[[^\]]*\]\([^)]*\) · )?\*\*((?:\\.|[^\\])+?)\*\*(?: · (.*))?$"
+)
+_TIME_RE = re.compile(r"\s+(\d{1,2})(?::(\d{2}))?\s*([AP]M)$", re.IGNORECASE)
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
@@ -61,21 +63,23 @@ def _due_text(r: Ranked, today: str) -> str:
     return f"{verb}{short_day(due_day(due))}{time}"
 
 
+def parse_body(body: str) -> dict[str, Any] | None:
+    m = _BODY_RE.match(body)
+    if not m:
+        return None
+    return {"title": m.group(1), "rest": [p.strip().strip("*").strip() for p in (m.group(2) or "").split(" · ") if p.strip()]}
+
+
 class _Page:
     def __init__(self) -> None:
         self.out: list[str] = []
-        self.lines: dict[str, dict[str, str]] = {}
+        self.lines: dict[str, dict[str, Any]] = {}
 
     def add(self, *text: str) -> None:
         self.out.extend(text)
 
     def item(self, item_id: str, body: str, detail: str = "", indent: str = "") -> None:
-        title = _TITLE_RE.search(body)
-        due = _DUE_RE.search(body)
-        self.lines[item_id] = {
-            "title": title.group(1) if title else "",
-            "due": due.group(1) if due else "",
-        }
+        self.lines[item_id] = parse_body(body) or {"title": "", "rest": []}
         self.add(f"{indent}- [ ] {body} · {item_id}")
         if detail:
             self.add(f"{indent}  {detail}")
@@ -115,7 +119,8 @@ def _ref_links(t: dict[str, Any], urls: dict[str, str]) -> list[str]:
 
 def _task_line(page: _Page, db: WorkspaceDB, r: Ranked, today: str, urls: dict[str, str], indent: str = "") -> None:
     t, facts = r.task, r.task["facts"]
-    key = t["refs"][0] if (t["source_id"] or "").startswith("jira:") else ""
+    source_id = t["source_id"] or ""
+    key = source_id.removeprefix("jira:") if source_id.startswith("jira:") else ""
     priority = {"Highest": "⇈ Highest", "High": "↑ High"}.get(facts.get("priority", ""), "")
     parts = [priority, link(key, t["link"]) if key else "", f"**{esc(t['title'])}**"]
     parts += [LABELS[t["kind"]] if not key else "", _due_text(r, today)]
@@ -205,7 +210,7 @@ def source_problems(db: WorkspaceDB) -> list[str]:
     return out
 
 
-def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[str, str]]]:
+def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
     cfg, today = settings(config), localtime.today()
     page = _Page()
     ranked = rank_all(db.get_active_tasks(), config)
@@ -322,9 +327,10 @@ def render(db: WorkspaceDB, config: dict[str, Any]) -> Path:
     if last and localtime.local_day(last) != localtime.today():
         db.set_sync_value("previous_page_at", last)
     db.set_sync_value("last_page_at", now)
-    with db.connect() as conn:
-        for path in (dated, out / "LATEST.md"):
-            path.write_text(text, encoding="utf-8", newline="\n")
+    for path in (dated, out / "LATEST.md"):
+        path.write_text(text, encoding="utf-8", newline="\n")
+        # Recorded per file: a write that fails later must not make this one look edited.
+        with db.connect() as conn:
             conn.execute(
                 "INSERT INTO pages(path, content_hash, lines_json, rendered_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash, "
@@ -335,14 +341,26 @@ def render(db: WorkspaceDB, config: dict[str, Any]) -> Path:
 
 
 def parse_date(text: str, today: str) -> str | None:
+    text = re.sub(r"^(?:over)?due\s+", "", text.strip(), flags=re.IGNORECASE)
+    time = ""
+    m = _TIME_RE.search(text)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2) or 0)
+        if not 1 <= hour <= 12 or minute > 59:
+            return None
+        hour = hour % 12 + (12 if m.group(3).upper() == "PM" else 0)
+        time, text = f"T{hour:02d}:{minute:02d}", text[: m.start()]
     text = text.strip()
-    for fmt in ("%Y-%m-%d", "%d %b %Y", "%d %B %Y"):
+    if text.lower() in ("today", "tomorrow"):
+        ahead = 0 if text.lower() == "today" else 1
+        return (date.fromisoformat(today) + timedelta(days=ahead)).isoformat() + time
+    text = re.sub(r"^(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+", "", text, flags=re.IGNORECASE)
+    year = int(today[:4])
+    for fmt in ("%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y"):
         try:
-            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d") + time
         except ValueError:
             pass
-    text = re.sub(r"^(mon|tue|wed|thu|fri|sat|sun)\w*\s+", "", text, flags=re.IGNORECASE)
-    year = int(today[:4])
     # A written date without a year is about what comes next.
     for y in (year, year + 1):
         for fmt in ("%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y"):
@@ -351,36 +369,45 @@ def parse_date(text: str, today: str) -> str | None:
             except ValueError:
                 continue
             if day >= today:
-                return day
+                return day + time
     return None
 
 
-def read_feedback(text: str, lines: dict[str, dict[str, str]], today: str) -> tuple[list[tuple[str, str, str]], list[str]]:
+def _page_items(text: str, lines: dict[str, Any]) -> dict[str, tuple[bool, dict[str, Any] | None]]:
+    found: dict[str, tuple[bool, dict[str, Any] | None]] = {}
+    for raw in text.splitlines():
+        m = _LINE_RE.match(raw)
+        if m and m.group(3) in lines and m.group(3) not in found:
+            found[m.group(3)] = (m.group(1) in "xX", parse_body(m.group(2)))
+    return found
+
+
+def read_feedback(
+    text: str, lines: dict[str, dict[str, Any]], today: str
+) -> tuple[list[tuple[str, str, str]], list[str]]:
     """Changes as (action, id, value), plus warnings."""
     changes: list[tuple[str, str, str]] = []
     warnings: list[str] = []
-    present: set[str] = set()
     # An ID anywhere keeps its line from counting as deleted, even when the line is malformed.
     mentioned = set(re.findall(r"\b[TFLW]-\d{3,}\b", text))
-    for raw in text.splitlines():
-        m = _LINE_RE.match(raw)
-        if not m or m.group(3) not in lines or m.group(3) in present:
-            continue
-        ticked, body, item_id = m.group(1) in "xX", m.group(2), m.group(3)
-        present.add(item_id)
+    present = _page_items(text, lines)
+    for item_id, (ticked, body) in present.items():
         shown = lines[item_id]
-        title = _TITLE_RE.search(body)
-        if title and title.group(1) != shown["title"] and unesc(title.group(1)):
-            changes.append(("title", item_id, unesc(title.group(1))))
-        due = _DUE_RE.search(body)
-        if due and due.group(1) != shown["due"]:
-            day = parse_date(due.group(1), today)
-            if day:
-                changes.append(("due", item_id, day))
-            else:
-                warnings.append(f"{item_id}: date '{due.group(1)}' not understood, kept as it was.")
+        if body is None:
+            warnings.append(f"{item_id}: title or date not read, keep the title in **bold**.")
+        else:
+            if body["title"] != shown["title"] and unesc(body["title"]):
+                changes.append(("title", item_id, unesc(body["title"])))
+            added = [p for p in body["rest"] if p not in shown["rest"]]
+            days = [d for p in added if (d := parse_date(p, today))]
+            if days:
+                changes.append(("due", item_id, days[0]))
+            elif added:
+                warnings.append(f"{item_id}: '{' · '.join(added)}' is not a date, kept as it was.")
         if ticked:
             changes.append(("done", item_id, ""))
+    for item_id in sorted(set(lines) & mentioned - set(present)):
+        warnings.append(f"{item_id}: its line was not recognised, so nothing changed.")
     gone = set(lines) - mentioned
     if gone and (not present or len(gone) * 2 > len(lines)):
         warnings.append(f"{len(gone)} of {len(lines)} lines are missing, so none were dropped.")
@@ -389,14 +416,27 @@ def read_feedback(text: str, lines: dict[str, dict[str, str]], today: str) -> tu
     return changes, warnings
 
 
+def _after_feedback(text: str, lines: dict[str, Any], changes: list[tuple[str, str, str]]) -> dict[str, Any]:
+    """What the page shows once its edits are applied, so they are never applied twice."""
+    closed = {i for action, i, _ in changes if action in ("done", "drop")}
+    items = _page_items(text, lines)
+    return {
+        i: (items[i][1] if i in items and items[i][1] else shown)
+        for i, shown in lines.items()
+        if i not in closed
+    }
+
+
 def apply_feedback(db: WorkspaceDB) -> list[str]:
     today = localtime.today()
     changes: list[tuple[str, str, str]] = []
     log: list[str] = []
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, str, str]] = []
     with db.connect() as conn:
         pages = [dict(p) for p in conn.execute("SELECT * FROM pages ORDER BY rendered_at DESC").fetchall()]
     newest = pages[0]["rendered_at"] if pages else ""
+    # The file saved last wins when both were edited.
+    pages.sort(key=lambda p: Path(p["path"]).stat().st_mtime if Path(p["path"]).exists() else 0)
     for p in pages:
         path = Path(p["path"])
         if p["rendered_at"] != newest or not path.exists():
@@ -404,10 +444,11 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
         text = path.read_text(encoding="utf-8-sig")
         if _hash(text) == p["content_hash"]:
             continue
-        found, warnings = read_feedback(text, json.loads(p["lines_json"]), today)
+        lines = json.loads(p["lines_json"])
+        found, warnings = read_feedback(text, lines, today)
         changes += [c for c in found if c not in changes]
         log += warnings
-        seen.append((_hash(text), p["path"]))
+        seen.append((_hash(text), json.dumps(_after_feedback(text, lines, found)), p["path"]))
     if not seen:
         return log
 
@@ -420,6 +461,8 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
                 if action in ("done", "drop"):
                     conn.execute("UPDATE notes SET closed_at = ? WHERE id = ?", (now, item_id))
                     log.append(f"{item_id} closed")
+                else:
+                    log.append(f"{item_id}: notes can only be ticked or deleted, edit ignored.")
                 continue
             t = rows.get(item_id)
             if not t or t["status"] in CLOSED_STATUSES:
@@ -434,8 +477,12 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
             elif action == "title":
                 # Ticket and PR titles are live and come from their source.
                 if t["source_id"]:
+                    log.append(f"{item_id}: its title comes from the source, edit ignored.")
                     continue
                 conn.execute("UPDATE tasks SET title = ?, user_title = 1 WHERE id = ?", (value, item_id))
+            elif t["kind"] == "rsvp":
+                log.append(f"{item_id}: an invite's date comes from the calendar, edit ignored.")
+                continue
             else:
                 facts = {**t["facts"], "my_due": True}
                 conn.execute(
@@ -443,8 +490,7 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
                     (value, now, json.dumps(facts), item_id),
                 )
             log.append(f"{item_id} {action} {value}".strip() + f": {t['title']}")
-        for digest, path in seen:
-            conn.execute("UPDATE pages SET content_hash = ? WHERE path = ?", (digest, path))
+        conn.executemany("UPDATE pages SET content_hash = ?, lines_json = ? WHERE path = ?", seen)
         if backup:
             db.log_undo_point(conn, "feedback", backup, {"changes": len(changes)})
     return log

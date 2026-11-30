@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -52,7 +53,14 @@ class WorkspaceDB:
         self.backup_dir = Path(backup_dir)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
+        if self._needs_task_migration():
+            self.create_backup(tag="pre-migration")
         self._init_schema()
+
+    def _needs_task_migration(self) -> bool:
+        with self.connect() as conn:
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        return bool(columns) and "kind" not in columns
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -131,6 +139,7 @@ class WorkspaceDB:
                 CREATE TABLE IF NOT EXISTS batches (
                     id TEXT PRIMARY KEY,
                     aliases_json TEXT NOT NULL,
+                    versions_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
 
@@ -242,7 +251,29 @@ class WorkspaceDB:
             "UPDATE raw_items SET processed = 1, queued = 0 "
             "WHERE source_type IN ('calendar', 'github', 'jira')"
         )
-        for row in conn.execute("SELECT id, sources_json, created_at FROM tasks").fetchall():
+        tracked: set[str] = set()
+        for row in conn.execute(
+            "SELECT id, sources_json, created_at, kind, due_date, notes FROM tasks"
+        ).fetchall():
+            due = row["due_date"]
+            if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?", due):
+                conn.execute(
+                    "UPDATE tasks SET due_date = NULL, notes = ? WHERE id = ?",
+                    (f"{row['notes']}\nDue: {due}".strip(), row["id"]),
+                )
+            # Otherwise the sync would open a second task for the same ticket or PR.
+            own = [s for s in json.loads(row["sources_json"] or "[]") if s.startswith(("jira:", "github:"))]
+            if len(own) == 1:
+                sid = own[0]
+                if sid.startswith("github:") and row["kind"] == "review":
+                    sid = "review:" + sid.removeprefix("github:")
+                if sid not in tracked:
+                    tracked.add(sid)
+                    ref = sid.split(":", 1)[1]
+                    conn.execute(
+                        "UPDATE tasks SET source_id = ?, refs_json = ? WHERE id = ?",
+                        (sid, json.dumps([ref.lower() if "#" in ref else ref]), row["id"]),
+                    )
             times = []
             for src in json.loads(row["sources_json"] or "[]"):
                 hit = conn.execute(
@@ -280,6 +311,8 @@ class WorkspaceDB:
             sqlite3.connect(self.db_path)
         ) as dst:
             src.backup(dst)
+        # The backup may predate the current schema.
+        self._init_schema()
         return backup_path
 
     def get_sync_value(self, key: str, default: str | None = None) -> str | None:

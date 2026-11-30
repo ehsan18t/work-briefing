@@ -285,7 +285,9 @@ def extract_pending_transcripts(
                 tr, config.get("user", {}), max_tokens=spec.chunk_input - 2000, retries=retries,
                 generate=lambda m: client.generate(m, step="transcript").text,
             )
-        except TranscriptError as exc:
+        except DailyLimitReached:
+            raise
+        except (TranscriptError, RuntimeError) as exc:
             print(f"       Left for the next run: {exc}")
             continue
         db.save_transcript_extraction(tr["file_id"], extracted)
@@ -297,8 +299,18 @@ def extract_pending_transcripts(
 
 def process_chunk(prompt: str, config: dict[str, Any], db: WorkspaceDB, client: Any, retries: int) -> Report:
     messages = [("user", prompt)]
+    reply = ""
     for attempt in range(retries + 1):
-        reply = client.generate(messages, step="briefing", schema=BRIEFING_SCHEMA).text
+        try:
+            reply = client.generate(messages, step="briefing", schema=BRIEFING_SCHEMA).text
+        except RuntimeError:
+            if reply:
+                # A paid reply is worth more than its faults.
+                try:
+                    print_report(apply(db, config, reply, salvage=True))
+                except PatchError:
+                    pass
+            raise
         try:
             return apply(db, config, reply)
         except PatchError as exc:
@@ -326,22 +338,22 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
     else:
         prepare(args, config, db)
 
-    pending = [] if args.skip_transcripts else db.get_pending_transcripts(**window(args))
-    if args.max_transcripts is not None:
-        pending = pending[: args.max_transcripts]
-    spec = specs["briefing"]
-    planned = plan_chunks(
-        build_groups(db, **window(args)), chunk_budget(db, config, spec), spec.chunk_output
-    )
-    for n, chunk in enumerate(planned, start=1):
-        tokens = sum(g.tokens for g in chunk.groups)
-        print(f"[plan] Chunk {n}: {len(chunk.groups)} groups, {len(chunk.keys)} items, ~{tokens:,} tokens")
-    if args.dry_run:
-        print("[auto] Dry run: no tasks, pages or LLM requests.")
-        print(f"[plan] {len(pending)} transcript(s), {len(planned)} chunk(s).")
-        return
-
     try:
+        pending = [] if args.skip_transcripts else db.get_pending_transcripts(**window(args))
+        if args.max_transcripts is not None:
+            pending = pending[: args.max_transcripts]
+        spec = specs["briefing"]
+        planned = plan_chunks(
+            build_groups(db, **window(args)), chunk_budget(db, config, spec), spec.chunk_output
+        )
+        for n, chunk in enumerate(planned, start=1):
+            tokens = sum(g.tokens for g in chunk.groups)
+            print(f"[plan] Chunk {n}: {len(chunk.groups)} groups, {len(chunk.keys)} items, ~{tokens:,} tokens")
+        if args.dry_run:
+            print("[auto] Dry run: no tasks, pages or LLM requests.")
+            print(f"[plan] {len(pending)} transcript(s), {len(planned)} chunk(s).")
+            return
+
         # New transcripts can add one chunk to the plan.
         preflight(specs, counter, len(pending), len(planned) + (1 if pending else 0), retries)
         clients = {s.name: LLMClient(s, counter) for s in specs.values()}
@@ -367,7 +379,8 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
         print(f"[auto] Stopped: {exc}")
     finally:
         # Whatever was applied, and any source failure, must reach the page.
-        print(f"[page] {render(db, config)}")
+        if not args.dry_run:
+            print(f"[page] {render(db, config)}")
 
 
 def cmd_page(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
@@ -429,6 +442,8 @@ def cmd_close(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB)
         sys.exit(1)
 
     status = "cancelled" if args.cancel else "completed"
+    for line in apply_feedback(db):
+        print(f"[feedback] {line}")
     closed, backup = db.close_tasks(
         args.task_ids,
         all_suggested=args.all_suggested,
@@ -437,8 +452,6 @@ def cmd_close(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB)
     )
     print(f"[close] Marked {len(closed)} task(s) as '{status}': {closed}")
     print(f"[close] Backup saved at: {backup}")
-    for line in apply_feedback(db):
-        print(f"[feedback] {line}")
     render(db, config)
 
 
@@ -539,14 +552,15 @@ def cmd_export(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB
 
 def cmd_apply(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
     text = Path(args.file).read_text(encoding="utf-8") if args.file else read_from_clipboard()
+    if not args.dry_run:
+        for line in apply_feedback(db):
+            print(f"[feedback] {line}")
     try:
         print_report(apply(db, config, text, salvage=args.salvage, dry_run=args.dry_run))
     except PatchError as exc:
         print(f"[apply] Not applied:\n{exc}")
         sys.exit(1)
     if not args.dry_run:
-        for line in apply_feedback(db):
-            print(f"[feedback] {line}")
         print(f"[page] {render(db, config)}")
 
 
