@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from googleapiclient.errors import HttpError
+
+from connectors.rate_limit import QuotaPacer, execute_with_retry
+from core.db import WorkspaceDB, utc_now_iso
+
+CHANNEL_ROLE_ORDER = ("work", "announcement", "learning", "general")
+
+
+def _to_rfc3339_z(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def resolve_chat_role(
+    chat_cfg: dict[str, Any],
+    *,
+    space_type: str | None = None,
+    display_name: str = "",
+    space_id: str = "",
+    container_label: str = "",
+) -> str | None:
+    """
+    Resolves a Google Chat Space / DM / Group Chat to its configured role:
+      - 'dm' / 'group' (controlled by include_dms / include_group_chats)
+      - 'work' / 'general' / 'announcement' / 'learning' (strict allowlist for Spaces)
+      - None if the Space is NOT in the allowlist (skip scanning)
+    Works on both live Chat API space dicts and stored SQLite `container` labels.
+    """
+    include_dms = bool(chat_cfg.get("include_dms", True))
+    include_groups = bool(chat_cfg.get("include_group_chats", True))
+
+    if (
+        space_type == "DIRECT_MESSAGE"
+        or container_label.startswith("DIRECT_MESSAGE:")
+        or container_label.endswith("(DIRECT_MESSAGE)")
+    ):
+        return "dm" if include_dms else None
+
+    if (
+        space_type == "GROUP_CHAT"
+        or container_label.startswith("GROUP_CHAT:")
+        or container_label.endswith("(GROUP_CHAT)")
+    ):
+        return "group" if include_groups else None
+
+    clean_name = display_name.strip()
+    if not clean_name and container_label:
+        clean_name = container_label.removesuffix(" (SPACE)").strip()
+    clean_lower = clean_name.lower()
+    id_lower = space_id.strip().lower()
+
+    channels = chat_cfg.get("channels") or {}
+    # Pass 1: exact match on displayName or space resource ID (spaces/XXXX)
+    for role in CHANNEL_ROLE_ORDER:
+        for entry in channels.get(role) or []:
+            e = str(entry).strip().lower()
+            if e and (e == clean_lower or (id_lower and e == id_lower)):
+                return role
+
+    # Pass 2: case-insensitive substring fallback (e.g., "team standup" matches "Team standup 🖥️")
+    for role in CHANNEL_ROLE_ORDER:
+        for entry in channels.get(role) or []:
+            e = str(entry).strip().lower()
+            if e and clean_lower and e in clean_lower:
+                return role
+
+    return None
+
+
+def chat_space_id(source_key: str) -> str:
+    return source_key.removeprefix("chat:").split("/messages/", 1)[0]
+
+
+def _resolve_sender(
+    msg: dict[str, Any], overrides: dict[str, str], unknown_ids: set[str]
+) -> str:
+    sender = msg.get("sender") or {}
+    user_resource = sender.get("name", "")
+    if user_resource in overrides:
+        return overrides[user_resource]
+    if sender.get("displayName"):
+        return sender["displayName"]
+    if user_resource:
+        unknown_ids.add(user_resource)
+        return user_resource
+    return "unknown_sender"
+
+
+def _space_label(space: dict[str, Any]) -> str:
+    stype = space.get("spaceType", "SPACE")
+    display = (space.get("displayName") or "").strip()
+    short_id = space.get("name", "").split("/")[-1]
+    return f"{display} ({stype})" if display else f"{stype}:{short_id}"
+
+
+def _format_message_payload(
+    msg: dict[str, Any],
+    space_lbl: str,
+    channel_role: str,
+    overrides: dict[str, str],
+    unknown_ids: set[str],
+) -> dict[str, Any]:
+    text = (msg.get("formattedText") or msg.get("text") or "").strip()
+    attachments = [
+        att.get("contentName") or att.get("name", "attachment")
+        for att in (msg.get("attachment") or [])
+    ]
+    payload: dict[str, Any] = {
+        "space": space_lbl,
+        "channel_role": channel_role,
+        "sender": _resolve_sender(msg, overrides, unknown_ids),
+        "text": text,
+    }
+    if attachments:
+        payload["attachments"] = attachments
+    return payload
+
+
+def _fetch_and_store_thread_root(
+    service: Any,
+    pacer: QuotaPacer,
+    db: WorkspaceDB,
+    space_name: str,
+    space_lbl: str,
+    channel_role: str,
+    thread_id: str,
+    overrides: dict[str, str],
+    unknown_ids: set[str],
+) -> None:
+    try:
+        resp = execute_with_retry(
+            lambda: service.spaces()
+            .messages()
+            .list(parent=space_name, filter=f'thread.name = "{thread_id}"', pageSize=2)
+            .execute(),
+            pacer=pacer,
+            cost=1,
+            label="chat",
+        )
+    except Exception:
+        return
+
+    msgs = resp.get("messages", [])
+    if not msgs:
+        return
+    root = msgs[0]
+    payload = _format_message_payload(root, space_lbl, channel_role, overrides, unknown_ids)
+    create_time = root.get("createTime") or utc_now_iso()
+    mod_hash = hashlib.sha256(
+        f"{create_time}|{payload['text']}".encode("utf-8")
+    ).hexdigest()[:16]
+    db.insert_context_only_raw_item(
+        source_key=f"chat:{root['name']}",
+        source_type="chat",
+        thread_id=thread_id,
+        container=space_lbl,
+        item_timestamp=create_time,
+        modified_token=mod_hash,
+        payload=payload,
+    )
+
+
+def list_live_spaces(service: Any) -> list[dict[str, Any]]:
+    pacer = QuotaPacer(600, min_interval_sec=0.05, label="chat")
+    spaces: list[dict[str, Any]] = []
+    page_token: str | None = None
+    space_filter = (
+        'spaceType = "SPACE" OR spaceType = "GROUP_CHAT" OR spaceType = "DIRECT_MESSAGE"'
+    )
+    while True:
+        resp = execute_with_retry(
+            lambda pt=page_token: service.spaces()
+            .list(filter=space_filter, pageSize=1000, pageToken=pt)
+            .execute(),
+            pacer=pacer,
+            cost=1,
+            label="chat",
+        )
+        spaces.extend(resp.get("spaces", []))
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+    return spaces
+
+
+def sync_chat(
+    service: Any,
+    db: WorkspaceDB,
+    config: dict[str, Any],
+    *,
+    since_dt: datetime | None = None,
+    until_dt: datetime | None = None,
+    update_watermark: bool = True,
+) -> dict[str, int]:
+    """
+    Syncs DMs, Group Chats, and ONLY allowlisted Spaces (tagged with their role:
+    work | general | announcement | learning).
+    """
+    chat_cfg = config.get("chat", {})
+    if not chat_cfg.get("enabled", True):
+        return {
+            "inserted": 0, "updated": 0, "unchanged": 0,
+            "spaces_checked": 0, "spaces_not_in_allowlist": 0,
+        }
+
+    now = datetime.now(timezone.utc)
+    if since_dt is None:
+        saved = db.get_sync_value("last_sync_chat")
+        since_dt = (
+            datetime.fromisoformat(saved) - timedelta(minutes=5)
+            if saved
+            else now - timedelta(days=2)
+        )
+
+    channels_cfg = chat_cfg.get("channels") or {}
+    if not any(channels_cfg.get(r) for r in CHANNEL_ROLE_ORDER):
+        print(
+            "       [chat] Note: chat.channels allowlist is empty, only DMs & Group Chats "
+            "will be scanned. Run `python app.py list-spaces` to add Spaces to config.yaml."
+        )
+
+    user_overrides: dict[str, str] = dict(chat_cfg.get("user_name_overrides", {}))
+    unknown_user_ids: set[str] = set()
+    pacer = QuotaPacer(600, min_interval_sec=0.05, label="chat")
+    spaces = list_live_spaces(service)
+
+    stats = {
+        "inserted": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "spaces_checked": 0,
+        "spaces_not_in_allowlist": 0,
+    }
+    filter_parts = [f'createTime > "{_to_rfc3339_z(since_dt)}"']
+    if until_dt is not None:
+        filter_parts.append(f'createTime < "{_to_rfc3339_z(until_dt)}"')
+    msg_filter = " AND ".join(filter_parts)
+
+    checked_root_threads: set[str] = set()
+    inaccessible_spaces: list[str] = []
+    read_failed = False
+
+    for space in spaces:
+        role = resolve_chat_role(
+            chat_cfg,
+            space_type=space.get("spaceType"),
+            display_name=space.get("displayName") or "",
+            space_id=space.get("name") or "",
+        )
+        if role is None:
+            stats["spaces_not_in_allowlist"] += 1
+            continue
+
+        last_active = _parse_iso(space.get("lastActiveTime"))
+        if last_active and last_active < since_dt:
+            continue
+
+        space_name = space["name"]
+        space_lbl = _space_label(space)
+        stats["spaces_checked"] += 1
+
+        msg_token: str | None = None
+        while True:
+            try:
+                resp = execute_with_retry(
+                    lambda sn=space_name, pt=msg_token: service.spaces()
+                    .messages()
+                    .list(parent=sn, filter=msg_filter, pageSize=1000, pageToken=pt)
+                    .execute(),
+                    pacer=pacer,
+                    cost=1,
+                    label="chat",
+                )
+            except HttpError as exc:
+                status = getattr(exc.resp, "status", None)
+                if status in (403, 404):
+                    inaccessible_spaces.append(f"{space_lbl} (HTTP {status})")
+                else:
+                    read_failed = True
+                    print(f"       [chat] ERROR reading {space_lbl}: {exc}")
+                break
+
+            for msg in resp.get("messages", []):
+                create_time = msg.get("createTime") or utc_now_iso()
+                update_time = msg.get("lastUpdateTime") or create_time
+                thread_id = (msg.get("thread") or {}).get("name")
+                payload = _format_message_payload(
+                    msg, space_lbl, role, user_overrides, unknown_user_ids
+                )
+                if not payload["text"] and not payload.get("attachments"):
+                    continue
+
+                if (
+                    thread_id
+                    and msg.get("threadReply")
+                    and thread_id not in checked_root_threads
+                ):
+                    checked_root_threads.add(thread_id)
+                    if not db.has_thread("chat", thread_id):
+                        _fetch_and_store_thread_root(
+                            service, pacer, db, space_name, space_lbl, role,
+                            thread_id, user_overrides, unknown_user_ids,
+                        )
+
+                mod_hash = hashlib.sha256(
+                    f"{update_time}|{role}|{payload['text']}".encode("utf-8")
+                ).hexdigest()[:16]
+                res = db.upsert_raw_item(
+                    source_key=f"chat:{msg['name']}",
+                    source_type="chat",
+                    thread_id=thread_id,
+                    container=space_lbl,
+                    item_timestamp=create_time,
+                    modified_token=mod_hash,
+                    payload=payload,
+                )
+                stats[res] += 1
+
+            msg_token = resp.get("nextPageToken")
+            if not msg_token:
+                break
+
+    # Advancing past a failed read would lose its messages for good.
+    if update_watermark and until_dt is None and not read_failed:
+        db.set_sync_value("last_sync_chat", now.replace(microsecond=0).isoformat())
+
+    if inaccessible_spaces:
+        print(
+            f"       [chat] Info: Skipped {len(inaccessible_spaces)} restricted space(s): "
+            f"{inaccessible_spaces[:5]}"
+        )
+    if unknown_user_ids:
+        print(
+            f"       [chat] Tip: {len(unknown_user_ids)} sender ID(s) had no display name "
+            f"(map key people in config.yaml -> chat.user_name_overrides), e.g.: "
+            f"{sorted(unknown_user_ids)[:5]}"
+        )
+
+    return stats

@@ -1,0 +1,13 @@
+.venv/
+.env
+credentials.json
+token.json
+workspace.db
+backups/
+exports/
+__pycache__/
+data/
+briefings/
+
+llm_usage.json
+workspace.db-*
