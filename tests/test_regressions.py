@@ -314,6 +314,62 @@ class Followups(Base):
                 extract.apply(self.db, self.config, self.reply(bid, ignored={"chatter": ["c1"]}))
             self.assertEqual(self.db.get_tasks()[0]["due_date"], day(0) if dated else None)
 
+    def test_unanswered_mention_waits_and_its_today_is_a_deadline(self):
+        import json
+        self.db.set_sync_value("chat_users", '{"users/1": "Sam Doe"}')
+        self.chat(1, "<users/1> can you do it today please", thread="a")
+        self.chat(2, "<users/1> did you see the requests we got today?", thread="b")
+        bid, _ = self.batch()
+        extract.apply(self.db, self.config, self.reply(
+            bid, new_tasks=[self.ask(title="Switch runner"), self.ask(title="Answer Ana", evidence=["c2"])]))
+        a, b = self.db.get_tasks()
+        self.assertEqual((a["waiting_on_me"], a["due_date"]), ("Ana", localtime.local_day(iso(minutes=-59))))
+        self.assertEqual((b["waiting_on_me"], b["due_date"]), ("Ana", None))
+        (_, info), = review.build(self.db, self.config, len, 10**9)
+        verdict = {"id": a["id"], "verdict": "past_event", "due_applies": False, "still_waiting": False}
+        review.apply(self.db, self.config, json.dumps({"verdicts": [verdict]}), info)
+        t = self.db.get_tasks()[0]
+        self.assertEqual((t["waiting_on_me"], t["due_date"], t["facts"].get("doubt")), ("Ana", a["due_date"], None))
+        self.chat(3, "on it", thread="a", sender="Sam Doe")
+        review.apply(self.db, self.config, json.dumps({"verdicts": [verdict]}), info)
+        self.assertEqual(self.db.get_tasks()[0]["waiting_on_me"], "")
+
+    def test_my_own_request_is_not_my_task(self):
+        self.chat(1, "please check the proposal", sender="Sam Doe")
+        self.chat(2, "ok, today", sender="Ana")
+        bid, _ = self.batch()
+        with self.assertRaisesRegex(extract.PatchError, "one asking"):
+            extract.apply(self.db, self.config, self.reply(bid, new_tasks=[self.ask(kind="review", evidence=["c1", "c2"])]))
+        extract.apply(self.db, self.config, self.reply(bid, new_tasks=[self.ask(kind="task", evidence=["c1", "c2"])]))
+
+    def test_meeting_promises_count_only_when_they_name_me(self):
+        text = "summary: s\nwaiting_on_others:\n- owner: Ana\n  item: call the client\n- owner: Bob\n  item: send Sam the keys\n"
+        self.db.upsert_transcript("F", "Sync", iso(), "raw")
+        self.db.save_transcript_extraction("F", text)
+        self.config["user"]["aliases"] = ["Samuel"]
+        self.config["user"]["name"] = "Samy Doe"
+        self.config["user"]["aliases"] = ["Keys"]
+        bid, _ = self.batch()
+        waits = [{"who": w, "what": w, "evidence": [a]} for w, a in (("Ana", "m2"), ("Bob", "m3"))]
+        report = extract.apply(self.db, self.config, self.reply(bid, waiting_on_others=waits, ignored={"not_mine": ["m1"]}))
+        self.assertEqual((report.notes, report.unprocessed), (1, 0))
+
+    def test_broadcast_request_needs_an_answer(self):
+        self.chat(1, "Hello guys, please identify what depends on me today")
+        self.chat(2, "guys, lunch?")
+        _, prompt = self.batch()
+        self.assertEqual(prompt.split("DATA", 1)[1].count("must_answer"), 1)
+
+    def test_unrelated_finished_ticket_is_not_proof(self):
+        import json
+        self.issue("ALP-7", status="Done", status_category="Done")
+        for refs, want in ([], "open"), (["ALP-7"], "completed"):
+            tid = self.add_task(title="Check the card " + " ".join(refs), refs=refs)["id"]
+            info = next(i for _, i in review.build(self.db, self.config, len, 10**9) if tid in i["ids"])
+            verdict = {"id": tid, "verdict": "done", "proof": "ALP-7"}
+            review.apply(self.db, self.config, json.dumps({"verdicts": [verdict]}), info)
+            self.assertEqual(self.db.get_task_status_map()[tid], want)
+
     def test_ticket_in_qa_stays_folded_when_someone_asks_about_it(self):
         self.issue(status="QA", status_category="In Progress")
         self.sync()

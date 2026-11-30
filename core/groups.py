@@ -92,7 +92,7 @@ def _chat_item(row: dict[str, Any]) -> Item:
     return Item(row["source_key"], row["item_timestamp"], p.get("sender") or "", p.get("text") or "", extra)
 
 
-def _meeting_items(source: str, when: str, text: str) -> list[Item]:
+def meeting_items(source: str, when: str, text: str) -> list[Item]:
     """One item per statement, so that no action item hides behind another."""
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
@@ -156,7 +156,7 @@ def build_groups(
             continue
         groups[("meeting", m["file_id"])] = Group(
             "meeting", m["file_id"], {"title": m["title"]},
-            _meeting_items(source, m["modified_time"], m["extracted_yaml"] or ""),
+            meeting_items(source, m["modified_time"], m["extracted_yaml"] or ""),
         )
     return list(groups.values())
 

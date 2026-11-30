@@ -9,7 +9,7 @@ from typing import Any, Callable, Iterable
 from connectors.chat import load_chat_users
 from core import localtime
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
-from core.groups import Chunk, Group, context_before, find_refs
+from core.groups import Chunk, Group, context_before, find_refs, meeting_items
 from core.prompts import BRIEFING_RULES, IGNORE_REASONS
 
 KINDS = ("reply", "review", "qa", "task")
@@ -43,6 +43,10 @@ class Names:
         self.users = load_chat_users(db, config)
         self.me = {str(user.get("name", "")).lower(), str(user.get("email", "")).lower()} - {""}
 
+        calls = [str(user.get("name", "")), *(str(a) for a in user.get("aliases") or [])]
+        words = {w for c in calls for w in _normal(c).split()}
+        self.called = {w for w in words if len(w) >= 4}
+
     def is_me(self, name: str) -> bool:
         low = name.lower().strip()
         return low in self.me or any("@" in m and f"<{m}>" in low for m in self.me)
@@ -71,6 +75,10 @@ def _task_view(t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_BROADCAST_RE = re.compile(r"\b(guys|everyone|everybody|team|all of you|folks)\b", re.IGNORECASE)
+_REQUEST_RE = re.compile(r"\b(please|pls|plz|kindly|can you|could you|make sure|need you)\b", re.IGNORECASE)
+
+
 def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
     if group.kind == "meeting":
         return item.extra.get("section") == "my_action_items"
@@ -79,6 +87,8 @@ def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
     if "@me" in text:
         return True
     role = group.header.get("channel_role")
+    if role in ("group", "work") and _BROADCAST_RE.search(text) and _REQUEST_RE.search(text):
+        return True
     words = re.sub(r"<?https?://\S+|<customEmojis\S+", " ", text).split()
     # A bare link or a two-word reply in a DM asks nothing.
     return role == "dm" and len(words) >= 4
@@ -242,18 +252,58 @@ def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str]) -
     return _normal(names.text(" ".join(out)))
 
 
+_NOW_RE = re.compile(r"(?<!got )(?<!received )\b(today|tonight|asap|eod)\b", re.IGNORECASE)
+
+
+def unanswered(db: WorkspaceDB, names: Names, sources: list[str]) -> tuple[str, str, str]:
+    """(who, due, quote) of the newest mention or DM behind a task that I have not replied to."""
+    with db.connect() as conn:
+        marks = ",".join("?" for _ in sources)
+        rows = conn.execute(
+            f"SELECT * FROM raw_items WHERE source_type = 'chat' AND source_key IN ({marks}) "
+            "ORDER BY item_timestamp DESC", sources,
+        ).fetchall()
+        for row in rows:
+            p = json.loads(row["payload_json"])
+            who, text = names.sender(p.get("sender") or ""), names.text(p.get("text") or "")
+            direct = "DIRECT_MESSAGE" in (row["container"] or "")
+            if who == "me" or not (direct or "@me" in text):
+                continue
+            column = "container" if direct else "thread_id"
+            later = conn.execute(
+                f"SELECT payload_json FROM raw_items WHERE source_type = 'chat' AND {column} = ? "
+                "AND item_timestamp > ?", (row[column], row["item_timestamp"]),
+            ).fetchall()
+            if any(names.sender(json.loads(r[0]).get("sender") or "") == "me" for r in later):
+                return "", "", ""
+            word = _NOW_RE.search(text) if _REQUEST_RE.search(text) else None
+            return who, localtime.local_day(row["item_timestamp"]) if word else "", word.group(1) if word else ""
+    return "", "", ""
+
+
+def _asked_by_me(db: WorkspaceDB, names: Names, sources: list[str]) -> bool:
+    """Whether the conversation behind an ask was opened by me."""
+    if any(s.startswith("transcript:") for s in sources):
+        return False
+    first = min(sources, key=lambda s: _source_time(db, s))
+    p = db.get_raw_item_payload(first) or {}
+    return first.startswith("chat:") and names.is_me(names.users.get(p.get("sender"), p.get("sender") or ""))
+
+
 def _same_work(
     db: WorkspaceDB, config: dict[str, Any], task: dict[str, Any], sources: list[str]
 ) -> bool:
-    def threads(keys: list[str]) -> set[str]:
+    def places(keys: list[str]) -> set[str]:
         with db.connect() as conn:
             rows = [
-                conn.execute("SELECT thread_id FROM raw_items WHERE source_key = ?", (k,)).fetchone()
+                conn.execute("SELECT thread_id, container FROM raw_items WHERE source_key = ?", (k,)).fetchone()
                 for k in keys
             ]
-        return {r["thread_id"] for r in rows if r and r["thread_id"]}
+        found = {r["thread_id"] for r in rows if r and r["thread_id"]}
+        # A direct message has no threads: a follow-up there rarely repeats the subject.
+        return found | {r["container"] for r in rows if r and "DIRECT_MESSAGE" in (r["container"] or "")}
 
-    if threads(task["sources"]) & threads(sources):
+    if places(task["sources"]) & places(sources):
         return True
     text = _source_texts(db, config, sources)
     if any(_normal(r) in text for r in task["refs"]):
@@ -284,6 +334,7 @@ def check(
     good: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
     tasks = {t["id"]: t for t in db.get_tasks()}
     used: set[str] = set()
+    names = Names(db, config)
     rejected: set[str] = set()
     bulk: set[str] = set()
 
@@ -330,6 +381,15 @@ def check(
                 problem = "type must be 'announcement' or 'learning'."
             elif section == "waiting_on_others" and not (entry.get("who") and entry.get("what")):
                 problem = "who and what are required."
+            elif section == "new_tasks" and entry["kind"] != "task" and _asked_by_me(db, names, entry["sources"]):
+                problem = (
+                    "I am the one asking there, so it is not my task. Use waiting_on_others, or ignore it."
+                )
+            elif section == "updates" and not _same_work(db, config, tasks[entry["id"]], entry["sources"]):
+                problem = (
+                    f"the evidence does not name {entry['id']}'s work. If it asks something of me, "
+                    "it is a new task of its own."
+                )
             if problem:
                 rejected.update(known)
                 errors.append(f"{where}: {problem}")
@@ -348,13 +408,6 @@ def check(
                 ):
                     errors.append(f"{where}: due_quote is not found word for word in the evidence.")
                     entry["due"] = None
-            if section == "updates" and (entry.get("due") or entry.get("impact") not in (None, "none")):
-                if not _same_work(db, config, tasks[entry["id"]], entry["sources"]):
-                    errors.append(
-                        f"{where}: the evidence does not name {entry['id']}'s work, so it cannot set its due "
-                        "date or impact. Leave them out. If the message asks for something itself, that is a new task."
-                    )
-                    entry["due"], entry["impact"] = None, "none"
             if not entry.get("due"):
                 entry["due_quote"] = ""
             refs = entry.get("refs") if isinstance(entry.get("refs"), list) else []
@@ -428,6 +481,23 @@ def _check_dismissed(
             errors.append(f"{where} ({e['a']}): 'tracked_by_code' needs the task id, Jira key or PR in proof.")
         else:
             out.add(e["a"])
+    return out
+
+
+def _statement_texts(db: WorkspaceDB, aliases: dict[str, str]) -> dict[str, str]:
+    """Text behind each meeting alias, in the order the aliases were given."""
+    out: dict[str, str] = {}
+    by_source: dict[str, list[str]] = {}
+    for alias, source in aliases.items():
+        if source.startswith("transcript:"):
+            by_source.setdefault(source, []).append(alias)
+    for source, listed in by_source.items():
+        row = db.get_transcript_by_id(source.split(":", 1)[1]) or {}
+        items = sorted(
+            meeting_items(source, row.get("modified_time") or "", row.get("extracted_yaml") or ""),
+            key=lambda i: (i.timestamp, i.source_key),
+        )
+        out |= {a: i.text for a, i in zip(sorted(listed, key=lambda a: int(a[1:])), items)}
     return out
 
 
@@ -537,6 +607,14 @@ def apply(
                 continue
         first = entry["sources"][0]
         prepared.append((entry, target, source_link(db, first), _origin(db, first)))
+    names = Names(db, config)
+    texts = _statement_texts(db, aliases)
+    # Who waits is visible in the chat, so it does not depend on the model noticing.
+    for entry in [e for e, *_ in prepared] + good["updates"]:
+        who, due, quote = unanswered(db, names, entry["sources"])
+        entry["waiting"] = entry.get("waiting") or who
+        if due and not entry.get("due"):
+            entry["due"], entry["due_quote"] = due, quote
     note_links = {s: source_link(db, s) for s in aliases.values()}
 
     if dry_run:
@@ -641,6 +719,11 @@ def apply(
             link = url if url.startswith(("https://", "http://")) else note_links[entry["sources"][0]]
             note(prefix, entry["type"], str(entry["title"]).strip(), entry, "", link)
         for entry in good["waiting_on_others"]:
+            # Meeting notes list everyone's promises: mine are the ones that name me.
+            if all(s.startswith("transcript:") for s in entry["sources"]) and not (
+                names.called & set(_normal(" ".join(texts[a] for a in entry["evidence"] if a in texts)).split())
+            ):
+                continue
             note("W", "waiting", str(entry["what"]).strip(), entry, str(entry["who"]),
                  note_links[entry["sources"][0]])
 

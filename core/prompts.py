@@ -23,7 +23,7 @@ new_tasks — one entry per distinct ask
 - `kind`: `reply` (someone waits for an answer from me), `review` (review a PR or document), `qa` (test a ticket), `task` (anything else).
 - `title`: short, imperative, understandable without opening anything. Never a bare number or ID as the only content.
 - `asked_by`: the person's name (never me: for my own promise, the person I promised it to). `waiting`: the name of the person who is actively waiting on me, or "" if nobody is.
-- `due`: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, only when a deadline is stated. `due_quote`: the exact words that state it, copied verbatim from the evidence. No quote, no due date. Resolve "tomorrow" or "Friday" from that message's own time.
+- `due`: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, whenever a deadline is stated, including words such as "today", "tonight", "by tomorrow" or "by EOD". With several messages about one ask, the newest deadline counts. `due_quote`: the exact words that state it, copied verbatim from the evidence. No quote, no due date. Resolve "tomorrow" or "Friday" from that message's own time.
 - `impact`: `production` (users or production affected now), `release` (blocks a release or code freeze), `blocks` (a named person cannot continue), otherwise `none`. Do not inflate: most asks are `none`.
 - `refs`: PRs as full URLs or `owner/repo#N`, Jira keys. Never a bare `#N`.
 - `project`: a shorthand from `my_projects`, or "General".

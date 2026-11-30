@@ -67,6 +67,9 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
             return out("later", "recurring, no reply yet")
         soon = left is not None and left <= cfg["rsvp_days"]
         return out("today" if soon else "week", "no reply yet")
+    # In QA, its due date and whoever asked about it wait on the tester.
+    if facts.get("handed_off"):
+        return out("handed_off", "")
     if facts.get("doubt"):
         return out("stale", facts["doubt"])
     if overdue > cfg["overdue_stale_days"]:
@@ -83,9 +86,6 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
     if left is not None and left <= cfg["due_soon_days"]:
         return out("now", f"{waiting} is waiting" if waiting else "")
 
-    # In QA, whoever asked about the ticket is waiting on the tester.
-    if facts.get("handed_off"):
-        return out("handed_off", "")
     flags = facts.get("flags") or []
     if waiting:
         return out("today", "review requested" if kind == "review" and code else f"{waiting} is waiting")

@@ -6,7 +6,7 @@ from typing import Any
 
 from core import localtime
 from core.db import WorkspaceDB, utc_now_iso
-from core.extract import Names, calendar_lines, parse_reply
+from core.extract import Names, calendar_lines, parse_reply, unanswered
 from core.groups import find_refs
 from core.prompts import REVIEW_RULES
 
@@ -64,13 +64,16 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         scored = sorted((s for s in scored if s[0] >= 2), key=lambda s: -s[0])[:ELSEWHERE]
         picked = near[:SAME_PLACE] + [r for _, r in scored]
         picked.sort(key=lambda r: r["item_timestamp"])
-        refs = find_refs(title) | set(extra.pop("refs", [])) | set().union(*(find_refs(view(r)["text"]) for r in picked + rows), set())
+        own = find_refs(title) | set(extra.pop("refs", [])) | set().union(*(find_refs(view(r)["text"]) for r in rows), set())
+        own_refs[item_id] = sorted(r.lower() for r in own)
+        refs = own | set().union(*(find_refs(view(r)["text"]) for r in picked + rows), set())
         states = [s for r in sorted(refs) if (s := _live(r, live))]
         data = {"id": item_id, "title": title, **extra, "asked_in": [view(r) for r in rows[-4:]]}
         if states:
             data["live_states"] = states[:8]
         return data, picked
 
+    own_refs: dict[str, list[str]] = {}
     queue = []
     for t in db.get_tasks("source_id IS NULL AND status NOT IN ('completed', 'cancelled')"):
         extra = {k: v for k, v in (("asked_by", t["requester"]), ("due", t["due_date"]), ("impact", t["impact"]),
@@ -99,7 +102,8 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
     def flush() -> None:
         if items:
             text = REVIEW_RULES + json.dumps({**head, "items": items}, ensure_ascii=False, separators=(",", ":"))
-            out.append((text, {"proofs": dict(proofs), "ids": [i["id"] for i in items]}))
+            out.append((text, {"proofs": dict(proofs), "ids": [i["id"] for i in items],
+                               "refs": {i["id"]: own_refs[i["id"]] for i in items}}))
             items.clear()
             proofs.clear()
 
@@ -125,8 +129,9 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
     return out
 
 
-def _closing_ref(proof: str, live: dict[str, dict[str, Any]]) -> bool:
-    states = [live[r.lower()] for r in find_refs(proof) if r.lower() in live]
+def _closing_ref(proof: str, own: list[str], live: dict[str, dict[str, Any]]) -> bool:
+    # Only a PR or ticket the ask itself names: any other finished one proves nothing.
+    states = [live[r.lower()] for r in find_refs(proof) if r.lower() in live and r.lower() in own]
     return any(
         p.get("status_category") == "Done" or p.get("live_state") in ("MERGED", "CLOSED") for p in states
     )
@@ -154,6 +159,8 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
     backup = db.create_backup(tag="pre-review")
     now = utc_now_iso()
     closed: set[str] = set()
+    # Someone who mentioned me and got no reply outweighs the model's opinion.
+    open_mentions = {i: unanswered(db, names, tasks[i]["sources"])[0] for i in ids if i in tasks}
     with db.connect() as conn:
         for v in verdicts:
             if not isinstance(v, dict) or not isinstance(v.get("id"), str) or v["id"] not in ids or v.get("verdict") not in VERDICTS:
@@ -161,7 +168,7 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
             item_id, verdict, proof = v["id"], v["verdict"], str(v.get("proof") or "").strip()
             why = re.sub(r"\s+", " ", str(v.get("why") or ""))[:160]
             by_me = names.sender(_sender(db, batch["proofs"].get(proof, ""))) == "me"
-            if verdict == "done" and not by_me and not _closing_ref(proof, live):
+            if verdict == "done" and not by_me and not _closing_ref(proof, batch["refs"].get(item_id, []), live):
                 verdict = "maybe_done"
             if not item_id.startswith("T-"):
                 if verdict in ("done", "past_event", "duplicate", "not_mine"):
@@ -175,11 +182,12 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
             due, quote, impact, waiting = t["due_date"], t["due_quote"], t["impact"], t["waiting_on_me"]
             # What I reopened or dated on the page is not the model's to change.
             mine = facts.get("my_due")
-            if v.get("due_applies") is False and due and not mine:
+            asked = open_mentions.get(item_id, "")
+            if v.get("due_applies") is False and due and not mine and not asked:
                 due, quote = None, ""
             if v.get("impact") in IMPACTS and IMPACTS.index(v["impact"]) < IMPACTS.index(impact):
                 impact = v["impact"]
-            if v.get("still_waiting") is False:
+            if v.get("still_waiting") is False and not asked:
                 waiting = ""
             if (due, impact, waiting) != (t["due_date"], t["impact"], t["waiting_on_me"]):
                 log.append(f"{item_id} corrected: {t['title']}")
@@ -194,7 +202,7 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
                 merged = list(dict.fromkeys(tasks[other]["sources"] + t["sources"]))
                 tasks[other]["sources"] = merged
                 conn.execute("UPDATE tasks SET sources_json = ? WHERE id = ?", (json.dumps(merged), other))
-            elif verdict in DOUBTS:
+            elif verdict in DOUBTS and not asked:
                 facts["doubt"] = DOUBTS[verdict] + (f": {why}" if why else "")
             notes = t["notes"]
             if facts.get("doubt"):
