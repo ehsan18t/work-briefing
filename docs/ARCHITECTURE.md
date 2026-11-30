@@ -39,16 +39,24 @@ One JSON object, checked in `core/extract.py`:
 - Task IDs and aliases must exist. Tasks tracked by code cannot be resolved by the AI.
 - A rejected reply is sent back with its errors. After the last retry the valid part is applied and the rest stays pending.
 
+- A message that addresses me (a mention, a direct message, a request to the whole team, a meeting action item) needs its own answer. `done` needs proof, and bulk ignoring is rejected.
+- An update must come from the task's own conversation or name its work. My own requests are not my tasks. Meeting promises count only when they name me.
+- Who is waiting is read from the chat: a mention or direct message without a reply. "Today" in such a request sets the date.
+
+## Review
+
+After extraction, `core/review.py` checks every open ask against later messages, live states and the calendar. It closes an ask only when a PR or ticket it names is finished, or my own message proves it. Anything else it doubts moves to "Still relevant?" with the reason. It can lower an impact and clear a date or a wait, except while a mention is unanswered. The number of asks per request follows the model's chunk size.
+
 ## Ranking
 
 | Tier | First rule that matches |
 | :--- | :--- |
-| Still relevant? | Overdue by more than 14 days, or undated and quiet for 21 |
+| Handed off | Jira status in `jira.handed_off_statuses` with no open PR |
+| Still relevant? | Doubted by the review, overdue by more than 14 days, or undated and quiet for 21 |
 | Now | Overdue, production impact, blocks a release, due today or tomorrow |
 | Today | Someone waits, review requested, CI failing, conflicts or changes requested, blocks someone, Jira Highest, invite within 2 days |
-| This week | Due within 7 days, Jira In Progress, QA asked of you, meeting commitments, other invites |
-| Handed off | Jira status in `jira.handed_off_statuses` with no open PR |
-| Later | Everything else |
+| This week | Due within 7 days, Jira In Progress, QA asked of you, meeting commitments, other single invites |
+| Later | Everything else, and recurring invites |
 
 Thresholds are in `config.yaml` under `ranking`.
 
