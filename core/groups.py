@@ -87,7 +87,22 @@ def _in_window(ts: str, from_iso: str | None, to_iso: str | None) -> bool:
 def _chat_item(row: dict[str, Any]) -> Item:
     p = row["payload"]
     extra = {"attachments": p["attachments"]} if p.get("attachments") else {}
+    if is_unthreaded(row["container"] or ""):
+        extra["thread"] = row["thread_id"] or ""
     return Item(row["source_key"], row["item_timestamp"], p.get("sender") or "", p.get("text") or "", extra)
+
+
+def _meeting_items(source: str, when: str, text: str) -> list[Item]:
+    """One item per statement, so that no action item hides behind another."""
+    data = yaml.safe_load(text)
+    if not isinstance(data, dict):
+        return [Item(source, when, "", text)]
+    items = [Item(source, when, "", str(data.get("summary") or ""), {"section": "summary"})]
+    for section in ("my_action_items", "waiting_on_others", "decisions", "open_questions"):
+        for entry in data.get(section) or []:
+            body = yaml.safe_dump(entry, allow_unicode=True, sort_keys=False, width=1000)
+            items.append(Item(source, when, "", body.removesuffix("...\n").strip(), {"section": section}))
+    return items
 
 
 def build_groups(
@@ -139,9 +154,9 @@ def build_groups(
         source = f"transcript:{m['file_id']}"
         if source in excluded or not _in_window(m["modified_time"], from_iso, to_iso):
             continue
-        item = Item(source, m["modified_time"], "", m["extracted_yaml"] or "")
         groups[("meeting", m["file_id"])] = Group(
-            "meeting", m["file_id"], {"title": m["title"]}, [item]
+            "meeting", m["file_id"], {"title": m["title"]},
+            _meeting_items(source, m["modified_time"], m["extracted_yaml"] or ""),
         )
     return list(groups.values())
 

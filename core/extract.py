@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from connectors.chat import load_chat_users
@@ -71,14 +71,39 @@ def _task_view(t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
+    if group.kind == "meeting":
+        return item.extra.get("section") == "my_action_items"
+    if group.kind == "email" or sender == "me":
+        return False
+    if "@me" in text:
+        return True
+    role = group.header.get("channel_role")
+    words = re.sub(r"<?https?://\S+|<customEmojis\S+", " ", text).split()
+    # A bare link or a two-word reply in a DM asks nothing.
+    return role == "dm" and len(words) >= 4
+
+
+def calendar_lines(db: WorkspaceDB) -> list[str]:
+    now = datetime.now(timezone.utc)
+    out = []
+    for row in db.get_raw_items("calendar"):
+        p, start = row["payload"], localtime.parse_iso(row["item_timestamp"])
+        near = timedelta(days=-7) <= start - now <= timedelta(days=7)
+        if near and p.get("status") != "cancelled" and p.get("event_type") in (None, "default"):
+            out.append(f"{localtime.local_weekday_minute(row['item_timestamp'])} {p.get('title')}")
+    return out
+
+
 def build_prompt(
     db: WorkspaceDB, config: dict[str, Any], batch_id: str, groups: list[Group]
-) -> tuple[str, dict[str, str]]:
+) -> tuple[str, dict[str, str], list[str]]:
     names = Names(db, config)
     limit = int(config.get("chat", {}).get("thread_context_messages", 3))
     aliases: dict[str, str] = {}
     counts = dict.fromkeys(PREFIX.values(), 0)
     blocks = []
+    needs: list[str] = []
     for g in groups:
         block: dict[str, Any] = {"type": g.kind, **g.header}
         context = [
@@ -88,15 +113,25 @@ def build_prompt(
         if context:
             block["context_readonly"] = context
         messages = []
-        for item in sorted(g.items, key=lambda i: (i.timestamp, i.source_key)):
+        ordered = sorted(g.items, key=lambda i: (i.timestamp, i.source_key))
+        threads = [i.extra.get("thread") for i in ordered]
+        shared = [t for t in dict.fromkeys(threads) if t and threads.count(t) > 1]
+        for item in ordered:
             prefix = PREFIX[g.kind]
             counts[prefix] += 1
             alias = f"{prefix}{counts[prefix]}"
             aliases[alias] = item.source_key
-            message = {"a": alias, "time": localtime.local_minute(item.timestamp)}
+            message = {"a": alias, "time": localtime.local_weekday_minute(item.timestamp)}
             if item.sender:
                 message["from"] = names.sender(item.sender)
-            messages.append({**message, "text": names.text(item.text), **item.extra})
+            text = names.text(item.text)
+            extra = {k: v for k, v in item.extra.items() if k != "thread"}
+            if item.extra.get("thread") in shared:
+                extra["thread"] = shared.index(item.extra["thread"]) + 1
+            if _needs_answer(g, item, message.get("from", ""), text):
+                needs.append(alias)
+                extra["must_answer"] = True
+            messages.append({**message, "text": text, **extra})
         block["messages"] = messages
         blocks.append(block)
 
@@ -104,7 +139,8 @@ def build_prompt(
     history = int(config["storage"].get("completed_history_days", 30))
     data = {
         "batch_id": batch_id,
-        "today": localtime.today(),
+        "today": f"{localtime.today()} ({datetime.fromisoformat(localtime.today()):%A})",
+        "calendar": calendar_lines(db),
         "me": {"name": user.get("name"), "aliases": user.get("aliases", []), "email": user.get("email")},
         "my_projects": config.get("projects") or [],
         "open_tasks": [_task_view(t) for t in db.get_active_tasks()],
@@ -115,7 +151,7 @@ def build_prompt(
         ],
         "groups": blocks,
     }
-    return BRIEFING_RULES + json.dumps(data, ensure_ascii=False, separators=(",", ":")), aliases
+    return BRIEFING_RULES + json.dumps(data, ensure_ascii=False, separators=(",", ":")), aliases, needs
 
 
 def fit_chunk(
@@ -130,7 +166,7 @@ def fit_chunk(
     base = "B-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")[:-3]
     clusters = list(chunk.clusters)
     while True:
-        prompt, aliases = build_prompt(db, config, base, [g for c in clusters for g in c])
+        prompt, aliases, needs = build_prompt(db, config, base, [g for c in clusters for g in c])
         if count_tokens(prompt) <= limit:
             break
         if len(clusters) > 1:
@@ -146,8 +182,10 @@ def fit_chunk(
             break
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO batches(id, aliases_json, versions_json, created_at) VALUES (?, ?, ?, ?)",
-            (base, json.dumps(aliases), json.dumps(_versions(conn, aliases.values())), utc_now_iso()),
+            "INSERT INTO batches(id, aliases_json, versions_json, needs_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (base, json.dumps(aliases), json.dumps(_versions(conn, aliases.values())),
+             json.dumps(needs), utc_now_iso()),
         )
     return base, prompt
 
@@ -204,6 +242,26 @@ def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str]) -
     return _normal(names.text(" ".join(out)))
 
 
+def _same_work(
+    db: WorkspaceDB, config: dict[str, Any], task: dict[str, Any], sources: list[str]
+) -> bool:
+    def threads(keys: list[str]) -> set[str]:
+        with db.connect() as conn:
+            rows = [
+                conn.execute("SELECT thread_id FROM raw_items WHERE source_key = ?", (k,)).fetchone()
+                for k in keys
+            ]
+        return {r["thread_id"] for r in rows if r and r["thread_id"]}
+
+    if threads(task["sources"]) & threads(sources):
+        return True
+    text = _source_texts(db, config, sources)
+    if any(_normal(r) in text for r in task["refs"]):
+        return True
+    words = {w for w in _normal(task["title"]).split() if len(w) >= 4}
+    return len(words & set(text.split())) >= 2
+
+
 def _valid_due(value: Any) -> bool:
     if not isinstance(value, str) or not _DUE_RE.match(value):
         return False
@@ -215,7 +273,11 @@ def _valid_due(value: Any) -> bool:
 
 
 def check(
-    db: WorkspaceDB, config: dict[str, Any], data: dict[str, Any], aliases: dict[str, str]
+    db: WorkspaceDB,
+    config: dict[str, Any],
+    data: dict[str, Any],
+    aliases: dict[str, str],
+    needs: set[str] = frozenset(),
 ) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
     """(entries that passed, errors). Each entry gets its source keys in `sources`."""
     errors: list[str] = []
@@ -223,6 +285,7 @@ def check(
     tasks = {t["id"]: t for t in db.get_tasks()}
     used: set[str] = set()
     rejected: set[str] = set()
+    bulk: set[str] = set()
 
     for section in SECTIONS:
         entries = data.get(section) or []
@@ -285,6 +348,13 @@ def check(
                 ):
                     errors.append(f"{where}: due_quote is not found word for word in the evidence.")
                     entry["due"] = None
+            if section == "updates" and (entry.get("due") or entry.get("impact") not in (None, "none")):
+                if not _same_work(db, config, tasks[entry["id"]], entry["sources"]):
+                    errors.append(
+                        f"{where}: the evidence does not name {entry['id']}'s work, so it cannot set its due "
+                        "date or impact. Leave them out. If the message asks for something itself, that is a new task."
+                    )
+                    entry["due"], entry["impact"] = None, "none"
             if not entry.get("due"):
                 entry["due_quote"] = ""
             refs = entry.get("refs") if isinstance(entry.get("refs"), list) else []
@@ -307,14 +377,58 @@ def check(
         unknown = [a for a in listed if a not in aliases]
         if unknown:
             errors.append(f"ignored.{reason}: unknown aliases {unknown[:10]}.")
-        used.update(a for a in listed if a in aliases)
-
-    missing = sorted(set(aliases) - used, key=lambda a: (a[0], int(a[1:])))
+        bulk.update(a for a in listed if a in aliases)
+    dismissed = _check_dismissed(db, data.get("dismissed"), aliases, tasks, errors)
+    blocked = (needs & bulk) - used - dismissed
+    for a in sorted(blocked, key=lambda a: (a[0], int(a[1:]))):
+        errors.append(
+            f"{a} is addressed to me, so it cannot be ignored in bulk. Use it as evidence, "
+            "or give it its own entry in dismissed."
+        )
+    used |= dismissed | (bulk - blocked)
+    missing = sorted(set(aliases) - used - blocked, key=lambda a: (a[0], int(a[1:])))
     if missing:
         errors.append(f"{len(missing)} alias(es) not accounted for: {', '.join(missing)}.")
     # A message behind a rejected entry stays pending even if another entry also cites it.
     good["_used"] = [{"aliases": used - rejected}]
     return good, errors
+
+
+DISMISS_REASONS = ("done", "past_event", "superseded", "not_mine", "no_ask", "tracked_by_code")
+
+
+def _check_dismissed(
+    db: WorkspaceDB, entries: Any, aliases: dict[str, str], tasks: dict[str, Any], errors: list[str]
+) -> set[str]:
+    out: set[str] = set()
+    if not isinstance(entries or [], list):
+        errors.append("dismissed must be a list.")
+        return out
+    with db.connect() as conn:
+        known = {
+            r[0].split(":", 1)[1].lower()
+            for r in conn.execute("SELECT source_key FROM raw_items WHERE source_type IN ('jira', 'github')")
+        }
+    for n, e in enumerate(entries or [], start=1):
+        where = f"dismissed[{n}]"
+        if not isinstance(e, dict) or e.get("a") not in aliases:
+            errors.append(f"{where}: unknown alias.")
+            continue
+        proof = str(e.get("proof") or "").strip()
+        refs = {r.lower() for r in find_refs(proof)}
+        shown = proof in aliases or proof in tasks or proof == "context" or bool(refs & known)
+        if e.get("why") not in DISMISS_REASONS:
+            errors.append(f"{where}: why must be one of {DISMISS_REASONS}.")
+        elif e["why"] == "done" and (not shown or proof == e["a"]):
+            errors.append(
+                f"{where} ({e['a']}): 'done' needs proof: the alias of the message that shows it, "
+                "a task id, a Jira key or PR, or \"context\". Without proof it is a new task."
+            )
+        elif e["why"] == "tracked_by_code" and not (refs & known or proof in tasks):
+            errors.append(f"{where} ({e['a']}): 'tracked_by_code' needs the task id, Jira key or PR in proof.")
+        else:
+            out.add(e["a"])
+    return out
 
 
 def source_link(db: WorkspaceDB, source: str) -> str:
@@ -388,7 +502,9 @@ def apply(
     data = parse_reply(text)
     batch_id = str(data.get("batch_id") or "")
     aliases = get_batch(db, batch_id)
-    good, errors = check(db, config, data, aliases)
+    with db.connect() as conn:
+        row = conn.execute("SELECT needs_json FROM batches WHERE id = ?", (batch_id,)).fetchone()
+    good, errors = check(db, config, data, aliases, set(json.loads(row["needs_json"])))
     if errors and not salvage:
         raise PatchError("\n".join(errors))
 
@@ -532,7 +648,9 @@ def apply(
         versions = json.loads(
             conn.execute("SELECT versions_json FROM batches WHERE id = ?", (batch_id,)).fetchone()[0]
         )
-        for source in {aliases[a] for a in used}:
+        # A meeting has one alias per statement and is finished only with all of them.
+        open_sources = {aliases[a] for a in aliases if a not in used}
+        for source in {aliases[a] for a in used} - open_sources:
             if source.startswith("transcript:"):
                 conn.execute(
                     "UPDATE transcripts SET status = 'bundled', exported_batch_id = ? "

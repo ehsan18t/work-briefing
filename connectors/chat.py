@@ -312,6 +312,10 @@ def sync_chat(
                 sender = msg.get("sender") or {}
                 if sender.get("name") and sender.get("displayName"):
                     seen_users[sender["name"]] = sender["displayName"]
+                for note in msg.get("annotations") or []:
+                    user = (note.get("userMention") or {}).get("user") or {}
+                    if user.get("name") and user.get("displayName"):
+                        seen_users.setdefault(user["name"], user["displayName"])
                 payload = _format_message_payload(
                     msg, space_lbl, role, user_overrides, unknown_user_ids
                 )

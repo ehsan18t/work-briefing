@@ -702,7 +702,7 @@ class Transcripts(Base):
         self.assertTrue(all(groups.estimate_tokens(p) <= 450 for p in parts))
 
     def test_merge_removes_overlap_duplicates(self):
-        target = {"file_id": "F", "title": "T", "raw_markdown": "Ana: hi\n" * 200}
+        target = {"file_id": "F", "title": "T", "modified_time": "2026-01-05T10:00:00Z", "raw_markdown": "Ana: hi\n" * 200}
         reply = '```yaml\nfile_id: "F"\nsummary: "s"\nmy_action_items:\n  - task: "a"\n    quote: "Ana: a"\n```'
         out = transcripts.extract_transcript(target, {}, max_tokens=200, retries=0, generate=lambda m: reply)
         self.assertEqual(out.count("task: a"), 1)

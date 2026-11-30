@@ -140,6 +140,7 @@ class WorkspaceDB:
                     id TEXT PRIMARY KEY,
                     aliases_json TEXT NOT NULL,
                     versions_json TEXT NOT NULL,
+                    needs_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
 

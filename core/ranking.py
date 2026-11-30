@@ -63,8 +63,12 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
         return Ranked(task, tier, reason, overdue, sort)
 
     if kind == "rsvp":
+        if facts.get("series"):
+            return out("later", "recurring, no reply yet")
         soon = left is not None and left <= cfg["rsvp_days"]
         return out("today" if soon else "week", "no reply yet")
+    if facts.get("doubt"):
+        return out("stale", facts["doubt"])
     if overdue > cfg["overdue_stale_days"]:
         return out("stale", "overdue, no recent activity")
     if not code and left is None and quiet > timedelta(days=cfg["quiet_days"]):
@@ -79,6 +83,9 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
     if left is not None and left <= cfg["due_soon_days"]:
         return out("now", f"{waiting} is waiting" if waiting else "")
 
+    # In QA, whoever asked about the ticket is waiting on the tester.
+    if facts.get("handed_off"):
+        return out("handed_off", "")
     flags = facts.get("flags") or []
     if waiting:
         return out("today", "review requested" if kind == "review" and code else f"{waiting} is waiting")
@@ -91,8 +98,6 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
 
     if left is not None and left <= cfg["week_days"]:
         return out("week", "")
-    if facts.get("handed_off"):
-        return out("handed_off", "")
     if facts.get("category") == "In Progress" or kind == "qa":
         return out("week", "" if facts else "QA asked of you")
     if task["origin"] == "meeting":

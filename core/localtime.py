@@ -39,6 +39,10 @@ def local_minute(value: str) -> str:
     return to_local(value).strftime("%Y-%m-%d %H:%M")
 
 
+def local_weekday_minute(value: str) -> str:
+    return to_local(value).strftime("%a %Y-%m-%d %H:%M")
+
+
 def local_stamp(value: str) -> str:
     return to_local(value).isoformat(timespec="seconds")
 

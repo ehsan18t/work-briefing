@@ -162,8 +162,9 @@ def sync_github(
     check_reviews = bool(gh_cfg.get("check_open_pr_reviews", True))
     lookback_days = int(gh_cfg.get("lookback_days", 30))
     now = datetime.now(timezone.utc)
-    if since_dt is None:
-        since_dt = now - timedelta(days=lookback_days)
+    # A short backfill must not hide the state of older open PRs.
+    earliest = now - timedelta(days=lookback_days)
+    since_dt = min(since_dt, earliest) if since_dt else earliest
     since_iso = since_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     projects_cfg = config.get("projects") or []

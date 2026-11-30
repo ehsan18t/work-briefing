@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from typing import Any, Callable
 
 import yaml
 
+from core import localtime
 from core.groups import estimate_tokens
 from core.prompts import TRANSCRIPT_EXTRACTION_PROMPT
 
@@ -43,12 +45,17 @@ def split_transcript(markdown: str, max_tokens: int) -> list[str]:
 
 
 def build_transcript_prompt(target: dict[str, Any], user: dict[str, Any], body: str) -> str:
+    # The title carries the meeting's own time. A doc is often edited days later.
+    stamp = re.search(r"(\d{4})/(\d{2})/(\d{2})", target["title"])
+    day = date(*map(int, stamp.groups())) if stamp else localtime.to_local(target["modified_time"]).date()
     header = TRANSCRIPT_EXTRACTION_PROMPT.format(
         user_name=user.get("name", ""),
         user_aliases=", ".join(user.get("aliases", [])),
         user_email=user.get("email", ""),
         file_id=target["file_id"],
         title=target["title"],
+        meeting_day=f"{day:%A %Y-%m-%d}",
+        days=", ".join(f"{day + timedelta(days=n):%a %Y-%m-%d}" for n in range(15)),
     )
     return f"{header}\n{body}\n"
 

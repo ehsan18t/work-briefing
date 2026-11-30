@@ -13,6 +13,7 @@ from core.extract import source_link
 from core.ranking import Ranked, days_between, due_day, rank_all, settings
 from core.structured import is_deadline_event, is_marker_event
 
+WAITING_SHOWN = 4
 LABELS = {"reply": "REPLY", "review": "REVIEW", "rsvp": "RSVP", "qa": "QA", "task": "TASK"}
 _LINE_RE = re.compile(r"^\s*- \[([ xX])\] (.*) · ([TFLW]-\d+)\s*$")
 _BODY_RE = re.compile(
@@ -113,7 +114,8 @@ def _ref_links(t: dict[str, Any], urls: dict[str, str]) -> list[str]:
     out = []
     for ref in t["refs"]:
         name = ref if "#" not in ref else ref.split("/")[-1].replace("#", " #")
-        out.append(link(name, urls.get(ref, "")))
+        pr_url = "https://github.com/" + ref.replace("#", "/pull/") if "#" in ref else ""
+        out.append(link(name, urls.get(ref) or pr_url))
     return out
 
 
@@ -253,7 +255,7 @@ def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[
     if ranked["stale"]:
         page.add("## Still relevant?", "", "Tick if done, delete to drop, or write a new date.", "")
         for r in ranked["stale"]:
-            parts = [f"**{esc(r.task['title'])}**", _due_text(r, today) or f"due none · {r.reason}"]
+            parts = [f"**{esc(r.task['title'])}**", _due_text(r, today) or "due none", esc(r.reason)]
             where = [_where(r.task, db), *_ref_links(r.task, urls), esc(r.task["requester"] or "")]
             page.item(r.task["id"], " · ".join(parts), " · ".join(p for p in where if p))
         page.add("")
@@ -275,8 +277,14 @@ def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[
 
     if by_type["waiting"]:
         page.add("## Waiting on others", "")
-        for n in by_type["waiting"]:
+        first, rest = by_type["waiting"][:WAITING_SHOWN], by_type["waiting"][WAITING_SHOWN:]
+        for n in first:
             note_line(n)
+        if rest:
+            page.add("", f"<details><summary>{len(rest)} more</summary>", "")
+            for n in rest:
+                note_line(n)
+            page.add("", "</details>")
         page.add("")
 
     def fold(name: str, count: int) -> None:

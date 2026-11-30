@@ -32,9 +32,13 @@ class Wanted:
 
 
 def is_deadline_event(p: dict[str, Any]) -> bool:
-    if p.get("has_call") or len(p.get("start") or "") < 10:
+    if len(p.get("start") or "") < 10:
         return False
-    return p.get("start") == p.get("end") or bool(_DEADLINE_RE.search(p.get("title") or ""))
+    title = p.get("title") or ""
+    # Calendar adds a call link to everything, so a freeze or deadline is one by name.
+    if re.search(r"\b(freeze|deadline|cut-?off)\b", title, re.IGNORECASE):
+        return True
+    return not p.get("has_call") and (p.get("start") == p.get("end") or bool(_DEADLINE_RE.search(title)))
 
 
 def is_marker_event(p: dict[str, Any]) -> bool:
@@ -147,6 +151,7 @@ def _rsvp(events: list[dict[str, Any]], now: datetime) -> tuple[dict[str, Wanted
             wanted[source_id] = Wanted(
                 source_id, "rsvp", p["title"], p.get("link") or "", "General", token,
                 row["item_timestamp"], "calendar", due=row["item_timestamp"],
+                facts={"series": bool(row["thread_id"])},
             )
     return wanted, {k: v for k, v in closed.items() if k not in wanted}
 

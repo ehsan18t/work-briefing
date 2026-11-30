@@ -43,6 +43,12 @@ def _is_daily_limit(exc: Exception) -> bool:
     return _status_of(exc) == 429 and "perday" in text
 
 
+def _is_network(exc: Exception) -> bool:
+    # google-genai's HTTP library has its own exceptions, unrelated to ConnectionError.
+    names = {c.__name__ for c in type(exc).__mro__}
+    return isinstance(exc, (TimeoutError, ConnectionError)) or "TransportError" in names
+
+
 class LLMClient:
     def __init__(self, spec: ModelSpec, counter: DailyCounter, pacer: Pacer | None = None):
         if load_dotenv is not None:
@@ -88,9 +94,7 @@ class LLMClient:
                     raise DailyLimitReached(
                         f"{self.spec.name} reached its daily limit at the provider."
                     ) from exc
-                transient = _status_of(exc) in (429, 500, 502, 503, 504) or isinstance(
-                    exc, (TimeoutError, ConnectionError)
-                )
+                transient = _status_of(exc) in (429, 500, 502, 503, 504) or _is_network(exc)
                 if not transient or attempt >= max_retries:
                     raise RuntimeError(f"{self.spec.name}: {exc}") from exc
                 wait = min(65.0, 2**attempt * 8.0) + random.uniform(0.5, 2.5)

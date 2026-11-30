@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import app
-from core import extract, groups, models, page, ranking, transcripts
+from core import extract, groups, models, page, ranking, review, transcripts
 from core.db import WorkspaceDB
 from core.llm import LLMResult
 from test_briefing import Base, day, iso, localtime
@@ -152,6 +152,175 @@ class Extraction(Base):
         self.assertEqual(len(self.db.get_tasks()), 1)
 
 
+class Addressed(Base):
+    def setUp(self):
+        super().setUp()
+        self.db.set_sync_value("chat_users", '{"users/1": "Sam Doe"}')
+        self.chat(1, "<users/1> please switch the runner back")
+        self.chat(2, "Done, switched", sender="Sam Doe")
+        self.id, self.prompt = self.batch()
+
+    def apply(self, salvage=False, **sections):
+        return extract.apply(self.db, self.config, self.reply(self.id, **sections), salvage=salvage)
+
+    def dismiss(self, **over):
+        return self.apply(dismissed=[{"a": "c1", "why": "done", "proof": "c2", **over}], ignored={"handled": ["c2"]})
+
+    def test_mention_cannot_be_ignored_in_bulk(self):
+        self.assertEqual(self.prompt.split("DATA", 1)[1].count("must_answer"), 1)
+        for salvage in (False, True):
+            with self.subTest(salvage=salvage):
+                if salvage:
+                    self.apply(True, ignored={"handled": ["c1", "c2"]})
+                else:
+                    with self.assertRaisesRegex(extract.PatchError, "addressed to me"):
+                        self.apply(ignored={"handled": ["c1", "c2"]})
+        left = [i.text for g in groups.build_groups(self.db) for i in g.items]
+        self.assertEqual(left, ["<users/1> please switch the runner back"])
+
+    def test_done_needs_proof(self):
+        for proof in ("", "c1", "c9", "he did it", "ALP-9"):
+            with self.subTest(proof), self.assertRaisesRegex(extract.PatchError, "needs proof"):
+                self.dismiss(proof=proof)
+        self.assertEqual(self.dismiss().unprocessed, 0)
+
+    def test_tracked_by_code_needs_a_known_item(self):
+        with self.assertRaisesRegex(extract.PatchError, "tracked_by_code"):
+            self.dismiss(why="tracked_by_code", proof="ALP-1")
+        self.issue()
+        self.assertEqual(self.dismiss(why="tracked_by_code", proof="ALP-1").unprocessed, 0)
+
+    def test_meeting_is_finished_only_with_every_statement(self):
+        self.apply(new_tasks=[self.ask()], ignored={"handled": ["c2"]})
+        text = "summary: s\nmy_action_items:\n- task: a\n- task: b\n"
+        self.db.upsert_transcript("F", "Sync", iso(), "raw")
+        self.db.save_transcript_extraction("F", text)
+        self.id, _ = self.batch()
+        self.apply(True, new_tasks=[self.ask(evidence=["m2"])], ignored={"handled": ["m1"]})
+        self.assertEqual(len(groups.build_groups(self.db)), 1)
+
+    def test_freeze_with_a_call_link_is_a_deadline(self):
+        from core.structured import is_deadline_event
+        p = {"start": iso(), "end": iso(hours=1), "has_call": True}
+        self.assertTrue(is_deadline_event({**p, "title": "Code Freeze"}))
+        self.assertFalse(is_deadline_event({**p, "title": "Release planning"}))
+
+
+class Review(Base):
+    def setUp(self):
+        super().setUp()
+        self.a = self.add_task(title="Send the recording", waiting="Ana", impact="release")["id"]
+        self.b = self.add_task(title="Share recording")["id"]
+        self.chat(1, "here is the recording", sender="Sam Doe", thread="x0", when=iso(hours=20))
+        (_, self.batch_info), = review.build(self.db, self.config, len, 10**9)
+        self.mine = self.alias_of(1)
+
+    def alias_of(self, n):
+        return next(a for a, s in self.batch_info["proofs"].items() if s == f"chat:spaces/S/messages/{n}")
+
+    def apply(self, **v):
+        import json
+        base = {"id": self.a, "verdict": "keep", "proof": "", "due_applies": True, "impact": "release",
+                "still_waiting": True, "why": "x"}
+        return review.apply(self.db, self.config, json.dumps({"verdicts": [{**base, **v}]}), self.batch_info)
+
+    def get(self, tid=None):
+        return self.db.get_tasks("id = ?", (tid or self.a,))[0]
+
+    def test_done_needs_a_later_message_or_a_finished_ref(self):
+        self.apply(verdict="done", proof="trust me")
+        t = self.get()
+        self.assertEqual(t["status"], "open")
+        self.assertEqual(ranking.rank(t, ranking.DEFAULTS, localtime.today()).tier, "stale")
+        self.pr(live_state="OPEN")
+        self.apply(verdict="done", proof="Org/api#7")
+        self.assertEqual(self.get()["status"], "open")
+        self.apply(verdict="done", proof=self.mine)
+        self.assertEqual(self.get()["status"], "completed")
+
+    def test_undo(self):
+        self.apply(verdict="done", proof=self.mine)
+        self.assertEqual(self.get()["status"], "completed")
+        self.db.restore_latest_backup()
+        self.assertEqual(self.get()["status"], "open")
+
+    def test_an_opinion_never_closes_work(self):
+        for verdict in ("past_event", "maybe_done", "not_mine"):
+            self.apply(verdict=verdict)
+            self.assertEqual(self.get()["status"], "open")
+            self.assertIn("doubt", self.get()["facts"])
+        self.apply(verdict="keep")
+        self.assertNotIn("doubt", self.get()["facts"])
+
+    def test_someone_elses_message_is_not_proof(self):
+        self.chat(2, "I sent the recording", sender="Ana", thread="x0", when=iso(hours=21))
+        (_, self.batch_info), = review.build(self.db, self.config, len, 10**9)
+        self.apply(verdict="done", proof=self.alias_of(2))
+        self.assertEqual(self.get()["status"], "open")
+
+    def test_dropped_connection_is_retried(self):
+        from core.llm import LLMClient
+        TransportError = type("TransportError", (Exception,), {})
+        ReadError = type("ReadError", (TransportError,), {})
+        c = LLMClient(models.load_profile(self.config)["briefing"], models.DailyCounter(self.root / "u.json"))
+        c._call = mock.Mock(side_effect=[ReadError("10054"), LLMResult("ok")])
+        with mock.patch("time.sleep"), mock.patch("builtins.print"):
+            self.assertEqual(c.generate([("user", "x")], step="briefing").text, "ok")
+
+    def test_duplicate_merges_and_never_closes_both(self):
+        import json
+        both = [{"id": x, "verdict": "duplicate", "duplicate_of": y} for x, y in ((self.a, self.b), (self.b, self.a))]
+        review.apply(self.db, self.config, json.dumps({"verdicts": both}), self.batch_info)
+        self.assertEqual((self.get()["status"], self.get(self.b)["status"]), ("cancelled", "open"))
+        self.assertEqual(len(self.get(self.b)["sources"]), 2)
+
+    def test_facts_are_only_lowered(self):
+        self.apply(impact="none", still_waiting=False)
+        self.assertEqual((self.get()["impact"], self.get()["waiting_on_me"]), ("none", ""))
+        self.apply(impact="production")
+        self.assertEqual(self.get()["impact"], "none")
+
+    def test_foreign_ids_tickets_and_garbage_change_nothing(self):
+        self.issue()
+        self.sync()
+        ticket = self.by_source("jira:ALP-1")["id"]
+        for v in ({"id": ticket, "verdict": "done", "proof": self.mine}, {"id": "T-999"}, {"verdict": "explode"}, {"id": ["x"]}):
+            with self.subTest(v):
+                self.apply(**{"impact": "release", **v}) if v.get("id") != ["x"] else None
+        self.assertEqual(self.by_source("jira:ALP-1")["status"], "open")
+
+    def test_items_are_split_over_several_prompts_with_their_own_proofs(self):
+        parts = review.build(self.db, self.config, len, 10)
+        self.assertEqual([p["ids"] for _, p in parts], [[self.a], [self.b]])
+        for text, info in parts:
+            for alias in info["proofs"]:
+                self.assertIn(f'"{alias}"', text)
+
+
+class Followups(Base):
+    def test_a_broadcast_cannot_date_an_unrelated_task(self):
+        tid = self.add_task(title="Deliver the admin roles presentation")["id"]
+        for text, dated in (("Anything you need from me, get it done by today", False),
+                            ("The admin roles slides must be ready by today", True)):
+            self.chat(1 + dated, text, thread=f"n{dated}", container="Team (SPACE)")
+            bid, _ = self.batch()
+            update = [{"id": tid, "due": day(0), "due_quote": "by today", "impact": "release", "evidence": ["c1"]}]
+            run = lambda: extract.apply(self.db, self.config, self.reply(bid, updates=update))
+            if dated:
+                run()
+            else:
+                with self.assertRaisesRegex(extract.PatchError, "does not name"):
+                    run()
+                extract.apply(self.db, self.config, self.reply(bid, ignored={"chatter": ["c1"]}))
+            self.assertEqual(self.db.get_tasks()[0]["due_date"], day(0) if dated else None)
+
+    def test_ticket_in_qa_stays_folded_when_someone_asks_about_it(self):
+        self.issue(status="QA", status_category="In Progress")
+        self.sync()
+        t = self.by_source("jira:ALP-1") | {"waiting_on_me": "Ana"}
+        self.assertEqual(ranking.rank(t, ranking.DEFAULTS, localtime.today()).tier, "handed_off")
+
+
 class Sync(Base):
     def test_ai_update_on_a_ticket_survives_sync(self):
         self.issue()
@@ -274,7 +443,7 @@ class Edits(Base):
     def test_date_written_by_me_beats_a_message(self):
         tid = self.make(due_date=day(5))
         self.edit(f"due {page.short_day(day(5))}", f"due {day(9)}")
-        self.chat(1, "by Monday")
+        self.chat(1, "send the report by Monday")
         bid, _ = self.batch()
         extract.apply(self.db, self.config, self.reply(bid, updates=[
             {"id": tid, "due": day(2), "due_quote": "by Monday", "evidence": ["c1"]}]))
@@ -351,6 +520,8 @@ class Run(Base):
 
         def generate(messages, **_):
             import json
+            if "\nDATA\n" in messages[0][1] and '"items"' in messages[0][1].split("\nDATA\n", 1)[1]:
+                return LLMResult('{"verdicts": []}')
             data = json.loads(messages[0][1].split("\nDATA\n", 1)[1])
             found = [m["a"] for g in data["groups"] for m in g["messages"]]
             return LLMResult(self.reply(data["batch_id"], new_tasks=[self.ask(title=f"Ask {found[0]}")],

@@ -16,13 +16,13 @@ from connectors.drive import (
     materialize_all_transcript_files,
     safe_filename,
 )
-from core import localtime
+from core import localtime, review
 from core.db import WorkspaceDB, utc_now_iso
 from core.extract import PatchError, Report, apply, build_prompt, fit_chunk, get_batch
 from core.groups import build_groups, estimate_tokens, next_chunk, plan_chunks
 from core.models import DailyCounter, DailyLimitReached, ModelSpec, load_profile
 from core.page import apply_feedback, render
-from core.prompts import BRIEFING_SCHEMA
+from core.prompts import BRIEFING_SCHEMA, REVIEW_SCHEMA
 from core.structured import sync_structured
 from core.transcripts import (
     TranscriptError,
@@ -159,15 +159,18 @@ def run_all_syncs(
     return fresh
 
 
-def prepare(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
+def prepare(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> set[str]:
     for line in apply_feedback(db):
         print(f"[feedback] {line}")
+    fresh: set[str] = set()
     if not args.no_sync:
-        for line in sync_structured(db, config, run_all_syncs(db, config)):
+        fresh = run_all_syncs(db, config)
+        for line in sync_structured(db, config, fresh):
             print(f"[sync] {line}")
     materialize_all_transcript_files(
         db, config.get("storage", {}).get("transcripts_dir", "data/transcripts")
     )
+    return fresh
 
 
 def make_counter(config: dict[str, Any]) -> DailyCounter:
@@ -176,7 +179,7 @@ def make_counter(config: dict[str, Any]) -> DailyCounter:
 
 def chunk_budget(db: WorkspaceDB, config: dict[str, Any], spec: ModelSpec) -> int:
     """Input budget left for messages after the rules, open tasks and history."""
-    prompt, _ = build_prompt(db, config, "B-00000000-000000-000", [])
+    prompt, *_ = build_prompt(db, config, "B-00000000-000000-000", [])
     left = spec.chunk_input - estimate_tokens(prompt)
     if left < 2000:
         raise ValueError(
@@ -326,17 +329,31 @@ def process_chunk(prompt: str, config: dict[str, Any], db: WorkspaceDB, client: 
     return apply(db, config, reply, salvage=True)
 
 
+def review_open(
+    config: dict[str, Any], db: WorkspaceDB, client: Any
+) -> None:
+    """Checks every open ask against what was said and done after it."""
+    for prompt, batch in review.build(db, config, estimate_tokens, client.spec.chunk_input):
+        reply = client.generate([("user", prompt)], step="briefing", schema=REVIEW_SCHEMA).text
+        try:
+            for line in review.apply(db, config, reply, batch):
+                print(f"[review] {line}")
+        except PatchError as exc:
+            print(f"[review] Unusable reply, nothing changed: {exc}")
+
+
 def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
     from core.llm import LLMClient
 
     specs = load_profile(config, args.profile)
     retries = int(config["llm"].get("max_validation_retries", 2))
     counter = make_counter(config)
+    fresh: set[str] = set()
     if args.dry_run:
         if not args.no_sync:
             run_all_syncs(db, config)
     else:
-        prepare(args, config, db)
+        fresh = prepare(args, config, db)
 
     try:
         pending = [] if args.skip_transcripts else db.get_pending_transcripts(**window(args))
@@ -355,7 +372,7 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
             return
 
         # New transcripts can add one chunk to the plan.
-        preflight(specs, counter, len(pending), len(planned) + (1 if pending else 0), retries)
+        preflight(specs, counter, len(pending), len(planned) + 1 + (1 if pending else 0), retries)
         clients = {s.name: LLMClient(s, counter) for s in specs.values()}
         extract_pending_transcripts(pending, config, db, clients[specs["transcript"].name], retries)
         client = clients[spec.name]
@@ -375,6 +392,11 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
                 print_report(process_chunk(prompt, config, db, client, retries))
             except PatchError as exc:
                 print(f"       Nothing usable in the reply, left for the next run: {exc}")
+        # New asks may name PRs and tickets that are already finished.
+        for line in sync_structured(db, config, fresh):
+            print(f"[sync] {line}")
+        if tried:
+            review_open(config, db, client)
     except DailyLimitReached as exc:
         print(f"[auto] Stopped: {exc}")
     finally:
