@@ -197,6 +197,9 @@ def sync_calendar(
                         "my_rsvp": my_rsvp,
                         "organizer": (event.get("organizer") or {}).get("displayName")
                         or (event.get("organizer") or {}).get("email", ""),
+                        "link": event.get("htmlLink", ""),
+                        "event_type": event.get("eventType", "default"),
+                        "has_call": bool(event.get("hangoutLink") or event.get("conferenceData")),
                     }
                     if location:
                         payload["location"] = location
@@ -221,6 +224,8 @@ def sync_calendar(
                         "location": payload.get("location"),
                         "description": payload.get("description"),
                         "attached_docs": payload.get("attached_docs"),
+                        "link": payload.get("link"),
+                        "has_call": payload.get("has_call"),
                     },
                     sort_keys=True,
                     ensure_ascii=False,
@@ -242,6 +247,7 @@ def sync_calendar(
                     item_timestamp=item_ts,
                     modified_token=mod_hash,
                     payload=payload,
+                    mark_unprocessed=False,
                 )
                 stats[result] += 1
 

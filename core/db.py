@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from core import localtime
 
@@ -53,11 +54,16 @@ class WorkspaceDB:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            # sqlite3's own context manager commits but never closes.
+            conn.close()
 
     def _init_schema(self) -> None:
         with self.connect() as conn:
@@ -122,6 +128,31 @@ class WorkspaceDB:
 
                 CREATE INDEX IF NOT EXISTS idx_transcripts_status ON transcripts(status);
 
+                CREATE TABLE IF NOT EXISTS batches (
+                    id TEXT PRIMARY KEY,
+                    aliases_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS notes (
+                    id TEXT PRIMARY KEY,
+                    type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    who TEXT NOT NULL DEFAULT '',
+                    due TEXT,
+                    link TEXT NOT NULL DEFAULT '',
+                    sources_json TEXT NOT NULL DEFAULT '[]',
+                    first_seen TEXT NOT NULL,
+                    closed_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS pages (
+                    path TEXT PRIMARY KEY,
+                    content_hash TEXT NOT NULL,
+                    lines_json TEXT NOT NULL,
+                    rendered_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS patch_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     batch_id TEXT,
@@ -177,11 +208,61 @@ class WorkspaceDB:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT 'action'"
                 )
+            if "kind" not in task_cols:
+                self._migrate_tasks(conn)
+
+    @staticmethod
+    def _migrate_tasks(conn: sqlite3.Connection) -> None:
+        for column in (
+            "kind TEXT NOT NULL DEFAULT 'task'",
+            "source_id TEXT",
+            "link TEXT NOT NULL DEFAULT ''",
+            "refs_json TEXT NOT NULL DEFAULT '[]'",
+            "waiting_on_me TEXT NOT NULL DEFAULT ''",
+            "impact TEXT NOT NULL DEFAULT 'none'",
+            "due_quote TEXT NOT NULL DEFAULT ''",
+            "first_seen TEXT NOT NULL DEFAULT ''",
+            "last_activity TEXT NOT NULL DEFAULT ''",
+            "user_title INTEGER NOT NULL DEFAULT 0",
+            "facts_json TEXT NOT NULL DEFAULT '{}'",
+            "closed_by TEXT NOT NULL DEFAULT ''",
+            "closed_token TEXT NOT NULL DEFAULT ''",
+        ):
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {column}")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source_id ON tasks(source_id) "
+            "WHERE source_id IS NOT NULL"
+        )
+        conn.execute(
+            "UPDATE tasks SET kind = CASE category WHEN 'pr_review' THEN 'review' "
+            "WHEN 'qa' THEN 'qa' ELSE 'task' END"
+        )
+        # Code tracks these from their APIs, so they are never sent to the AI.
+        conn.execute(
+            "UPDATE raw_items SET processed = 1, queued = 0 "
+            "WHERE source_type IN ('calendar', 'github', 'jira')"
+        )
+        for row in conn.execute("SELECT id, sources_json, created_at FROM tasks").fetchall():
+            times = []
+            for src in json.loads(row["sources_json"] or "[]"):
+                hit = conn.execute(
+                    "SELECT item_timestamp FROM raw_items WHERE source_key = ?", (src,)
+                ).fetchone()
+                if hit:
+                    times.append(hit["item_timestamp"])
+            conn.execute(
+                "UPDATE tasks SET first_seen = ?, last_activity = ? WHERE id = ?",
+                (min(times, default=row["created_at"]), max(times, default=row["created_at"]), row["id"]),
+            )
 
     def create_backup(self, tag: str = "pre-apply") -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         backup_path = self.backup_dir / f"workspace-{stamp}-{tag}.db"
-        with self.connect() as src, sqlite3.connect(backup_path) as dst:
+        n = 1
+        while backup_path.exists():
+            n += 1
+            backup_path = self.backup_dir / f"workspace-{stamp}-{tag}-{n}.db"
+        with self.connect() as src, closing(sqlite3.connect(backup_path)) as dst:
             src.backup(dst)
         return backup_path
 
@@ -195,7 +276,9 @@ class WorkspaceDB:
         backup_path = Path(row["backup_path"])
         if not backup_path.exists():
             raise FileNotFoundError(f"Backup file not found: {backup_path}")
-        with sqlite3.connect(backup_path) as src, sqlite3.connect(self.db_path) as dst:
+        with closing(sqlite3.connect(backup_path)) as src, closing(
+            sqlite3.connect(self.db_path)
+        ) as dst:
             src.backup(dst)
         return backup_path
 
@@ -374,43 +457,6 @@ class WorkspaceDB:
                 ),
             )
             return "updated"
-
-    def get_thread_context(
-        self,
-        source_type: str,
-        thread_id: str,
-        exclude_keys: set[str],
-        limit: int = 3,
-    ) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT source_key, item_timestamp, payload_json
-                FROM raw_items
-                WHERE source_type = ? AND thread_id = ?
-                ORDER BY item_timestamp ASC
-                """,
-                (source_type, thread_id),
-            ).fetchall()
-
-        prior = [r for r in rows if r["source_key"] not in exclude_keys]
-        if not prior:
-            return []
-
-        selected = [prior[0]]
-        if len(prior) > 1 and limit > 1:
-            for item in prior[-(limit - 1) :]:
-                if item["source_key"] != selected[0]["source_key"]:
-                    selected.append(item)
-
-        return [
-            {
-                "source_key": r["source_key"],
-                "timestamp": r["item_timestamp"],
-                **json.loads(r["payload_json"]),
-            }
-            for r in selected
-        ]
 
     def get_transcript_modified_time(self, file_id: str) -> str | None:
         with self.connect() as conn:
@@ -597,16 +643,41 @@ class WorkspaceDB:
             rows = conn.execute("SELECT id, status FROM tasks").fetchall()
         return {r["id"]: r["status"] for r in rows}
 
-    def get_recent_source_to_task_map(self, days: int = 30) -> dict[str, list[str]]:
+    def get_tasks(self, where: str = "1=1", params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT * FROM tasks WHERE {where}", params).fetchall()
+        return [self._row_to_task(r) for r in rows]
+
+    def get_source_to_task_map(self) -> dict[str, list[str]]:
         mapping: dict[str, list[str]] = {}
-        tasks = self.get_active_tasks() + self.get_completed_tasks_window(days=days)
-        for t in tasks:
+        for t in self.get_tasks():
             for src in t["sources"]:
                 mapping.setdefault(src, []).append(t["id"])
         return mapping
 
+    def get_raw_items(self, *source_types: str) -> list[dict[str, Any]]:
+        marks = ",".join("?" for _ in source_types)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM raw_items WHERE source_type IN ({marks}) "
+                "ORDER BY item_timestamp, source_key",
+                source_types,
+            ).fetchall()
+        return [{**dict(r), "payload": json.loads(r["payload_json"])} for r in rows]
+
+    def allocate_note_id(self, conn: sqlite3.Connection, prefix: str) -> str:
+        key = f"next_note_seq_{prefix}"
+        row = conn.execute("SELECT value FROM sync_state WHERE key = ?", (key,)).fetchone()
+        seq = int(row["value"]) if row else 1
+        conn.execute(
+            "INSERT INTO sync_state(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(seq + 1)),
+        )
+        return f"{prefix}-{seq:03d}"
+
     @staticmethod
-    def _log_undo_point(
+    def log_undo_point(
         conn: sqlite3.Connection, name: str, backup_path: Path, summary: dict[str, Any]
     ) -> None:
         # `undo` restores the backup named by the newest patch_logs row.
@@ -651,15 +722,16 @@ class WorkspaceDB:
                     """
                     UPDATE tasks
                     SET status = ?, outcome = CASE WHEN outcome = '' THEN ? ELSE outcome END,
-                        updated_at = ?, completed_at = ?
-                    WHERE id = ?
+                        updated_at = ?, completed_at = ?, closed_by = 'me',
+                        closed_token = COALESCE(json_extract(facts_json, '$.token'), '')
+                    WHERE id = ? AND status NOT IN ('completed', 'cancelled')
                     """,
                     (status, outcome, now, now, tid),
                 )
                 if cur.rowcount > 0:
                     closed.append(tid)
             if closed:
-                self._log_undo_point(conn, "close", backup_path, {"closed": len(closed)})
+                self.log_undo_point(conn, "close", backup_path, {"closed": len(closed)})
         return closed, backup_path
 
     def reset_tasks_for_rebuild(
@@ -677,8 +749,10 @@ class WorkspaceDB:
         chat_excluded = 0
 
         with self.connect() as conn:
-            self._log_undo_point(conn, "reset-tasks", backup_path, {})
+            self.log_undo_point(conn, "reset-tasks", backup_path, {})
             conn.execute("DELETE FROM tasks")
+            conn.execute("DELETE FROM notes")
+            conn.execute("DELETE FROM pages")
             conn.execute(
                 "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', '1') "
                 "ON CONFLICT(key) DO UPDATE SET value = '1'"
@@ -722,101 +796,6 @@ class WorkspaceDB:
             "chat_kept_for_rebuild": chat_kept,
             "chat_excluded_by_allowlist": chat_excluded,
         }
-
-    def prepare_export_batch(
-        self,
-        *,
-        from_iso: str | None = None,
-        to_iso: str | None = None,
-    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
-        batch_id = "B-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-
-        raw_clauses = ["processed = 0"]
-        raw_params: list[Any] = []
-        tr_clauses = ["status = 'extracted'"]
-        tr_params: list[Any] = []
-
-        if from_iso:
-            raw_clauses.append("item_timestamp >= ?")
-            raw_params.append(from_iso)
-            tr_clauses.append("modified_time >= ?")
-            tr_params.append(from_iso)
-        if to_iso:
-            raw_clauses.append("item_timestamp < ?")
-            raw_params.append(to_iso)
-            tr_clauses.append("modified_time < ?")
-            tr_params.append(to_iso)
-
-        with self.connect() as conn:
-            raw_rows = conn.execute(
-                f"SELECT * FROM raw_items WHERE {' AND '.join(raw_clauses)} "
-                "ORDER BY item_timestamp ASC",
-                raw_params,
-            ).fetchall()
-
-            raw_keys = [r["source_key"] for r in raw_rows]
-            if raw_keys:
-                placeholders = ",".join("?" for _ in raw_keys)
-                conn.execute(
-                    f"UPDATE raw_items SET exported_batch_id = ? "
-                    f"WHERE source_key IN ({placeholders})",
-                    (batch_id, *raw_keys),
-                )
-
-            tr_rows = conn.execute(
-                f"""
-                SELECT file_id, title, modified_time, extracted_yaml
-                FROM transcripts
-                WHERE {' AND '.join(tr_clauses)}
-                ORDER BY modified_time ASC
-                """,
-                tr_params,
-            ).fetchall()
-
-            tr_ids = [r["file_id"] for r in tr_rows]
-            if tr_ids:
-                placeholders = ",".join("?" for _ in tr_ids)
-                conn.execute(
-                    f"UPDATE transcripts SET exported_batch_id = ? "
-                    f"WHERE file_id IN ({placeholders})",
-                    (batch_id, *tr_ids),
-                )
-
-            conn.execute(
-                "INSERT INTO sync_state(key, value) VALUES ('latest_batch_id', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (batch_id,),
-            )
-
-        raw_items = [
-            {
-                "source_key": r["source_key"],
-                "source_type": r["source_type"],
-                "thread_id": r["thread_id"],
-                "container": r["container"],
-                "timestamp": r["item_timestamp"],
-                "payload": json.loads(r["payload_json"]),
-            }
-            for r in raw_rows
-        ]
-        extracted_transcripts = [dict(r) for r in tr_rows]
-        return batch_id, raw_items, extracted_transcripts
-
-    def get_batch_source_keys(self, batch_id: str) -> set[str]:
-        with self.connect() as conn:
-            raw_rows = conn.execute(
-                "SELECT source_key FROM raw_items "
-                "WHERE exported_batch_id = ? AND processed = 0",
-                (batch_id,),
-            ).fetchall()
-            tr_rows = conn.execute(
-                "SELECT file_id FROM transcripts "
-                "WHERE exported_batch_id = ? AND status = 'extracted'",
-                (batch_id,),
-            ).fetchall()
-        keys = {r["source_key"] for r in raw_rows}
-        keys.update(f"transcript:{r['file_id']}" for r in tr_rows)
-        return keys
 
     def get_status_summary(self) -> dict[str, Any]:
         with self.connect() as conn:
@@ -870,6 +849,19 @@ class WorkspaceDB:
             "notes": row["notes"],
             "outcome": row["outcome"],
             "sources": json.loads(row["sources_json"] or "[]"),
+            "kind": row["kind"],
+            "source_id": row["source_id"],
+            "link": row["link"],
+            "refs": json.loads(row["refs_json"] or "[]"),
+            "waiting_on_me": row["waiting_on_me"],
+            "impact": row["impact"],
+            "due_quote": row["due_quote"],
+            "first_seen": row["first_seen"],
+            "last_activity": row["last_activity"],
+            "user_title": bool(row["user_title"]),
+            "facts": json.loads(row["facts_json"] or "{}"),
+            "closed_by": row["closed_by"],
+            "closed_token": row["closed_token"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "completed_at": row["completed_at"],

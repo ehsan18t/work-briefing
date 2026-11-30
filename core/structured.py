@@ -1,0 +1,261 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from core import localtime
+from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
+from core.groups import find_refs
+
+RSVP_DAYS = 7
+_DEADLINE_RE = re.compile(r"\b(freeze|deadline|release|cut-?off)\b", re.IGNORECASE)
+_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
+
+
+@dataclass
+class Wanted:
+    source_id: str
+    kind: str
+    title: str
+    link: str
+    project: str
+    token: str
+    seen: str
+    origin: str
+    refs: list[str] = field(default_factory=list)
+    due: str | None = None
+    waiting: str = ""
+    facts: dict[str, Any] = field(default_factory=dict)
+
+
+def is_deadline_event(p: dict[str, Any]) -> bool:
+    if p.get("has_call") or len(p.get("start") or "") < 10:
+        return False
+    return p.get("start") == p.get("end") or bool(_DEADLINE_RE.search(p.get("title") or ""))
+
+
+def is_marker_event(p: dict[str, Any]) -> bool:
+    return p.get("event_type") in ("workingLocation", "birthday", "outOfOffice", "focusTime")
+
+
+def pr_flags(p: dict[str, Any]) -> list[str]:
+    return [
+        text
+        for key, text in (
+            ("changes_requested", "changes requested"),
+            ("ci_failing", "CI failing"),
+            ("conflicts", "merge conflicts"),
+        )
+        if p.get(key)
+    ]
+
+
+def _jira(
+    items: list[dict[str, Any]], prs: list[dict[str, Any]], handed_off: set[str]
+) -> tuple[dict[str, Wanted], dict[str, str]]:
+    wanted: dict[str, Wanted] = {}
+    closed: dict[str, str] = {}
+    for row in items:
+        p = row["payload"]
+        source_id = f"jira:{p['key']}"
+        if p["status_category"] == "Done":
+            closed[source_id] = f"now {p['status']}"
+        elif not p.get("mine"):
+            closed[source_id] = "no longer assigned to me"
+        else:
+            own = [
+                pr for pr in prs
+                if pr["payload"].get("mine") and p["key"] in _KEY_RE.findall(pr["payload"]["title"])
+            ]
+            open_prs = [pr["payload"] for pr in own if pr["payload"]["live_state"] in ("OPEN", "DRAFT")]
+            merged = [pr for pr in own if pr["payload"]["live_state"] == "MERGED"]
+            flags = sorted({f for pr in open_prs for f in pr_flags(pr)})
+            if merged and not open_prs and p["status"].lower() == "code review":
+                flags.append("PRs merged, ticket still in Code Review")
+            wanted[source_id] = Wanted(
+                source_id, "task", p["summary"], p["url"], p["project"], row["modified_token"],
+                row["item_timestamp"], "jira", [p["key"]], p.get("due"),
+                facts={
+                    "priority": p["priority"], "status": p["status"], "category": p["status_category"],
+                    "flags": flags,
+                    "handed_off": p["status"].lower() in handed_off and not open_prs,
+                    "prs": [{"name": f"{x['repo'].split('/')[-1]} #{x['number']}", "url": x["url"]} for x in open_prs],
+                },
+            )
+    return wanted, closed
+
+
+def _github(
+    prs: list[dict[str, Any]], my_tickets: set[str]
+) -> tuple[dict[str, Wanted], dict[str, str]]:
+    wanted: dict[str, Wanted] = {}
+    closed: dict[str, str] = {}
+    for row in prs:
+        p = row["payload"]
+        ref = f"{p['repo']}#{p['number']}"
+        name = f"{p['repo'].split('/')[-1]} #{p['number']}"
+        done = {"MERGED": "merged", "CLOSED": "closed"}.get(p["live_state"])
+
+        review = f"review:{ref}"
+        if done or p["my_review"] != "requested":
+            closed[review] = done or (
+                "I reviewed it" if p["my_review"] != "none" else "request removed"
+            )
+        else:
+            wanted[review] = Wanted(
+                review, "review", p["title"], p["url"], p["project"], row["modified_token"],
+                row["item_timestamp"], "github", [ref.lower()], waiting=p["author"],
+                facts={"pr": name, "author": p["author"]},
+            )
+
+        own = f"github:{ref}"
+        flags = pr_flags(p) if not done and p.get("mine") else []
+        on_ticket = my_tickets & set(_KEY_RE.findall(p["title"]))
+        if flags and not on_ticket:
+            wanted[own] = Wanted(
+                own, "task", p["title"], p["url"], p["project"], row["modified_token"],
+                row["item_timestamp"], "github", [ref.lower()], facts={"pr": name, "flags": flags},
+            )
+        else:
+            closed[own] = done or ("shown on its ticket" if flags else "nothing left to fix")
+    return wanted, closed
+
+
+def _rsvp(events: list[dict[str, Any]], now: datetime) -> tuple[dict[str, Wanted], dict[str, str]]:
+    wanted: dict[str, Wanted] = {}
+    closed: dict[str, str] = {}
+    horizon = now + timedelta(days=RSVP_DAYS)
+    for row in sorted(events, key=lambda r: r["item_timestamp"]):
+        p = row["payload"]
+        source_id = f"rsvp:{row['thread_id'] or row['source_key']}"
+        start = localtime.parse_iso(row["item_timestamp"])
+        pending = (
+            p.get("my_rsvp") == "needsAction"
+            and p.get("status") != "cancelled"
+            and now < start <= horizon
+            and not is_deadline_event(p)
+            and not is_marker_event(p)
+        )
+        if not pending:
+            closed[source_id] = "answered, cancelled or over"
+        elif source_id not in wanted:
+            wanted[source_id] = Wanted(
+                source_id, "rsvp", p["title"], p.get("link") or "", "General", p["start"],
+                row["item_timestamp"], "calendar", due=row["item_timestamp"],
+            )
+    return wanted, {k: v for k, v in closed.items() if k not in wanted}
+
+
+def sync_structured(
+    db: WorkspaceDB, config: dict[str, Any], fresh: set[str], now: datetime | None = None
+) -> list[str]:
+    """`fresh`: sources read completely in this run. Others neither open nor close anything."""
+    now = now or datetime.now(timezone.utc)
+    prs = db.get_raw_items("github")
+    wanted: dict[str, Wanted] = {}
+    closed: dict[str, str] = {}
+    statuses = config.get("jira", {}).get("handed_off_statuses", ["QA"])
+    handed_off = {str(s).lower() for s in statuses}
+    jira_w, jira_c = _jira(db.get_raw_items("jira"), prs, handed_off)
+    tickets = {w.refs[0] for w in jira_w.values()}
+    for name, (w, c) in (
+        ("jira", (jira_w, jira_c)),
+        ("github", _github(prs, tickets)),
+        ("calendar", _rsvp(db.get_raw_items("calendar"), now)),
+    ):
+        if name in fresh:
+            wanted |= w
+            closed |= c
+
+    stamp = utc_now_iso()
+    rows = {t["source_id"]: t for t in db.get_tasks("source_id IS NOT NULL")}
+    log: list[str] = []
+    backup = db.create_backup(tag="pre-sync")
+    with db.connect() as conn:
+        for sid, w in wanted.items():
+            facts = {**w.facts, "token": w.token}
+            row = rows.get(sid)
+            if row is None:
+                tid = db.allocate_task_id(conn)
+                conn.execute(
+                    "INSERT INTO tasks (id, source_id, kind, title, link, project, origin, status, "
+                    "due_date, waiting_on_me, refs_json, facts_json, first_seen, last_activity, "
+                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (tid, sid, w.kind, w.title, w.link, w.project, w.origin, w.due, w.waiting,
+                     json.dumps(w.refs), json.dumps(facts), stamp, w.seen, stamp, stamp),
+                )
+                log.append(f"{tid} opened: {w.title}")
+                continue
+            reopen = row["status"] in CLOSED_STATUSES and (
+                # What I closed myself returns only when the source has changed since.
+                row["closed_by"] != "me" or row["closed_token"] != w.token
+            )
+            status = "open" if reopen else row["status"]
+            due = row["due_date"] if row["facts"].get("my_due") else w.due
+            if row["facts"].get("my_due"):
+                facts["my_due"] = True
+            conn.execute(
+                "UPDATE tasks SET title = ?, link = ?, project = ?, due_date = ?, waiting_on_me = ?, "
+                "refs_json = ?, facts_json = ?, last_activity = ?, status = ?, updated_at = ? WHERE id = ?",
+                (row["title"] if row["user_title"] else w.title, w.link, w.project, due, w.waiting,
+                 json.dumps(w.refs), json.dumps(facts), w.seen, status, stamp, row["id"]),
+            )
+            if reopen:
+                conn.execute(
+                    "UPDATE tasks SET completed_at = NULL, closed_by = '', outcome = '' WHERE id = ?",
+                    (row["id"],),
+                )
+                log.append(f"{row['id']} reopened: {w.title}")
+        for sid, reason in closed.items():
+            row = rows.get(sid)
+            if row and row["status"] not in CLOSED_STATUSES:
+                conn.execute(
+                    "UPDATE tasks SET status = 'completed', completed_at = ?, closed_by = 'source', "
+                    "outcome = ? WHERE id = ?", (stamp, reason, row["id"]),
+                )
+                log.append(f"{row['id']} closed ({reason}): {row['title']}")
+        _close_asks(conn, db, log, stamp, fresh)
+        if log:
+            db.log_undo_point(conn, "sync", backup, {"changes": len(log)})
+    if not log:
+        backup.unlink(missing_ok=True)
+    return log
+
+
+def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: set[str]) -> None:
+    """Reviews and QA asked for in messages, once every PR or issue they name is finished."""
+    prs = {
+        f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r["payload"]
+        for r in db.get_raw_items("github")
+    } if "github" in fresh else {}
+    issues = {r["payload"]["key"]: r["payload"] for r in db.get_raw_items("jira")} if "jira" in fresh else {}
+    for t in db.get_tasks("source_id IS NULL AND status NOT IN ('completed', 'cancelled')"):
+        refs = set(t["refs"]) or find_refs(t["title"])
+        if t["kind"] == "review":
+            refs = {r for r in refs if "#" in r}
+            done = [
+                r in prs and (prs[r]["live_state"] in ("MERGED", "CLOSED") or prs[r]["my_review"] == "APPROVED")
+                for r in refs
+            ]
+        elif t["kind"] == "qa":
+            refs = {r for r in refs if "#" not in r}
+            done = [r in issues and issues[r]["status_category"] == "Done" for r in refs]
+        else:
+            continue
+        # A ticked-then-reopened ask carries this marker and is mine to close.
+        if not done or not all(done) or "[auto-closed]" in t["notes"]:
+            continue
+        if t["kind"] == "review" and re.search(r"(?<![\w/])#\d+|\bPR\s*\d+", re.sub(r"[\w.-]+/[\w.-]+#\d+", "", t["title"])):
+            numbers = {r.rsplit("#", 1)[1] for r in refs}
+            if set(re.findall(r"(?:#|\bPR\s*)(\d+)", t["title"])) - numbers:
+                continue
+        reason = f"{', '.join(sorted(refs))} finished"
+        conn.execute(
+            "UPDATE tasks SET status = 'completed', completed_at = ?, closed_by = 'source', outcome = ?, "
+            "notes = trim(notes || char(10) || ?) WHERE id = ?",
+            (stamp, reason, f"[{localtime.today()}] [auto-closed] {reason}", t["id"]),
+        )
+        log.append(f"{t['id']} closed ({reason}): {t['title']}")

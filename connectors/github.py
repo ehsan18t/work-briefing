@@ -49,12 +49,42 @@ def _github_get(
             raise RuntimeError(f"GitHub HTTP {exc.code} on {url}: {body[:250]}") from exc
 
 
-def _active_task_pr_numbers(db: WorkspaceDB) -> set[str]:
-    nums: set[str] = set()
-    for t in db.get_active_tasks():
-        blob = f"{t['title']} {t['notes']}"
-        nums.update(re.findall(r"#(\d+)\b", blob))
-    return nums
+HEALTH_KEYS = ("changes_requested", "ci_failing", "conflicts")
+
+
+def _my_pr_health(repo: str, num: int, token: str, pacer: QuotaPacer) -> dict[str, bool]:
+    base = f"https://api.github.com/repos/{repo}"
+    detail = _github_get(f"{base}/pulls/{num}", token, pacer)
+    # GitHub computes conflicts on demand and answers "unknown" until it has.
+    for _ in range(3):
+        if detail.get("mergeable_state") != "unknown":
+            break
+        time.sleep(2)
+        detail = _github_get(f"{base}/pulls/{num}", token, pacer)
+    latest: dict[str, str] = {}
+    page = 1
+    while True:
+        reviews = _github_get(f"{base}/pulls/{num}/reviews?per_page=100&page={page}", token, pacer)
+        for r in reviews:
+            if r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest[(r.get("user") or {}).get("login", "")] = r["state"]
+        if len(reviews) < 100:
+            break
+        page += 1
+    try:
+        runs = _github_get(
+            f"{base}/commits/{detail['head']['sha']}/check-runs?per_page=100", token, pacer
+        ).get("check_runs", [])
+    except RuntimeError as exc:
+        # Fine-grained tokens often cannot read checks, which says nothing about CI.
+        if "HTTP 403" not in str(exc) and "HTTP 404" not in str(exc):
+            raise
+        runs = []
+    return {
+        "changes_requested": "CHANGES_REQUESTED" in latest.values(),
+        "ci_failing": any(r.get("conclusion") in ("failure", "timed_out") for r in runs),
+        "conflicts": detail.get("mergeable_state") == "dirty",
+    }
 
 
 def _my_review_state(
@@ -106,8 +136,7 @@ def sync_github(
 ) -> dict[str, int]:
     """
     Syncs GitHub Pull Requests (open, merged, closed) for configured repos.
-    Stores ALL recent PRs locally as ground truth; queues only PRs relevant to you
-    (author, requested reviewer, reviewed by you, or referenced in active tasks).
+    Stores all recent PRs with their live state, and the health of your own open PRs.
     `complete` in the result is True only when every repo was read without errors.
     """
     if load_dotenv is not None:
@@ -138,12 +167,10 @@ def sync_github(
     since_iso = since_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     projects_cfg = config.get("projects") or []
-    active_pr_nums = _active_task_pr_numbers(db)
     pacer = QuotaPacer(200, min_interval_sec=0.05, label="github")
     stats: dict[str, Any] = {
         "inserted": 0, "updated": 0, "unchanged": 0, "repos_checked": 0, "complete": True,
     }
-    existing_keys = db.get_existing_source_keys("github")
 
     for entry in repos_raw:
         if isinstance(entry, dict):
@@ -156,7 +183,6 @@ def sync_github(
             print(f"       [github] ERROR: '{repo_full}' is not 'owner/repo'.")
             stats["complete"] = False
             continue
-        first_sync = not any(k.startswith(f"github:{repo_full}#") for k in existing_keys)
 
         project = _infer_project_for_repo(repo_full, explicit_proj, projects_cfg)
         stats["repos_checked"] += 1
@@ -211,6 +237,8 @@ def sync_github(
                 source_key = f"github:{repo_full}#{num}"
                 prev = db.get_raw_item_payload(source_key)
                 prev_review = (prev or {}).get("my_review", "none")
+                if prev_review == "requested" and live_state in ("OPEN", "DRAFT"):
+                    prev_review = "none"
 
                 # GitHub drops a reviewer from requested_reviewers once they review,
                 # so a current request outranks any earlier review.
@@ -230,17 +258,13 @@ def sync_github(
                         print(f"       [github] ERROR reading reviews of {repo_full}#{num}: {exc}")
                         stats["complete"] = False
 
-                is_mine = is_author or my_review_state != "none"
-                # History from the first sync is ground truth, not news.
-                backlog = first_sync and live_state in ("MERGED", "CLOSED")
-                is_relevant = (is_mine and not backlog) or str(num) in active_pr_nums
-
                 payload: dict[str, Any] = {
                     "repo": repo_full,
                     "number": num,
                     "project": project,
                     "title": pr.get("title", ""),
                     "author": author,
+                    "mine": is_author,
                     "live_state": live_state,
                     "my_review": my_review_state,
                     "requested_reviewers": req_reviewers,
@@ -252,14 +276,16 @@ def sync_github(
                 elif closed_at:
                     payload["closed_at"] = localtime.local_day(closed_at)
 
+                if is_author and live_state in ("OPEN", "DRAFT"):
+                    try:
+                        payload |= _my_pr_health(repo_full, num, token, pacer)
+                    except Exception as exc:
+                        print(f"       [github] ERROR reading state of {repo_full}#{num}: {exc}")
+                        stats["complete"] = False
+                        payload |= {k: (prev or {}).get(k) for k in HEALTH_KEYS}
+
                 fingerprint = json.dumps(
-                    {
-                        "title": payload["title"],
-                        "live_state": live_state,
-                        "my_review": my_review_state,
-                        "requested_reviewers": sorted(req_reviewers),
-                    },
-                    sort_keys=True,
+                    {k: v for k, v in payload.items() if k != "updated_at"}, sort_keys=True
                 )
                 mod_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
 
@@ -271,7 +297,7 @@ def sync_github(
                     item_timestamp=updated_at or now.replace(microsecond=0).isoformat(),
                     modified_token=mod_hash,
                     payload=payload,
-                    mark_unprocessed=is_relevant,
+                    mark_unprocessed=False,
                 )
                 stats[res] += 1
 

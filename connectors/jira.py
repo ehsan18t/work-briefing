@@ -57,14 +57,6 @@ def _jira_request(
     raise RuntimeError("Jira request exhausted retries.")
 
 
-def _active_task_jira_keys(db: WorkspaceDB) -> set[str]:
-    keys: set[str] = set()
-    for t in db.get_active_tasks():
-        blob = f"{t['title']} {t['notes']}"
-        keys.update(k.upper() for k in re.findall(r"\b([A-Z]{2,10}-\d+)\b", blob))
-    return keys
-
-
 def _to_utc(value: str | None) -> str | None:
     if not value:
         return None
@@ -80,8 +72,7 @@ def sync_jira(
 ) -> dict[str, int]:
     """
     Syncs Jira Cloud issues using POST /rest/api/3/search/jql (nextPageToken pagination).
-    Stores all recent/open issues locally as ground truth; queues only issues assigned to you,
-    reported by you, or referenced in your active tasks.
+    Stores all recent and open issues with their live state.
     `complete` in the result is True only when every page was read without errors.
     """
     if load_dotenv is not None:
@@ -135,7 +126,6 @@ def sync_jira(
         f"ORDER BY updated DESC"
     )
 
-    active_keys = _active_task_jira_keys(db)
 
     pacer = QuotaPacer(120, min_interval_sec=0.1, label="jira")
     search_url = f"{base_url}/rest/api/3/search/jql"
@@ -161,7 +151,6 @@ def sync_jira(
         print(f"       [jira] ERROR reading your Jira account: {exc}")
         stats["complete"] = False
         return stats
-    first_sync = not db.get_existing_source_keys("jira")
     next_token: str | None = None
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -193,18 +182,12 @@ def sync_jira(
             proj_key = (f.get("project") or {}).get("key", key.split("-")[0])
             updated = _to_utc(f.get("updated")) or now_iso
 
-            is_mine = my_id in (
-                (assignee or {}).get("accountId"),
-                (reporter or {}).get("accountId"),
-            )
+            mine = (assignee or {}).get("accountId") == my_id
             source_key = f"jira:{key}"
-            # History from the first sync is ground truth, not news.
-            backlog = first_sync and status_cat == "Done"
-            is_relevant = (is_mine and not backlog) or key in active_keys
-
             payload: dict[str, Any] = {
                 "key": key,
                 "project": proj_key,
+                "mine": mine,
                 "summary": f.get("summary", ""),
                 "issue_type": (f.get("issuetype") or {}).get("name", "Task"),
                 "status": status_name,
@@ -218,14 +201,7 @@ def sync_jira(
             }
 
             fingerprint = json.dumps(
-                {
-                    "summary": payload["summary"],
-                    "status": status_name,
-                    "status_category": status_cat,
-                    "assignee": payload["assignee"],
-                    "due": payload["due"],
-                },
-                sort_keys=True,
+                {k: v for k, v in payload.items() if k != "updated"}, sort_keys=True
             )
             mod_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
 
@@ -237,7 +213,7 @@ def sync_jira(
                 item_timestamp=updated,
                 modified_token=mod_hash,
                 payload=payload,
-                mark_unprocessed=is_relevant,
+                mark_unprocessed=False,
             )
             stats[res] += 1
 

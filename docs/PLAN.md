@@ -1,6 +1,6 @@
 # Rebuild plan
 
-Status: proposed, not built. Layouts are in [BRIEFING_MOCKUPS.md](BRIEFING_MOCKUPS.md).
+Status: built, except step 8 (testing with real LLM runs). Layouts are in [BRIEFING_MOCKUPS.md](BRIEFING_MOCKUPS.md).
 
 ## What is wrong today
 

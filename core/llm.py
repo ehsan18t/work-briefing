@@ -6,14 +6,17 @@ import random
 import time
 import urllib.error
 import urllib.request
-from collections import deque
 from dataclasses import dataclass
 from typing import Any
+
+from core.models import DailyCounter, DailyLimitReached, ModelSpec, Pacer
 
 try:
     from dotenv import load_dotenv
 except ImportError:
     load_dotenv = None
+
+Messages = list[tuple[str, str]]
 
 
 @dataclass
@@ -24,232 +27,147 @@ class LLMResult:
     total_tokens: int = 0
 
 
-class _DualQuotaPacer:
-    """
-    Enforces both RPM (Requests Per Minute) and TPM (Tokens Per Minute)
-    over a rolling 62-second window so AI Studio Free Tier (15 RPM / 250K TPM)
-    never trips rate limits during unattended runs.
-    """
+class HTTPStatusError(RuntimeError):
+    def __init__(self, code: int, body: str):
+        super().__init__(f"HTTP {code}: {body[:400]}")
+        self.code = code
 
-    def __init__(self, max_rpm: int = 12, max_tpm: int = 200000):
-        self.max_rpm = max(1, max_rpm)
-        self.max_tpm = max(10000, max_tpm)
-        self.window_sec = 62.0
-        self.min_gap_sec = 60.0 / self.max_rpm
-        self._req_times: deque[float] = deque()
-        self._token_events: deque[tuple[float, int]] = deque()
-        self._tokens_in_window = 0
-        self._last_call = 0.0
 
-    def _prune(self, now: float) -> None:
-        cutoff = now - self.window_sec
-        while self._req_times and self._req_times[0] <= cutoff:
-            self._req_times.popleft()
-        while self._token_events and self._token_events[0][0] <= cutoff:
-            _, tok = self._token_events.popleft()
-            self._tokens_in_window -= tok
+def _status_of(exc: Exception) -> int | None:
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, int) else None
 
-    def acquire(self, est_tokens: int) -> None:
-        capped_est = min(est_tokens, self.max_tpm)
-        while True:
-            now = time.monotonic()
-            self._prune(now)
 
-            rpm_ok = len(self._req_times) < self.max_rpm
-            tpm_ok = (self._tokens_in_window + capped_est <= self.max_tpm) or not self._token_events
-
-            if rpm_ok and tpm_ok:
-                gap = self.min_gap_sec - (now - self._last_call)
-                if gap > 0:
-                    time.sleep(gap)
-                ts = time.monotonic()
-                self._req_times.append(ts)
-                self._token_events.append((ts, capped_est))
-                self._tokens_in_window += capped_est
-                self._last_call = ts
-                return
-
-            waits = []
-            if not rpm_ok and self._req_times:
-                waits.append((self._req_times[0] + self.window_sec) - now + 0.5)
-            if not tpm_ok and self._token_events:
-                waits.append((self._token_events[0][0] + self.window_sec) - now + 0.5)
-            wait_sec = max(1.0, min(waits) if waits else 5.0)
-            print(
-                f"       [llm] Pacing {wait_sec:.1f}s "
-                f"(window: {len(self._req_times)}/{self.max_rpm} RPM, "
-                f"{self._tokens_in_window:,}/{self.max_tpm:,} TPM)..."
-            )
-            time.sleep(wait_sec)
-
-    def adjust_actual_tokens(self, est_tokens: int, actual_tokens: int) -> None:
-        if actual_tokens > 0 and self._token_events:
-            ts, prev_est = self._token_events.pop()
-            self._tokens_in_window = max(0, self._tokens_in_window - prev_est)
-            self._token_events.append((ts, actual_tokens))
-            self._tokens_in_window += actual_tokens
+def _is_daily_limit(exc: Exception) -> bool:
+    text = str(exc).lower().replace("_", "").replace(" ", "")
+    return _status_of(exc) == 429 and "perday" in text
 
 
 class LLMClient:
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, spec: ModelSpec, counter: DailyCounter, pacer: Pacer | None = None):
         if load_dotenv is not None:
             load_dotenv()
-
-        llm_cfg = config.get("llm", {})
-        self.provider = str(llm_cfg.get("provider", "gemini")).strip().lower()
-        self.api_key_env = str(llm_cfg.get("api_key_env", "GEMINI_API_KEY")).strip()
-        self.api_key = os.environ.get(self.api_key_env, "").strip()
-        self.base_url = str(llm_cfg.get("base_url", "")).strip().rstrip("/")
-        self.pacer = _DualQuotaPacer(
-            max_rpm=int(llm_cfg.get("max_rpm", 12)),
-            max_tpm=int(llm_cfg.get("max_tpm", 200000)),
-        )
-        self._genai_client: Any = None
-
-        if self.provider == "gemini":
+        self.spec = spec
+        self.counter = counter
+        self.pacer = pacer or Pacer(spec)
+        self.api_key = os.environ.get(spec.api_key_env, "").strip() if spec.api_key_env else ""
+        self._genai: Any = None
+        if spec.provider == "gemini":
             if not self.api_key:
-                raise RuntimeError(
-                    f"Missing API key in environment variable '{self.api_key_env}'. "
-                    f"Add `{self.api_key_env}=...` to your `.env` file."
-                )
+                raise RuntimeError(f"{spec.api_key_env} is not set in .env (model {spec.name}).")
             from google import genai
 
-            self._genai_client = genai.Client(api_key=self.api_key)
-        elif self.provider == "openai_compat":
-            if not self.base_url:
-                self.base_url = "https://api.openai.com/v1"
-        else:
-            raise ValueError(
-                f"Unsupported llm.provider '{self.provider}'. Use 'gemini' or 'openai_compat'."
-            )
+            self._genai = genai.Client(api_key=self.api_key)
+
+    def count_tokens(self, text: str) -> int:
+        if self._genai is not None:
+            try:
+                res = self._genai.models.count_tokens(model=self.spec.id, contents=text)
+                return int(res.total_tokens or 0)
+            except Exception as exc:
+                print(f"       [{self.spec.name}] Token count unavailable ({exc}), estimating.")
+        # Dense text (IDs, Bangla, Arabic) needs more tokens than characters / 4.
+        return len(text) // 3
 
     def generate(
         self,
-        messages: list[tuple[str, str]],
+        messages: Messages,
         *,
-        model: str,
-        thinking_level: str | None = None,
-        max_retries: int = 5,
+        step: str,
+        schema: dict[str, Any] | None = None,
+        max_retries: int = 3,
     ) -> LLMResult:
-        """
-        messages: list of (role, text) pairs where role is 'user' or 'model'.
-        Includes RPM+TPM pacing and automatic exponential backoff on 429/5xx.
-        """
-        est_tokens = max(500, sum(len(t) for _, t in messages) // 4 + 1500)
-
+        estimate = sum(len(t) for _, t in messages) // 4 + 1500
         for attempt in range(max_retries + 1):
-            self.pacer.acquire(est_tokens)
+            self.pacer.acquire(estimate)
+            self.counter.add(self.spec)
             try:
-                if self.provider == "gemini":
-                    res = self._call_gemini(messages, model=model, thinking_level=thinking_level)
-                else:
-                    res = self._call_openai_compat(messages, model=model)
-                self.pacer.adjust_actual_tokens(est_tokens, res.total_tokens)
-                return res
+                res = self._call(messages, step, schema)
             except Exception as exc:
-                err = str(exc)
-                retryable = any(
-                    k in err.upper()
-                    for k in (
-                        "429",
-                        "RESOURCE_EXHAUSTED",
-                        "RATE_LIMIT",
-                        "QUOTA",
-                        "500",
-                        "502",
-                        "503",
-                        "504",
-                        "UNAVAILABLE",
-                        "OVERLOADED",
-                        "TIMED OUT",
-                    )
+                if _is_daily_limit(exc):
+                    raise DailyLimitReached(
+                        f"{self.spec.name} reached its daily limit at the provider."
+                    ) from exc
+                transient = _status_of(exc) in (429, 500, 502, 503, 504) or isinstance(
+                    exc, (TimeoutError, ConnectionError)
                 )
-                if retryable and attempt < max_retries:
-                    backoff = min(65.0, (2**attempt) * 8.0) + random.uniform(0.5, 2.5)
-                    print(
-                        f"       [llm] Rate/transient error (attempt {attempt + 1}/{max_retries}), "
-                        f"retrying in {backoff:.1f}s..."
-                    )
-                    time.sleep(backoff)
-                    continue
-                raise
-
+                if not transient or attempt >= max_retries:
+                    raise RuntimeError(f"{self.spec.name}: {exc}") from exc
+                wait = min(65.0, 2**attempt * 8.0) + random.uniform(0.5, 2.5)
+                print(f"       [{self.spec.name}] {type(exc).__name__}, retrying in {wait:.0f}s...")
+                time.sleep(wait)
+                continue
+            self.pacer.record_actual(res.total_tokens)
+            return res
         raise RuntimeError("LLM call exhausted retries.")
 
+    def _call(self, messages: Messages, step: str, schema: dict[str, Any] | None) -> LLMResult:
+        if self.spec.provider == "gemini":
+            return self._call_gemini(messages, self.spec.thinking.get(step), schema)
+        return self._call_openai(messages, schema)
+
     def _call_gemini(
-        self,
-        messages: list[tuple[str, str]],
-        *,
-        model: str,
-        thinking_level: str | None,
+        self, messages: Messages, thinking: str | None, schema: dict[str, Any] | None
     ) -> LLMResult:
         from google.genai import types
 
-        contents = [
-            types.Content(
-                role="model" if role in ("model", "assistant") else "user",
-                parts=[types.Part.from_text(text=text)],
+        options: dict[str, Any] = {}
+        if thinking:
+            options["thinking_config"] = types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel[thinking.upper()]
             )
-            for role, text in messages
-        ]
-
-        gen_cfg = None
-        if thinking_level:
-            lvl_str = thinking_level.strip().upper()
-            level_val = (
-                getattr(types.ThinkingLevel, lvl_str, lvl_str)
-                if hasattr(types, "ThinkingLevel")
-                else lvl_str
-            )
-            gen_cfg = types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_level=level_val)
-            )
-
-        resp = self._genai_client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=gen_cfg,
+        if schema:
+            options["response_mime_type"] = "application/json"
+            options["response_json_schema"] = schema
+        resp = self._genai.models.generate_content(
+            model=self.spec.id,
+            contents=[
+                types.Content(
+                    role="model" if role == "model" else "user",
+                    parts=[types.Part.from_text(text=text)],
+                )
+                for role, text in messages
+            ],
+            config=types.GenerateContentConfig(
+                http_options=types.HttpOptions(timeout=600_000), **options
+            ),
         )
-        text = (resp.text or "").strip()
-        usage = getattr(resp, "usage_metadata", None)
-        in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
-        out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
-        tot_tok = int(getattr(usage, "total_token_count", 0) or (in_tok + out_tok))
-        return LLMResult(text=text, input_tokens=in_tok, output_tokens=out_tok, total_tokens=tot_tok)
+        usage = resp.usage_metadata
+        return LLMResult(
+            text=(resp.text or "").strip(),
+            input_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
+            output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
+            total_tokens=int(getattr(usage, "total_token_count", 0) or 0),
+        )
 
-    def _call_openai_compat(
-        self, messages: list[tuple[str, str]], *, model: str
-    ) -> LLMResult:
-        payload = {
-            "model": model,
+    def _call_openai(self, messages: Messages, schema: dict[str, Any] | None) -> LLMResult:
+        payload: dict[str, Any] = {
+            "model": self.spec.id,
             "messages": [
-                {
-                    "role": "assistant" if role in ("model", "assistant") else "user",
-                    "content": text,
-                }
+                {"role": "assistant" if role == "model" else "user", "content": text}
                 for role, text in messages
             ],
         }
+        if schema:
+            payload["response_format"] = {"type": "json_object"}
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-
         req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
+            f"{self.spec.base_url or 'https://api.openai.com/v1'}/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=600) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HTTP {exc.code}: {body[:400]}") from exc
-
-        text = data["choices"][0]["message"]["content"].strip()
+            raise HTTPStatusError(exc.code, exc.read().decode("utf-8", "replace")) from exc
         usage = data.get("usage") or {}
-        in_tok = int(usage.get("prompt_tokens", 0))
-        out_tok = int(usage.get("completion_tokens", 0))
-        tot_tok = int(usage.get("total_tokens", in_tok + out_tok))
-        return LLMResult(text=text, input_tokens=in_tok, output_tokens=out_tok, total_tokens=tot_tok)
+        return LLMResult(
+            text=(data["choices"][0]["message"]["content"] or "").strip(),
+            input_tokens=int(usage.get("prompt_tokens", 0)),
+            output_tokens=int(usage.get("completion_tokens", 0)),
+            total_tokens=int(usage.get("total_tokens", 0)),
+        )

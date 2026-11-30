@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -79,6 +80,15 @@ def resolve_chat_role(
                 return role
 
     return None
+
+
+def load_chat_users(db: WorkspaceDB, config: dict[str, Any]) -> dict[str, str]:
+    users = json.loads(db.get_sync_value("chat_users") or "{}")
+    return users | dict(config.get("chat", {}).get("user_name_overrides") or {})
+
+
+def save_chat_users(db: WorkspaceDB, config: dict[str, Any], seen: dict[str, str]) -> None:
+    db.set_sync_value("chat_users", json.dumps(load_chat_users(db, config) | seen))
 
 
 def chat_space_id(source_key: str) -> str:
@@ -238,7 +248,7 @@ def sync_chat(
     pacer = QuotaPacer(600, min_interval_sec=0.05, label="chat")
     spaces = list_live_spaces(service)
 
-    stats = {
+    stats: dict[str, Any] = {
         "inserted": 0,
         "updated": 0,
         "unchanged": 0,
@@ -253,6 +263,7 @@ def sync_chat(
     checked_root_threads: set[str] = set()
     inaccessible_spaces: list[str] = []
     read_failed = False
+    seen_users: dict[str, str] = {}
 
     for space in spaces:
         role = resolve_chat_role(
@@ -298,6 +309,9 @@ def sync_chat(
                 create_time = msg.get("createTime") or utc_now_iso()
                 update_time = msg.get("lastUpdateTime") or create_time
                 thread_id = (msg.get("thread") or {}).get("name")
+                sender = msg.get("sender") or {}
+                if sender.get("name") and sender.get("displayName"):
+                    seen_users[sender["name"]] = sender["displayName"]
                 payload = _format_message_payload(
                     msg, space_lbl, role, user_overrides, unknown_user_ids
                 )
@@ -337,6 +351,9 @@ def sync_chat(
     # Advancing past a failed read would lose its messages for good.
     if update_watermark and until_dt is None and not read_failed:
         db.set_sync_value("last_sync_chat", now.replace(microsecond=0).isoformat())
+
+    stats["complete"] = not read_failed
+    save_chat_users(db, config, seen_users)
 
     if inaccessible_spaces:
         print(

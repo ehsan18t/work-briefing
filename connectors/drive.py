@@ -385,7 +385,7 @@ def sync_drive_transcripts(
                     read_failed = True
                     print(f"       [drive] ERROR checking Calendar Doc '{label}' ({doc_id}): {exc}")
 
-    stats = {
+    stats: dict[str, Any] = {
         "inserted": 0, "updated": 0, "unchanged": 0,
         "auto_skipped": 0, "inaccessible": len(inaccessible_notices),
     }
@@ -442,6 +442,8 @@ def sync_drive_transcripts(
     # Advancing past a failed read would lose its document for good.
     if update_watermark and not read_failed:
         db.set_sync_value("last_sync_drive", now.replace(microsecond=0).isoformat())
+
+    stats["complete"] = not read_failed
 
     if inaccessible_notices:
         print(

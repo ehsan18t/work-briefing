@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from core import localtime
+
+TIERS = ("now", "today", "week", "stale", "handed_off", "later")
+DEFAULTS = {
+    "now_max": 5,
+    "today_max": 8,
+    "due_soon_days": 1,
+    "week_days": 7,
+    "overdue_stale_days": 14,
+    "quiet_days": 21,
+    "rsvp_days": 2,
+    "fyi_days": 3,
+    "group_reviews_from": 3,
+}
+
+
+def settings(config: dict[str, Any]) -> dict[str, int]:
+    given = config.get("ranking") or {}
+    unknown = set(given) - set(DEFAULTS)
+    if unknown:
+        raise ValueError(f"Unknown ranking setting(s) in config.yaml: {', '.join(sorted(unknown))}")
+    return {**DEFAULTS, **{k: int(v) for k, v in given.items()}}
+
+
+@dataclass
+class Ranked:
+    task: dict[str, Any]
+    tier: str
+    reason: str
+    overdue: int
+    sort: tuple[Any, ...]
+
+
+def due_day(due: str) -> str:
+    # Times without an offset come from the AI and are already local.
+    if len(due) == 10 or ("+" not in due and not due.endswith("Z")):
+        return due[:10]
+    return localtime.local_day(due)
+
+
+def days_between(a: str, b: str) -> int:
+    return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).days
+
+
+def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | None = None) -> Ranked:
+    now = now or datetime.now(timezone.utc)
+    due = task["due_date"]
+    left = days_between(today, due_day(due)) if due else None
+    overdue = -left if left is not None and left < 0 else 0
+    facts, kind, waiting = task["facts"], task["kind"], task["waiting_on_me"]
+    quiet = now - localtime.parse_iso(task["last_activity"] or task["created_at"])
+    code = bool(task["source_id"])
+
+    def out(tier: str, reason: str) -> Ranked:
+        impact = ("production", "release", "blocks", "none").index(task["impact"])
+        sort = (-overdue, due or "9999", impact, not waiting, task["first_seen"], task["id"])
+        return Ranked(task, tier, reason, overdue, sort)
+
+    if kind == "rsvp":
+        soon = left is not None and left <= cfg["rsvp_days"]
+        return out("today" if soon else "week", "no reply yet")
+    if overdue > cfg["overdue_stale_days"]:
+        return out("stale", "overdue, no recent activity")
+    if not code and left is None and quiet > timedelta(days=cfg["quiet_days"]):
+        return out("stale", f"quiet for {quiet.days} days")
+
+    if overdue:
+        return out("now", f"overdue by {overdue} day{'s' if overdue > 1 else ''}")
+    if task["impact"] == "production":
+        return out("now", "affects production")
+    if task["impact"] == "release" and (left is None or left >= 0):
+        return out("now", "blocks a release")
+    if left is not None and left <= cfg["due_soon_days"]:
+        return out("now", f"{waiting} is waiting" if waiting else "")
+
+    flags = facts.get("flags") or []
+    if waiting:
+        return out("today", "review requested" if kind == "review" and code else f"{waiting} is waiting")
+    if flags:
+        return out("today", "")
+    if task["impact"] == "blocks":
+        return out("today", "blocks someone")
+    if facts.get("priority") == "Highest":
+        return out("today", "Highest priority in Jira")
+
+    if left is not None and left <= cfg["week_days"]:
+        return out("week", "")
+    if facts.get("handed_off"):
+        return out("handed_off", "")
+    if facts.get("category") == "In Progress" or kind == "qa":
+        return out("week", "" if facts else "QA asked of you")
+    if task["origin"] == "meeting":
+        return out("week", "from a meeting")
+    return out("later", "")
+
+
+def rank_all(
+    tasks: list[dict[str, Any]], config: dict[str, Any], now: datetime | None = None
+) -> dict[str, list[Ranked]]:
+    cfg, today = settings(config), localtime.today()
+    out: dict[str, list[Ranked]] = {t: [] for t in TIERS}
+    for task in tasks:
+        ranked = rank(task, cfg, today, now)
+        out[ranked.tier].append(ranked)
+    for rows in out.values():
+        rows.sort(key=lambda r: r.sort)
+    return out
