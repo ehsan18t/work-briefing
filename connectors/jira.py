@@ -13,13 +13,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from connectors.rate_limit import QuotaPacer
-from core import localtime
+from core import about, localtime
 from core.db import WorkspaceDB
 
 try:
     from dotenv import load_dotenv
 except ImportError:
     load_dotenv = None
+
+MAX_EXTRA_TICKETS = 300
 
 
 def _jira_request(
@@ -139,6 +141,8 @@ def sync_jira(
         "updated",
         "duedate",
         "project",
+        "description",
+        "parent",
     ]
 
     stats: dict[str, Any] = {"inserted": 0, "updated": 0, "unchanged": 0, "complete": True}
@@ -153,6 +157,54 @@ def sync_jira(
         return stats
     next_token: str | None = None
     now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+    def store(issue: dict[str, Any]) -> None:
+        key = str(issue.get("key", "")).upper()
+        f = issue.get("fields") or {}
+        status_obj = f.get("status") or {}
+        status_name = status_obj.get("name", "Unknown")
+        status_cat = (status_obj.get("statusCategory") or {}).get("name", "Unknown")
+        assignee = f.get("assignee")
+        reporter = f.get("reporter")
+        proj_key = (f.get("project") or {}).get("key", key.split("-")[0])
+        updated = _to_utc(f.get("updated")) or now_iso
+
+        mine = (assignee or {}).get("accountId") == my_id
+        source_key = f"jira:{key}"
+        payload: dict[str, Any] = {
+            "key": key,
+            "project": proj_key,
+            "mine": mine,
+            "summary": f.get("summary", ""),
+            "issue_type": (f.get("issuetype") or {}).get("name", "Task"),
+            "status": status_name,
+            "status_category": status_cat,
+            "priority": (f.get("priority") or {}).get("name", "Medium"),
+            "assignee": (assignee or {}).get("displayName") or "Unassigned",
+            "reporter": (reporter or {}).get("displayName") or "",
+            "due": f.get("duedate"),
+            "url": f"{base_url}/browse/{key}",
+            "updated": localtime.local_stamp(updated),
+        }
+
+        fingerprint = json.dumps(
+            {k: v for k, v in payload.items() if k != "updated"}, sort_keys=True
+        )
+        mod_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
+
+        res = db.upsert_raw_item(
+            source_key=source_key,
+            source_type="jira",
+            thread_id=key,
+            container=proj_key,
+            item_timestamp=updated,
+            modified_token=mod_hash,
+            payload=payload,
+            mark_unprocessed=False,
+        )
+        stats[res] += 1
+        parent = (f.get("parent") or {}).get("fields") or {}
+        about.save(db, key, about.adf_text(f.get("description")), parent.get("summary") or "")
 
     while True:
         body: dict[str, Any] = {
@@ -170,55 +222,25 @@ def sync_jira(
             stats["complete"] = False
             break
 
-        issues = resp.get("issues") or []
-        for issue in issues:
-            key = str(issue.get("key", "")).upper()
-            f = issue.get("fields") or {}
-            status_obj = f.get("status") or {}
-            status_name = status_obj.get("name", "Unknown")
-            status_cat = (status_obj.get("statusCategory") or {}).get("name", "Unknown")
-            assignee = f.get("assignee")
-            reporter = f.get("reporter")
-            proj_key = (f.get("project") or {}).get("key", key.split("-")[0])
-            updated = _to_utc(f.get("updated")) or now_iso
-
-            mine = (assignee or {}).get("accountId") == my_id
-            source_key = f"jira:{key}"
-            payload: dict[str, Any] = {
-                "key": key,
-                "project": proj_key,
-                "mine": mine,
-                "summary": f.get("summary", ""),
-                "issue_type": (f.get("issuetype") or {}).get("name", "Task"),
-                "status": status_name,
-                "status_category": status_cat,
-                "priority": (f.get("priority") or {}).get("name", "Medium"),
-                "assignee": (assignee or {}).get("displayName") or "Unassigned",
-                "reporter": (reporter or {}).get("displayName") or "",
-                "due": f.get("duedate"),
-                "url": f"{base_url}/browse/{key}",
-                "updated": localtime.local_stamp(updated),
-            }
-
-            fingerprint = json.dumps(
-                {k: v for k, v in payload.items() if k != "updated"}, sort_keys=True
-            )
-            mod_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-            res = db.upsert_raw_item(
-                source_key=source_key,
-                source_type="jira",
-                thread_id=key,
-                container=proj_key,
-                item_timestamp=updated,
-                modified_token=mod_hash,
-                payload=payload,
-                mark_unprocessed=False,
-            )
-            stats[res] += 1
+        for issue in resp.get("issues") or []:
+            store(issue)
 
         if resp.get("isLast") or not resp.get("nextPageToken"):
             break
         next_token = resp["nextPageToken"]
+
+    missing = about.unknown_tickets(db, proj_keys)[:MAX_EXTRA_TICKETS]
+    for start in range(0, len(missing), 100):
+        # A search by key fails as a whole when one of the keys does not exist.
+        try:
+            resp = _jira_request(
+                f"{base_url}/rest/api/3/issue/bulkfetch", email, api_token,
+                {"issueIdsOrKeys": missing[start : start + 100], "fields": fields}, pacer,
+            )
+        except Exception as exc:
+            print(f"       [jira] Older tickets could not be read, continuing without them: {exc}")
+            break
+        for issue in resp.get("issues") or []:
+            store(issue)
 
     return stats

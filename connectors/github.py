@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from connectors.rate_limit import QuotaPacer
-from core import localtime
+from core import about, localtime
 from core.db import WorkspaceDB
 
 try:
@@ -301,6 +301,7 @@ def sync_github(
                     mark_unprocessed=False,
                 )
                 stats[res] += 1
+                about.save(db, f"{repo_full}#{num}".lower(), pr.get("body") or "")
 
             if stop_paging or len(prs) < 100:
                 break

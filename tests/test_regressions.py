@@ -188,6 +188,9 @@ class Addressed(Base):
         with self.assertRaisesRegex(extract.PatchError, "tracked_by_code"):
             self.dismiss(why="tracked_by_code", proof="ALP-1")
         self.issue()
+        self.issue("ALP-2", mine=False)
+        with self.assertRaisesRegex(extract.PatchError, "tracked_by_code"):
+            self.dismiss(why="tracked_by_code", proof="ALP-2")
         self.assertEqual(self.dismiss(why="tracked_by_code", proof="ALP-1").unprocessed, 0)
 
     def test_meeting_is_finished_only_with_every_statement(self):

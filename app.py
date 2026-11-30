@@ -16,7 +16,7 @@ from connectors.drive import (
     materialize_all_transcript_files,
     safe_filename,
 )
-from core import localtime, review
+from core import about, localtime, review
 from core.db import WorkspaceDB, utc_now_iso
 from core.extract import PatchError, Report, apply, build_prompt, fit_chunk, get_batch
 from core.groups import build_groups, estimate_tokens, next_chunk, plan_chunks
@@ -178,9 +178,9 @@ def make_counter(config: dict[str, Any]) -> DailyCounter:
 
 
 def chunk_budget(db: WorkspaceDB, config: dict[str, Any], spec: ModelSpec) -> int:
-    """Input budget left for messages after the rules, open tasks and history."""
+    """Input budget left for messages after the rules, open tasks, history and descriptions."""
     prompt, *_ = build_prompt(db, config, "B-00000000-000000-000", [])
-    left = spec.chunk_input - estimate_tokens(prompt)
+    left = spec.chunk_input - estimate_tokens(prompt) - int(spec.chunk_input * about.SHARE)
     if left < 2000:
         raise ValueError(
             f"{spec.name}: chunk.input_tokens ({spec.chunk_input:,}) is too small, "

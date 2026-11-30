@@ -115,6 +115,6 @@ work-briefing/
     ├── calendar.py           # Event sync + reschedule/cancel detection + Doc links
     ├── chat.py               # Spaces/DMs/Groups + automatic parent thread context
     ├── github.py             # Pull requests and your review state
-    ├── jira.py               # Jira Cloud issues
+    ├── jira.py               # Jira Cloud issues and their descriptions
     └── drive.py              # Multi-tab Docs Markdown export + empty-call auto-skip
 ```

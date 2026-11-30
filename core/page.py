@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from core import localtime
+from core.about import About
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.extract import source_link
 from core.ranking import Ranked, days_between, due_day, rank_all, settings
 from core.structured import is_deadline_event, is_marker_event
 
 WAITING_SHOWN = 4
+TITLED_TICKETS, TICKET_TITLE_CHARS = 2, 80
 LABELS = {"reply": "REPLY", "review": "REVIEW", "rsvp": "RSVP", "qa": "QA", "task": "TASK"}
 _LINE_RE = re.compile(r"^\s*- \[([ xX])\] (.*) · ([TFLW]-\d+)\s*$")
 _BODY_RE = re.compile(
@@ -108,18 +110,31 @@ def _where(t: dict[str, Any], db: WorkspaceDB) -> str:
     return link(name or "Source", url)
 
 
-def _ref_links(t: dict[str, Any], urls: dict[str, str]) -> list[str]:
-    if t["source_id"]:
+def _ref_links(t: dict[str, Any], urls: dict[str, str], about: About) -> list[str]:
+    if (t["source_id"] or "").startswith("jira:"):
         return [link(p["name"], p["url"]) for p in t["facts"].get("prs", [])]
+    prs = [r for r in t["refs"] if "#" in r]
+    keys = [r for r in t["refs"] if "#" not in r] + [k for r in prs if (k := about.ticket(r))]
+    keys = list(dict.fromkeys(keys))
     out = []
-    for ref in t["refs"]:
-        name = ref if "#" not in ref else ref.split("/")[-1].replace("#", " #")
-        pr_url = "https://github.com/" + ref.replace("#", "/pull/") if "#" in ref else ""
+    for key in keys:
+        name = about.items.get(key, {}).get("summary", "")
+        # A task about many tickets lists only their keys.
+        if len(keys) > TITLED_TICKETS or name.lower() == t["title"].lower():
+            name = ""
+        if len(name) > TICKET_TITLE_CHARS:
+            name = name[:TICKET_TITLE_CHARS].rsplit(None, 1)[0] + "..."
+        out.append(f"{link(key, urls.get(key, ''))} {esc(name)}".strip())
+    if t["source_id"]:
+        return out
+    for ref in prs:
+        name = ref.split("/")[-1].replace("#", " #")
+        pr_url = "https://github.com/" + ref.replace("#", "/pull/")
         out.append(link(name, urls.get(ref) or pr_url))
     return out
 
 
-def _task_line(page: _Page, db: WorkspaceDB, r: Ranked, today: str, urls: dict[str, str], indent: str = "") -> None:
+def _task_line(page: _Page, db: WorkspaceDB, r: Ranked, today: str, urls: dict[str, str], about: About, indent: str = "") -> None:
     t, facts = r.task, r.task["facts"]
     source_id = t["source_id"] or ""
     key = source_id.removeprefix("jira:") if source_id.startswith("jira:") else ""
@@ -129,14 +144,15 @@ def _task_line(page: _Page, db: WorkspaceDB, r: Ranked, today: str, urls: dict[s
     who = t["requester"] if t["requester"] and t["requester"] not in r.reason else ""
     age = days_between(localtime.local_day(t["first_seen"] or t["created_at"]), today)
     flags = [f"**{f}**" for f in facts.get("flags", [])]
+    where, refs = _where(t, db), _ref_links(t, urls, about)
     detail = [
-        _where(t, db), *_ref_links(t, urls), esc(facts.get("status", "")), esc(r.reason), esc(who),
+        *([*refs, where] if t["source_id"] else [where, *refs]), esc(facts.get("status", "")), esc(r.reason), esc(who),
         *flags, f"{age}d" if age >= 2 else "",
     ]
     page.item(t["id"], " · ".join(p for p in parts if p), " · ".join(p for p in detail if p), indent)
 
 
-def _tier(page: _Page, db: WorkspaceDB, rows: list[Ranked], cap: int | None, cfg: dict[str, int], today: str, urls: dict[str, str]) -> None:
+def _tier(page: _Page, db: WorkspaceDB, rows: list[Ranked], cap: int | None, cfg: dict[str, int], today: str, urls: dict[str, str], about: About) -> None:
     shown, rest = (rows[:cap], rows[cap:]) if cap else (rows, [])
 
     def emit(items: list[Ranked]) -> None:
@@ -152,10 +168,10 @@ def _tier(page: _Page, db: WorkspaceDB, rows: list[Ranked], cap: int | None, cfg
             if r.task["kind"] == "review" and len(bundle) >= cfg["group_reviews_from"]:
                 page.add(f"- **{len(bundle)} reviews for {esc(r.task['facts']['author'])}**")
                 for b in bundle:
-                    _task_line(page, db, b, today, urls, "  ")
+                    _task_line(page, db, b, today, urls, about, "  ")
                     done.add(b.task["id"])
             else:
-                _task_line(page, db, r, today, urls)
+                _task_line(page, db, r, today, urls, about)
 
     emit(shown)
     if rest:
@@ -214,7 +230,7 @@ def source_problems(db: WorkspaceDB) -> list[str]:
 
 def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
     cfg, today = settings(config), localtime.today()
-    page = _Page()
+    page, about = _Page(), About(db)
     ranked = rank_all(db.get_active_tasks(), config)
     urls = {r["payload"]["key"]: r["payload"]["url"] for r in db.get_raw_items("jira")}
     urls |= {f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r["payload"]["url"] for r in db.get_raw_items("github")}
@@ -245,18 +261,18 @@ def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[
     for tier, name in (("now", "Now"), ("today", "Today")):
         if ranked[tier]:
             page.add(f"## {name}", "")
-            _tier(page, db, ranked[tier], caps[tier], cfg, today, urls)
+            _tier(page, db, ranked[tier], caps[tier], cfg, today, urls, about)
         elif tier == "now":
             page.add("## Now", "", "Nothing urgent.", "")
     page.add("## Schedule", "", *_schedule(db, today), "")
     if ranked["week"]:
         page.add("## This week", "")
-        _tier(page, db, ranked["week"], None, cfg, today, urls)
+        _tier(page, db, ranked["week"], None, cfg, today, urls, about)
     if ranked["stale"]:
         page.add("## Still relevant?", "", "Tick if done, delete to drop, or write a new date.", "")
         for r in ranked["stale"]:
             parts = [f"**{esc(r.task['title'])}**", _due_text(r, today) or "due none", esc(r.reason)]
-            where = [_where(r.task, db), *_ref_links(r.task, urls), esc(r.task["requester"] or "")]
+            where = [_where(r.task, db), *_ref_links(r.task, urls, about), esc(r.task["requester"] or "")]
             page.item(r.task["id"], " · ".join(parts), " · ".join(p for p in where if p))
         page.add("")
 
@@ -292,11 +308,11 @@ def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[
 
     if ranked["handed_off"]:
         fold("Handed off, in QA", len(ranked["handed_off"]))
-        _tier(page, db, ranked["handed_off"], None, cfg, today, urls)
+        _tier(page, db, ranked["handed_off"], None, cfg, today, urls, about)
         page.add("</details>", "")
     if ranked["later"]:
         fold("Later", len(ranked["later"]))
-        _tier(page, db, ranked["later"], None, cfg, today, urls)
+        _tier(page, db, ranked["later"], None, cfg, today, urls, about)
         page.add("</details>", "")
     for kind, name in (("announcement", "Worth knowing"), ("learning", "Learning")):
         if by_type[kind]:

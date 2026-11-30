@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from core import localtime
+from core.about import About
 from core.db import WorkspaceDB, utc_now_iso
 from core.extract import Names, calendar_lines, parse_reply, unanswered
 from core.groups import find_refs
@@ -17,6 +18,7 @@ IMPACTS = ("none", "blocks", "release", "production")
 SAME_PLACE, ELSEWHERE = 12, 8
 # Small models judge long lists carelessly, so the list grows with the model's chunk size.
 TOKENS_PER_ITEM = 3000
+ABOUT_CHARS = 400
 _STOP = set("this that with from have will please about review send share create update make before after your".split())
 
 
@@ -36,6 +38,7 @@ def _live(ref: str, items: dict[str, dict[str, Any]]) -> dict[str, str] | None:
 def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> list[tuple[str, dict[str, Any]]]:
     """Prompts with the aliases each one uses. Empty when there is nothing to review."""
     names = Names(db, config)
+    about = About(db)
     chats = db.get_raw_items("chat", "gmail")
     by_key = {r["source_key"]: r for r in chats}
     live = {
@@ -69,6 +72,10 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         refs = own | set().union(*(find_refs(view(r)["text"]) for r in picked + rows), set())
         states = [s for r in sorted(refs) if (s := _live(r, live))]
         data = {"id": item_id, "title": title, **extra, "asked_in": [view(r) for r in rows[-4:]]}
+        named = [r for r in sorted(own) if r in about.items]
+        named = list(dict.fromkeys(named + [k for r in named if (k := about.ticket(r))]))
+        if named:
+            data["about"] = [about.entry(r, ABOUT_CHARS) for r in named[:6]]
         if states:
             data["live_states"] = states[:8]
         return data, picked

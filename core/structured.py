@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from core import localtime
+from core.about import About, clear_title
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.groups import find_refs
 
@@ -93,7 +94,7 @@ def _jira(
 
 
 def _github(
-    prs: list[dict[str, Any]], my_tickets: set[str]
+    prs: list[dict[str, Any]], my_tickets: set[str], about: About
 ) -> tuple[dict[str, Wanted], dict[str, str]]:
     wanted: dict[str, Wanted] = {}
     closed: dict[str, str] = {}
@@ -101,6 +102,8 @@ def _github(
         p = row["payload"]
         ref = f"{p['repo']}#{p['number']}"
         name = f"{p['repo'].split('/')[-1]} #{p['number']}"
+        ticket = about.ticket(ref.lower())
+        title = clear_title(p["title"], about.items[ticket]["summary"]) if ticket else p["title"]
         done = {"MERGED": "merged", "CLOSED": "closed"}.get(p["live_state"])
 
         review = f"review:{ref}"
@@ -110,7 +113,7 @@ def _github(
             )
         else:
             wanted[review] = Wanted(
-                review, "review", p["title"], p["url"], p["project"], row["modified_token"],
+                review, "review", title, p["url"], p["project"], row["modified_token"],
                 row["item_timestamp"], "github", [ref.lower()], waiting=p["author"],
                 facts={"pr": name, "author": p["author"]},
             )
@@ -120,7 +123,7 @@ def _github(
         on_ticket = my_tickets & set(_KEY_RE.findall(p["title"]))
         if flags and not on_ticket:
             wanted[own] = Wanted(
-                own, "task", p["title"], p["url"], p["project"], row["modified_token"],
+                own, "task", title, p["url"], p["project"], row["modified_token"],
                 row["item_timestamp"], "github", [ref.lower()], facts={"pr": name, "flags": flags},
             )
         else:
@@ -171,7 +174,7 @@ def sync_structured(
     tickets = {w.refs[0] for w in jira_w.values()} if "jira" in fresh else set()
     for name, (w, c) in (
         ("jira", (jira_w, jira_c)),
-        ("github", _github(prs, tickets)),
+        ("github", _github(prs, tickets, About(db))),
         ("calendar", _rsvp(db.get_raw_items("calendar"), now)),
     ):
         if name in fresh:

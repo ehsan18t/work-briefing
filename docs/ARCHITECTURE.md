@@ -30,6 +30,12 @@ Every raw item has its platform ID. A task from a ticket, review request, PR or 
 
 A chat thread, a direct-message conversation (gaps under 4 hours), an email thread and a meeting are groups and stay whole. Groups naming the same PR or issue form a cluster of up to 25% of a chunk. Clusters are ordered by their latest message. One that does not fit starts the next chunk. Only a group larger than an empty chunk is cut, between messages, with the earlier part as context. Both the input and output token budgets of the model apply. The finished prompt is counted by the provider before sending, and whole clusters are removed until it fits.
 
+## Ticket and PR descriptions
+
+`details` holds the text of each ticket and PR, apart from `raw_items`, so an edited description never reopens a closed task. A PR is matched to its ticket by the key in its title. Tickets named in PR titles or messages but older than the sync window are read by key. A PR without a described ticket uses its own description, without unticked boxes and without lines that five or more PRs of its repository share (its template).
+
+Each chunk carries an `about` list for the PRs and tickets its messages name, up to 8% of the chunk. Descriptions are shortened first, then dropped, so titles stay. A bare `#N` counts only when exactly one synced repository has that PR, and is marked. The review gets the same for each ask. Descriptions are context: they never create tasks and never prove that something is done. PRs of repositories that are not synced have no details.
+
 ## Replies
 
 One JSON object, checked in `core/extract.py`:

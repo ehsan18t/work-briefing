@@ -156,6 +156,12 @@ class WorkspaceDB:
                     closed_at TEXT
                 );
 
+                CREATE TABLE IF NOT EXISTS details (
+                    ref TEXT PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    parent TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS pages (
                     path TEXT PRIMARY KEY,
                     content_hash TEXT NOT NULL,

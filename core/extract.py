@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from connectors.chat import load_chat_users
-from core import localtime
+from core import about, localtime
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.groups import Chunk, Group, context_before, find_refs, meeting_items
 from core.prompts import BRIEFING_RULES, IGNORE_REASONS
@@ -106,7 +106,7 @@ def calendar_lines(db: WorkspaceDB) -> list[str]:
 
 
 def build_prompt(
-    db: WorkspaceDB, config: dict[str, Any], batch_id: str, groups: list[Group]
+    db: WorkspaceDB, config: dict[str, Any], batch_id: str, groups: list[Group], about_tokens: int = 0
 ) -> tuple[str, dict[str, str], list[str]]:
     names = Names(db, config)
     limit = int(config.get("chat", {}).get("thread_context_messages", 3))
@@ -145,6 +145,11 @@ def build_prompt(
         block["messages"] = messages
         blocks.append(block)
 
+    texts = [
+        f"{b.get('subject', '')} {m['text']}"
+        for b in blocks for m in [*b["messages"], *b.get("context_readonly", [])]
+    ]
+    known = about.About(db).block(texts, about_tokens) if about_tokens else []
     user = config.get("user", {})
     history = int(config["storage"].get("completed_history_days", 30))
     data = {
@@ -159,6 +164,7 @@ def build_prompt(
             for t in db.get_completed_tasks_window(days=history)
             if not t["source_id"]
         ],
+        **({"about": known} if known else {}),
         "groups": blocks,
     }
     return BRIEFING_RULES + json.dumps(data, ensure_ascii=False, separators=(",", ":")), aliases, needs
@@ -175,8 +181,10 @@ def fit_chunk(
     """Drops whole clusters from the end until the finished prompt fits, then stores the batch."""
     base = "B-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")[:-3]
     clusters = list(chunk.clusters)
+    about_tokens = int(limit * about.SHARE)
     while True:
-        prompt, aliases, needs = build_prompt(db, config, base, [g for c in clusters for g in c])
+        groups = [g for c in clusters for g in c]
+        prompt, aliases, needs = build_prompt(db, config, base, groups, about_tokens)
         if count_tokens(prompt) <= limit:
             break
         if len(clusters) > 1:
@@ -187,6 +195,8 @@ def fit_chunk(
             g = clusters[0][0]
             items = sorted(g.items, key=lambda i: i.timestamp)
             clusters[0] = [Group(g.kind, g.key, g.header, items[: len(items) // 2])]
+        elif about_tokens:
+            about_tokens = 0
         else:
             print("       [chunk] One item alone exceeds the input budget, sending it anyway.")
             break
@@ -457,11 +467,10 @@ def _check_dismissed(
     if not isinstance(entries or [], list):
         errors.append("dismissed must be a list.")
         return out
-    with db.connect() as conn:
-        known = {
-            r[0].split(":", 1)[1].lower()
-            for r in conn.execute("SELECT source_key FROM raw_items WHERE source_type IN ('jira', 'github')")
-        }
+    items = {r["source_key"].split(":", 1)[1].lower(): r["payload"] for r in db.get_raw_items("jira", "github")}
+    known = set(items)
+    # Code opens tasks only for my tickets: someone else's tracks nothing of mine.
+    tracked = {ref for ref, p in items.items() if "key" not in p or p.get("mine")}
     for n, e in enumerate(entries or [], start=1):
         where = f"dismissed[{n}]"
         if not isinstance(e, dict) or e.get("a") not in aliases:
@@ -477,7 +486,7 @@ def _check_dismissed(
                 f"{where} ({e['a']}): 'done' needs proof: the alias of the message that shows it, "
                 "a task id, a Jira key or PR, or \"context\". Without proof it is a new task."
             )
-        elif e["why"] == "tracked_by_code" and not (refs & known or proof in tasks):
+        elif e["why"] == "tracked_by_code" and not (refs & tracked or proof in tasks):
             errors.append(f"{where} ({e['a']}): 'tracked_by_code' needs the task id, Jira key or PR in proof.")
         else:
             out.add(e["a"])
