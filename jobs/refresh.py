@@ -253,7 +253,7 @@ class Job:
         self.initial_days = int(settings["collector"]["initial_backfill_days"])
         return build_config(settings, self.work)
 
-    def backfill_days(self) -> int:
+    def backfill_days(self, wdb: Any, config: dict[str, Any]) -> int:
         """Days to read back: asked for on the website or GitHub, or the first-run setting."""
         rows = self.db.execute("SELECT backfill_days FROM runs WHERE id = ?", (self.run_id,))
         days = int(rows[0]["backfill_days"] or 0) if rows else 0
@@ -263,7 +263,15 @@ class Job:
             done = self.db.execute(
                 "SELECT 1 FROM runs WHERE state IN ('succeeded', 'partial') AND id <> ? LIMIT 1", (self.run_id,)
             )
-            days = 0 if done else self.initial_days
+            missing_cursor = any(
+                (config.get(section) or {}).get("enabled") and not wdb.get_sync_value(cursor)
+                for section, cursor in (
+                    ("gmail", "last_sync_gmail"),
+                    ("chat", "last_sync_chat"),
+                    ("drive_transcripts", "last_sync_drive"),
+                )
+            )
+            days = self.initial_days if (not done or missing_cursor) else 0
         days = max(0, min(days, MAX_BACKFILL_DAYS))
         self.db.execute(
             "UPDATE runs SET backfill_days = ? WHERE id = ? AND claim_gen = ? AND state = 'running'", (days, self.run_id, self.gen)
@@ -406,7 +414,7 @@ class Job:
         if usage:
             (self.work / "llm_usage.json").write_text(usage, encoding="utf-8")
 
-        days = self.backfill_days()
+        days = self.backfill_days(wdb, config)
         since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
         self.counts["backfill_days"] = days
         self.stage("backfill" if days else "sync")

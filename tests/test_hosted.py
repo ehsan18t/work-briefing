@@ -577,6 +577,25 @@ class JobRun(unittest.TestCase):
         self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'succeeded', 'x')")
         self.assertEqual(self.backfill_seen(), [None])
 
+    def test_source_connected_later_gets_first_run_backfill(self):
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'partial', 'x')")
+        self.remote.execute("UPDATE google_connection SET status = 'connected', generation = 1 WHERE id = 1")
+        self.remote.execute("INSERT INTO sync_state(key, value) VALUES ('last_sync_gmail', '2026-12-08T00:00:00+00:00')")
+        self.env["BRIEFING_API_URL"] = "https://briefing.example.com"
+        self.env["BRIEFING_JOB_KEY"] = "wbj_test"
+        seen = self.backfill_seen()
+        self.assertIsNotNone(seen[0])
+        self.assertIn((datetime.now(timezone.utc) - seen[0]).days, (29, 30))
+        self.assertEqual(self.run_row()["backfill_days"], 30)
+
+        # Once all enabled cursor sources have a read position, later runs read only what is new.
+        self.remote.execute("INSERT INTO sync_state(key, value) VALUES ('last_sync_chat', '2026-12-08T00:00:00+00:00')")
+        self.remote.execute("INSERT INTO sync_state(key, value) VALUES ('last_sync_drive', '2026-12-08T00:00:00+00:00')")
+        self.run_id = str(uuid.uuid4())
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', 'x')", (self.run_id,))
+        self.env["BRIEFING_RUN_ID"] = self.run_id
+        self.assertEqual(self.backfill_seen(), [None])
+
     def test_a_requested_backfill_is_used(self):
         self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'succeeded', 'x')")
         self.remote.execute("UPDATE runs SET backfill_days = 7 WHERE id = ?", (self.run_id,))
