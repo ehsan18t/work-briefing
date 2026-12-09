@@ -49,7 +49,7 @@ _TROUBLE = re.compile(
     r"timeout|timed out|invalid|exception|traceback|http [45]\d\d|\b[45]\d\d\b",
     re.IGNORECASE,
 )
-_SECRET_ENV = ("GITHUB_TOKEN", "JIRA_API_TOKEN", "GEMINI_API_KEY", "TURSO_AUTH_TOKEN", "BRIEFING_JOB_KEY")
+_SECRET_ENV = ("GITHUB_TOKEN", "JIRA_API_TOKEN", "JIRA_SITES_JSON", "GEMINI_API_KEY", "TURSO_AUTH_TOKEN", "BRIEFING_JOB_KEY")
 _SECRET_PARAM = re.compile(r"\b(key|token|access_token|refresh_token|sig)=[^&\s'\"]+", re.IGNORECASE)
 _BEARER = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
 LOG_HEAD, LOG_TAIL, LOG_LINE = 100, 200, 500
@@ -427,30 +427,65 @@ class Job:
         config["auth"]["broker"] = credentials
 
     def mark_unconfigured(self, config: dict[str, Any]) -> None:
-        for name, secret, shown in (("github", "GITHUB_TOKEN", "BRIEFING_GITHUB_TOKEN"), ("jira", "JIRA_API_TOKEN", "JIRA_API_TOKEN")):
-            if config[name].get("enabled") and not env(secret):
-                config[name]["enabled"] = False
-                self.sources[name] = {"state": "not_configured", "detail": f"Add {shown} to the runner repository's secrets."}
-        if config["jira"].get("enabled") and not config["jira"].get("base_url"):
-            config["jira"]["enabled"] = False
-            self.sources["jira"] = {"state": "not_configured", "detail": "Set the Jira site on the website."}
+        from jobs.settings import jira_tokens_by_origin
+
+        if config["github"].get("enabled") and not env("GITHUB_TOKEN"):
+            config["github"]["enabled"] = False
+            self.sources["github"] = {"state": "not_configured", "detail": "Add BRIEFING_GITHUB_TOKEN to the runner repository's secrets."}
+
         if config["jira"].get("enabled"):
-            # The website chooses the Jira site, but the token belongs to the runner repository:
-            # it is sent only to the site the runner pinned.
-            pinned, chosen = origin(env("JIRA_SITE")), origin(config["jira"]["base_url"])
-            if not pinned:
+            # Build target list (project-bound sites + optional legacy jira.base_url).
+            targets = list(config["jira"].get("targets") or [])
+            if not targets and config["jira"].get("base_url"):
+                targets = [{
+                    "base_url": str(config["jira"]["base_url"]).strip().rstrip("/"),
+                    "email": str(config["jira"].get("email") or ""),
+                    "project_keys": list(config["jira"].get("project_keys") or []),
+                    "handed_off_statuses": list(config["jira"].get("handed_off_statuses") or ["QA"]),
+                    "project": "",
+                    "token_env": "JIRA_API_TOKEN",
+                }]
+            tokens = jira_tokens_by_origin()
+            has_any_secret = bool(tokens or env("JIRA_API_TOKEN") or env("JIRA_SITES_JSON"))
+            if not has_any_secret:
+                config["jira"]["enabled"] = False
+                self.sources["jira"] = {"state": "not_configured", "detail": "Add JIRA_API_TOKEN (or JIRA_SITES_JSON) to the runner repository's secrets."}
+            elif not targets:
+                config["jira"]["enabled"] = False
+                self.sources["jira"] = {"state": "not_configured", "detail": "Set a Jira site on a project or in Settings."}
+            elif not tokens:
+                # Token was set without JIRA_SITE (or JIRA_SITES_JSON had no valid https origins).
                 config["jira"]["enabled"] = False
                 self.sources["jira"] = {
                     "state": "not_configured",
-                    "detail": "Add a JIRA_SITE secret to the runner repository with your Jira site address.",
+                    "detail": "Add a JIRA_SITE secret (or JIRA_SITES_JSON) to the runner repository with your Jira site address.",
                 }
-            elif pinned != chosen:
-                config["jira"]["enabled"] = False
-                self.sources["jira"] = {
-                    "state": "blocked",
-                    "detail": f"The Jira site in Settings ({chosen or 'none'}) is not the runner's JIRA_SITE ({pinned}); the token was not sent.",
-                }
-        # Record discovery eligibility before empty-repos disables GitHub sync; Jira stays pinned to JIRA_SITE.
+            else:
+                authorized: list[dict[str, Any]] = []
+                blocked: list[str] = []
+                for target in targets:
+                    chosen = origin(str(target.get("base_url") or ""))
+                    if chosen and chosen in tokens:
+                        tok, secret_email = tokens[chosen]
+                        authorized.append({
+                            **target,
+                            "token": tok,
+                            "email": target.get("email") or secret_email,
+                        })
+                    else:
+                        blocked.append(chosen or "none")
+                config["jira"]["targets"] = authorized
+                if not authorized:
+                    config["jira"]["enabled"] = False
+                    pinned_list = ", ".join(sorted(tokens))
+                    self.sources["jira"] = {
+                        "state": "blocked",
+                        "detail": f"The Jira site in Settings ({', '.join(blocked)}) is not in the runner's pinned sites ({pinned_list}); the token was not sent.",
+                    }
+                elif blocked:
+                    self.log.note(f"jira: skipped unpinned site(s) {', '.join(blocked)}; add them to JIRA_SITES_JSON.")
+
+        # Record discovery eligibility before empty-repos disables GitHub sync; Jira stays pinned to runner secrets.
         self.discover_sources = {
             "github": bool(config["github"].get("enabled")),
             "jira": bool(config["jira"].get("enabled")),
@@ -492,7 +527,8 @@ class Job:
         # A source that is off, or has lost its token, offers nothing.
         for source, kinds in KINDS.items():
             if not enabled.get(source, False):
-                stmts += [("DELETE FROM discovered_options WHERE kind = ?", [k]) for k in kinds]
+                for k in kinds:
+                    stmts.append(("DELETE FROM discovered_options WHERE kind = ? OR kind LIKE ?", [k, f"{k}:%"]))
         for kind, entry in found.items():
             values, complete = (entry.items, entry.complete) if isinstance(entry, Listing) else (entry, True)
             capped = not complete or len(values) > 500

@@ -52,7 +52,44 @@ test("dropUnknown strips obsolete keys on read while strict validate still rejec
   assert.throws(() => validate(stored), SettingsError);
   const loaded = validate(stored, { dropUnknown: true });
   assert.equal(loaded.user.timezone, "Asia/Dhaka");
-  assert.deepEqual(loaded.projects, [{ name: "Core", shorthand: "CORE" }]);
+  assert.deepEqual(loaded.projects, [
+    {
+      name: "Core",
+      shorthand: "CORE",
+      keywords: [],
+      chat_spaces: [],
+      github_repos: [],
+      jira_site: "",
+      jira_email: "",
+      jira_project_keys: [],
+      jira_handed_off_statuses: [],
+    },
+  ]);
   // Saving the loaded settings passes strict validation and preserves custom values.
   assert.equal(validate(loaded).user.timezone, "Asia/Dhaka");
+});
+
+test("project-centric bindings validate repos, Jira sites and chat spaces", () => {
+  const clean = validate({
+    projects: [
+      {
+        name: "Ensurily",
+        shorthand: "ENS",
+        keywords: ["Medrec", "React"],
+        chat_spaces: ["Ensurily", "Ensurily Engineers"],
+        github_repos: ["Ensurily/ensurily-web"],
+        jira_site: "https://ensurily.atlassian.net",
+        jira_email: "dev@example.com",
+        jira_project_keys: ["ENS"],
+        jira_handed_off_statuses: ["QA"],
+      },
+    ],
+  });
+  assert.equal(clean.projects[0]?.jira_site, "https://ensurily.atlassian.net");
+  assert.deepEqual(clean.projects[0]?.github_repos, ["Ensurily/ensurily-web"]);
+  assert.throws(() => validate({ projects: [{ name: "Bad", github_repos: ["not-a-repo"] }] }), SettingsError);
+  assert.throws(
+    () => validate({ projects: [{ name: "Bad", jira_site: "http://insecure.atlassian.net" }] }),
+    SettingsError,
+  );
 });

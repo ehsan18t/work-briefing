@@ -77,7 +77,22 @@ function text(v: unknown, r: Rule, at: string): string {
 function strings(v: unknown, r: Rule, at: string): string[] {
   if (!Array.isArray(v)) throw new SettingsError(`${at} must be a list.`);
   if (v.length > (r.max ?? 1000)) throw new SettingsError(`${at} has more than ${r.max} entries.`);
-  return v.map((x, i) => text(x, { type: "string", max: r.itemMax ?? 500 }, `${at}[${i}]`)).filter(Boolean);
+  return v
+    .map((x, i) =>
+      text(x, { type: "string", max: r.itemMax ?? 500, ...(r.format ? { format: r.format } : {}) }, `${at}[${i}]`),
+    )
+    .filter(Boolean);
+}
+
+function itemField(v: unknown, r: Rule, at: string): unknown {
+  if (r.type === "strings") return strings(v ?? [], r, at);
+  if (r.type === "boolean") {
+    if (v === undefined) return false;
+    if (typeof v !== "boolean") throw new SettingsError(`${at} must be true or false.`);
+    return v;
+  }
+  if (r.type === "integer") return int(v, r, at);
+  return text(v ?? "", r, at);
 }
 
 function stringMap(v: unknown, r: Rule, at: string): Record<string, string> {
@@ -190,7 +205,7 @@ function walk(
         if (!isObj(x) || (!ctx.dropUnknown && Object.keys(x).some((k) => !(k in item))))
           throw new SettingsError(`${path}[${i}] must only have: ${Object.keys(item).join(", ")}.`);
         return Object.fromEntries(
-          Object.entries(item).map(([k, rule]) => [k, text(x[k] ?? "", rule, `${path}[${i}].${k}`)]),
+          Object.entries(item).map(([k, rule]) => [k, itemField(x[k], rule, `${path}[${i}].${k}`)]),
         );
       });
     }

@@ -85,8 +85,11 @@ class LLMClient:
     ) -> LLMResult:
         estimate = sum(len(t) for _, t in messages) // 4 + 1500
         for attempt in range(max_retries + 1):
+            if self.counter.left(self.spec) <= 0:
+                raise DailyLimitReached(
+                    f"{self.spec.name} has used its {self.spec.rpd} requests for today (resets midnight Pacific)."
+                )
             self.pacer.acquire(estimate)
-            self.counter.add(self.spec)
             try:
                 res = self._call(messages, step, schema)
             except Exception as exc:
@@ -94,13 +97,19 @@ class LLMClient:
                     raise DailyLimitReached(
                         f"{self.spec.name} reached its daily limit at the provider."
                     ) from exc
-                transient = _status_of(exc) in (429, 500, 502, 503, 504) or _is_network(exc)
+                code = _status_of(exc)
+                transient = code in (429, 500, 502, 503, 504) or _is_network(exc)
+                # Server outages (5xx), rate-limit rejections (429) and transport failures do not
+                # consume provider RPD quota; only charge local quota when the call reached the model.
+                if not transient:
+                    self.counter.add(self.spec)
                 if not transient or attempt >= max_retries:
                     raise RuntimeError(f"{self.spec.name}: {exc}") from exc
                 wait = min(65.0, 2**attempt * 8.0) + random.uniform(0.5, 2.5)
                 print(f"       [{self.spec.name}] {type(exc).__name__}, retrying in {wait:.0f}s...")
                 time.sleep(wait)
                 continue
+            self.counter.add(self.spec)
             self.pacer.record_actual(res.total_tokens)
             return res
         raise RuntimeError("LLM call exhausted retries.")

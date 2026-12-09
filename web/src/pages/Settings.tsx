@@ -33,7 +33,7 @@ import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
-import type { Option, Settings } from "../../../shared/types";
+import type { Option, ProjectConfig, Settings } from "../../../shared/types";
 import { ACTIVE_RUN, ApiError, api } from "../api";
 import { CancelRunButton, useLatestRun } from "../components/RunStatus";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, soon, when } from "../format";
@@ -96,6 +96,27 @@ function PickerButton({ state, label }: { state: ReturnType<typeof useGoogleOpti
       )}
     </Group>
   );
+}
+
+const EMPTY_PROJECT: ProjectConfig = {
+  name: "",
+  shorthand: "",
+  keywords: [],
+  chat_spaces: [],
+  github_repos: [],
+  jira_site: "",
+  jira_email: "",
+  jira_project_keys: [],
+  jira_handed_off_statuses: [],
+};
+
+function jiraHost(url: string): string {
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === "https:" ? u.host.toLowerCase() : "";
+  } catch {
+    return "";
+  }
 }
 
 function values(list: string[], options: Option[] | undefined): { value: string; label: string }[] {
@@ -216,29 +237,93 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
         <Stack>
           <Section
             title="Projects"
-            description="Matched anywhere by full name or shorthand. Repositories and Jira map to these."
+            description="Bind each project's Google Chat spaces & group chats, GitHub repositories, Jira Cloud site, and keywords so tasks map directly to the right project."
           >
-            {v.projects.map((_, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their position
-              <Group key={i} align="flex-end">
-                <TextInput label="Name" style={{ flex: 2 }} {...form.getInputProps(`projects.${i}.name`)} />
-                <TextInput label="Shorthand" style={{ flex: 1 }} {...form.getInputProps(`projects.${i}.shorthand`)} />
-                <ActionIcon
-                  variant="subtle"
-                  color="red"
-                  mb={4}
-                  onClick={() => form.removeListItem("projects", i)}
-                  aria-label="Remove"
-                >
-                  <IconTrash size={18} />
-                </ActionIcon>
-              </Group>
-            ))}
+            <PickerButton state={spaces} label="Load spaces & group chats" />
+            {v.projects.map((proj, i) => {
+              const host = jiraHost(proj.jira_site);
+              const siteProjOpts = (host ? opts[`jira_project:${host}`] : undefined) ?? opts.jira_project ?? [];
+              const siteStatusOpts = (host ? opts[`jira_status:${host}`] : undefined) ?? opts.jira_status ?? [];
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their position
+                <Paper key={i} withBorder p="sm">
+                  <Stack gap="xs">
+                    <Group align="flex-end">
+                      <TextInput label="Name" style={{ flex: 2 }} {...form.getInputProps(`projects.${i}.name`)} />
+                      <TextInput
+                        label="Shorthand"
+                        placeholder="e.g. ENS"
+                        style={{ flex: 1 }}
+                        {...form.getInputProps(`projects.${i}.shorthand`)}
+                      />
+                      <ActionIcon
+                        variant="subtle"
+                        color="red"
+                        mb={4}
+                        onClick={() => form.removeListItem("projects", i)}
+                        aria-label="Remove"
+                      >
+                        <IconTrash size={18} />
+                      </ActionIcon>
+                    </Group>
+                    <TagsInput
+                      label="Keywords & tech stack"
+                      description="Sub-products, tools or libraries used by this project (helps match meetings and filter vulnerability alerts)"
+                      placeholder="Press Enter after each"
+                      {...form.getInputProps(`projects.${i}.keywords`)}
+                    />
+                    <MultiSelect
+                      label="Google Chat spaces & group chats"
+                      description="Read as work channels and tagged directly with this project. Click 'Load spaces & group chats' above to pick from your account."
+                      searchable
+                      data={values(proj.chat_spaces, spaces.data?.options)}
+                      {...form.getInputProps(`projects.${i}.chat_spaces`)}
+                    />
+                    <MultiSelect
+                      label="GitHub repositories"
+                      description="Repositories discovered by your runner token. PRs and review requests map to this project."
+                      searchable
+                      data={values(proj.github_repos, opts.github_repo)}
+                      {...form.getInputProps(`projects.${i}.github_repos`)}
+                    />
+                    <Divider label="Jira Cloud (optional, per-project site)" labelPosition="left" />
+                    <Group grow align="flex-start">
+                      <TextInput
+                        label="Jira site"
+                        placeholder="https://your-site.atlassian.net"
+                        description="Pin this site's token in runner secret JIRA_SITE or JIRA_SITES_JSON"
+                        {...form.getInputProps(`projects.${i}.jira_site`)}
+                      />
+                      <TextInput
+                        label="Jira login email"
+                        placeholder="Uses work email"
+                        description="Optional override for this Jira site"
+                        {...form.getInputProps(`projects.${i}.jira_email`)}
+                      />
+                    </Group>
+                    <Group grow align="flex-start">
+                      <TagsInput
+                        label="Jira project keys"
+                        description="Empty uses the project shorthand"
+                        data={siteProjOpts.map((o) => o.value)}
+                        {...form.getInputProps(`projects.${i}.jira_project_keys`)}
+                      />
+                      <TagsInput
+                        label="Handed-off statuses"
+                        description="Empty uses the default under Sources -> Jira"
+                        data={siteStatusOpts.map((o) => o.value)}
+                        {...form.getInputProps(`projects.${i}.jira_handed_off_statuses`)}
+                      />
+                    </Group>
+                  </Stack>
+                </Paper>
+              );
+            })}
             <Button
               variant="light"
               size="xs"
               leftSection={<IconPlus size={14} />}
-              onClick={() => form.insertListItem("projects", { name: "", shorthand: "" })}
+              onClick={() => form.insertListItem("projects", structuredClone(EMPTY_PROJECT))}
               w="fit-content"
             >
               Add project
@@ -291,20 +376,27 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
           </Section>
           <Section
             title="Chat"
-            description="Only the named spaces you list are read, plus direct messages and group chats if on."
+            description="Project-specific spaces and group chats live under the Projects tab. Configure shared/company spaces and direct messages here."
           >
             <Switch label="Read Google Chat" {...form.getInputProps("chat.enabled", { type: "checkbox" })} />
-            <Group>
-              <Switch label="Direct messages" {...form.getInputProps("chat.include_dms", { type: "checkbox" })} />
-              <Switch label="Group chats" {...form.getInputProps("chat.include_group_chats", { type: "checkbox" })} />
-            </Group>
-            <PickerButton state={spaces} label="List my spaces" />
+            <Switch label="Direct messages" {...form.getInputProps("chat.include_dms", { type: "checkbox" })} />
+            <Switch
+              label="Include all other group chats"
+              description="Off (recommended): only group chats selected on a project or below are read. On: reads every group chat, including notification bots."
+              {...form.getInputProps("chat.include_group_chats", { type: "checkbox" })}
+            />
+            <PickerButton state={spaces} label="Load spaces & group chats" />
             {(["work", "general", "announcement", "info", "learning"] as const).map((role) => (
-              <TagsInput
+              <MultiSelect
                 key={role}
-                label={`${role[0]?.toUpperCase()}${role.slice(1)} spaces`}
+                label={
+                  role === "work"
+                    ? "Other work spaces (unassigned to a project)"
+                    : `${role[0]?.toUpperCase()}${role.slice(1)} spaces`
+                }
                 description={ROLE_HELP[role]}
-                data={(spaces.data?.options ?? []).map((o) => o.value)}
+                searchable
+                data={values(v.chat.channels[role], spaces.data?.options)}
                 {...form.getInputProps(`chat.channels.${role}`)}
               />
             ))}
@@ -353,7 +445,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
           </Section>
           <Section
             title="GitHub"
-            description="The token lives in your runner repository's secrets. Each refresh lists the repositories it can see here."
+            description="The token lives in your runner repository's secrets. Bind repositories to projects on the Projects tab; extra unassigned repos can still be listed below."
           >
             <Switch label="Read GitHub" {...form.getInputProps("github.enabled", { type: "checkbox" })} />
             <Group grow>
@@ -403,7 +495,10 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               Add repository
             </Button>
           </Section>
-          <Section title="Jira" description="The API token lives in your runner repository's secrets.">
+          <Section
+            title="Jira"
+            description="Set each project's Jira Cloud site on the Projects tab. Tokens live in runner secrets: JIRA_SITE + JIRA_API_TOKEN for one site, or JIRA_SITES_JSON for multiple sites."
+          >
             <Switch label="Read Jira" {...form.getInputProps("jira.enabled", { type: "checkbox" })} />
             <TextInput
               label="Site"

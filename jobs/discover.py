@@ -45,13 +45,7 @@ def github_repos() -> Listing:
     return Listing(out, complete)
 
 
-def jira_options(config: dict[str, Any]) -> dict[str, Listing]:
-    jira = config.get("jira") or {}
-    token = os.environ.get("JIRA_API_TOKEN", "").strip()
-    base = str(jira.get("base_url") or "").rstrip("/")
-    email = str(jira.get("email") or (config.get("user") or {}).get("email") or "")
-    if not (token and base and email):
-        return {}
+def _jira_site_options(base: str, email: str, token: str) -> tuple[Listing, list[str]]:
     auth = base64.b64encode(f"{email}:{token}".encode()).decode()
     headers = {"Authorization": f"Basic {auth}", "Accept": "application/json"}
     projects: list[tuple[str, str]] = []
@@ -65,10 +59,60 @@ def jira_options(config: dict[str, Any]) -> dict[str, Listing]:
             break
         start += 100
     statuses = sorted({s["name"] for s in _get(f"{base}/rest/api/3/status", headers) if s.get("name")})
-    return {
-        "jira_project": Listing(projects, complete),
-        "jira_status": Listing([(s, "") for s in statuses], True),
-    }
+    return Listing(projects, complete), statuses
+
+
+def jira_options(config: dict[str, Any]) -> dict[str, Listing]:
+    from urllib.parse import urlsplit
+
+    from jobs.settings import jira_tokens_by_origin, origin
+
+    jira = config.get("jira") or {}
+    default_email = str(jira.get("email") or (config.get("user") or {}).get("email") or "")
+    targets = list(jira.get("targets") or [])
+    if not targets and jira.get("base_url"):
+        targets = [{"base_url": jira.get("base_url"), "email": default_email}]
+    tokens = jira_tokens_by_origin()
+    single_token = os.environ.get("JIRA_API_TOKEN", "").strip()
+
+    all_projects: list[tuple[str, str]] = []
+    all_statuses: set[str] = set()
+    all_complete = True
+    out: dict[str, Listing] = {}
+    multi = len(targets) > 1
+
+    for target in targets:
+        base = str(target.get("base_url") or "").strip().rstrip("/")
+        if not base:
+            continue
+        site_origin = origin(base)
+        tok = str(target.get("token") or "").strip()
+        secret_email = ""
+        if not tok and site_origin in tokens:
+            tok, secret_email = tokens[site_origin]
+        elif not tok and not tokens:
+            tok = single_token
+        email = str(target.get("email") or secret_email or default_email).strip()
+        if not (tok and email):
+            continue
+        try:
+            proj_listing, statuses = _jira_site_options(base, email, tok)
+        except Exception:
+            all_complete = False
+            continue
+        host = urlsplit(base).netloc.lower()
+        out[f"jira_project:{host}"] = proj_listing
+        out[f"jira_status:{host}"] = Listing([(s, "") for s in statuses], True)
+        for key, label in proj_listing.items:
+            all_projects.append((key, f"{label} ({host})" if multi and label else (label or (host if multi else ""))))
+        all_statuses.update(statuses)
+        all_complete = all_complete and proj_listing.complete
+
+    if not out:
+        return {}
+    out["jira_project"] = Listing(all_projects, all_complete)
+    out["jira_status"] = Listing([(s, "") for s in sorted(all_statuses)], all_complete)
+    return out
 
 
 KINDS = {"github": ("github_repo",), "jira": ("jira_project", "jira_status")}

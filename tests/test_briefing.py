@@ -172,11 +172,21 @@ class Models(Base):
             c.generate([("user", "x")], step="briefing")
         self.assertEqual(c._call.call_count, 1)
 
-    def test_transient_error_is_retried_and_counted(self):
+    def test_transient_error_is_retried_without_burning_quota(self):
         c = self.client(HTTPStatusError(503, "busy"), LLMResult("ok"))
         with mock.patch("time.sleep"), mock.patch("builtins.print"):
             self.assertEqual(c.generate([("user", "x")], step="briefing").text, "ok")
-        self.assertEqual(c.counter.used(c.spec), 2)
+        self.assertEqual(c.counter.used(c.spec), 1)
+
+    def test_exhausted_503_retries_do_not_burn_quota(self):
+        c = self.client(
+            HTTPStatusError(503, "busy"),
+            HTTPStatusError(503, "busy"),
+            HTTPStatusError(503, "busy"),
+        )
+        with mock.patch("time.sleep"), mock.patch("builtins.print"), self.assertRaises(RuntimeError):
+            c.generate([("user", "x")], step="briefing", max_retries=2)
+        self.assertEqual(c.counter.used(c.spec), 0)
 
     def test_error_text_with_500_is_not_transient(self):
         c = self.client(HTTPStatusError(400, "maximum is 500 items"))

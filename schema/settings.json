@@ -115,7 +115,14 @@
       "max": 50,
       "item": {
         "name": { "type": "string", "min": 1, "max": 80 },
-        "shorthand": { "type": "string", "max": 20 }
+        "shorthand": { "type": "string", "max": 20 },
+        "keywords": { "type": "strings", "max": 30, "itemMax": 60 },
+        "chat_spaces": { "type": "strings", "max": 50, "itemMax": 200 },
+        "github_repos": { "type": "strings", "max": 50, "itemMax": 140, "format": "repo" },
+        "jira_site": { "type": "string", "max": 200, "format": "https" },
+        "jira_email": { "type": "string", "max": 254, "format": "email" },
+        "jira_project_keys": { "type": "strings", "max": 20, "itemMax": 20 },
+        "jira_handed_off_statuses": { "type": "strings", "max": 20, "itemMax": 60 }
       }
     },
     "collector.initial_backfill_days": { "type": "integer", "min": 0, "max": 90 },

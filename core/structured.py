@@ -63,10 +63,14 @@ def pr_flags(p: dict[str, Any]) -> list[str]:
 
 
 def _jira(
-    items: list[dict[str, Any]], prs: list[dict[str, Any]], handed_off: set[str]
+    items: list[dict[str, Any]],
+    prs: list[dict[str, Any]],
+    handed_off: set[str],
+    handed_off_by_project: dict[str, set[str]] | None = None,
 ) -> tuple[dict[str, Wanted], dict[str, str]]:
     wanted: dict[str, Wanted] = {}
     closed: dict[str, str] = {}
+    by_proj = handed_off_by_project or {}
     for row in items:
         p = row["payload"]
         source_id = f"jira:{p['key']}"
@@ -84,13 +88,14 @@ def _jira(
             flags = sorted({f for pr in open_prs for f in pr_flags(pr)})
             if merged and not open_prs and p["status"].lower() == "code review":
                 flags.append("PRs merged, ticket still in Code Review")
+            proj_handed_off = by_proj.get(str(p.get("project") or "").upper(), handed_off)
             wanted[source_id] = Wanted(
                 source_id, "task", p["summary"], p["url"], p["project"], row["modified_token"],
                 row["item_timestamp"], "jira", [p["key"]], p.get("due"),
                 facts={
                     "priority": p["priority"], "status": p["status"], "category": p["status_category"],
                     "flags": flags,
-                    "handed_off": p["status"].lower() in handed_off and not open_prs,
+                    "handed_off": p["status"].lower() in proj_handed_off and not open_prs,
                     "prs": [{"name": f"{x['repo'].split('/')[-1]} #{x['number']}", "url": x["url"]} for x in open_prs],
                 },
             )
@@ -135,9 +140,26 @@ def _github(
     return wanted, closed
 
 
-def _project(title: str, config: dict[str, Any]) -> str:
-    known = {str(p.get("shorthand") or "").upper() for p in config.get("projects") or []}
-    return next((k.split("-")[0] for k in _KEY_RE.findall(title) if k.split("-")[0] in known), "General")
+def _project(title: str, config: dict[str, Any], repo: str = "") -> str:
+    projects = config.get("projects") or []
+    known = {str(p.get("shorthand") or "").upper() for p in projects if p.get("shorthand")}
+    # 1. Exact Jira key prefix (e.g. DFT-99)
+    found = next((k.split("-")[0] for k in _KEY_RE.findall(title) if k.split("-")[0] in known), None)
+    if found:
+        return found
+    # 2. Case-insensitive key with space or hyphen (e.g. "Dft 99 settings page")
+    for m in re.finditer(r"\b([A-Za-z][A-Za-z0-9]{1,9})[-\s]\d+\b", title):
+        prefix = m.group(1).upper()
+        if prefix in known:
+            return prefix
+    # 3. Repo name or title matching a project's full name or shorthand
+    hay = f"{repo} {title}".lower()
+    for p in projects:
+        short = str(p.get("shorthand") or "")
+        name = str(p.get("name") or "")
+        if name and re.search(rf"\b{re.escape(name.lower())}\b", hay):
+            return short or name
+    return "General"
 
 
 def _mail_reviews(
@@ -162,7 +184,7 @@ def _mail_reviews(
             author = sender.split("<")[0].strip().strip('"') or login
             wanted[source_id] = Wanted(
                 source_id, "review", clear_title(title, title), f"https://github.com/{repo}/pull/{number}",
-                _project(title, config), row["source_key"], row["item_timestamp"], "github",
+                _project(title, config, repo), row["source_key"], row["item_timestamp"], "github",
                 [f"{repo}#{number}".lower(), *_KEY_RE.findall(title)], waiting=author,
                 facts={"pr": f"{repo.split('/')[-1]} #{number}", "author": author},
             )
@@ -227,7 +249,12 @@ def sync_structured(
     closed: dict[str, str] = {}
     statuses = config.get("jira", {}).get("handed_off_statuses", ["QA"])
     handed_off = {str(s).lower() for s in statuses}
-    jira_w, jira_c = _jira(db.get_raw_items("jira"), prs, handed_off)
+    handed_off_by_project: dict[str, set[str]] = {}
+    for target in (config.get("jira") or {}).get("targets") or []:
+        proj = str(target.get("project") or "").upper()
+        if proj and target.get("handed_off_statuses"):
+            handed_off_by_project[proj] = {str(s).lower() for s in target["handed_off_statuses"]}
+    jira_w, jira_c = _jira(db.get_raw_items("jira"), prs, handed_off, handed_off_by_project)
     # Without a fresh Jira read the ticket's line cannot show the PR's problems.
     tickets = {w.refs[0] for w in jira_w.values()} if "jira" in fresh else set()
     mail_w, mail_c = _mail_reviews(db.get_raw_items("gmail"), config)

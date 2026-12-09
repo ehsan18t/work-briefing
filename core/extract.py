@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
-from connectors.chat import load_chat_users
+from connectors.chat import load_chat_users, resolve_chat_project
 from core import about, localtime
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.groups import Chunk, Group, context_before, find_refs, meeting_items
@@ -114,8 +114,14 @@ def build_prompt(
     counts = dict.fromkeys(PREFIX.values(), 0)
     blocks = []
     needs: list[str] = []
+    chat_cfg = config.get("chat") or {}
     for g in groups:
         block: dict[str, Any] = {"type": g.kind, **g.header}
+        if g.kind == "chat" and not block.get("project"):
+            proj = resolve_chat_project(chat_cfg, container_label=str(block.get("space") or ""))
+            if proj:
+                block["project"] = proj
+                block["channel_role"] = "work"
         context = [
             {**c, "from": names.sender(c["from"]), "text": names.text(c["text"])}
             for c in context_before(db, g, limit)
@@ -157,7 +163,14 @@ def build_prompt(
         "today": f"{localtime.today()} ({datetime.fromisoformat(localtime.today()):%A})",
         "calendar": calendar_lines(db),
         "me": {"name": user.get("name"), "aliases": user.get("aliases", []), "email": user.get("email")},
-        "my_projects": config.get("projects") or [],
+        "my_projects": [
+            {
+                "name": p.get("name", ""),
+                "shorthand": p.get("shorthand", ""),
+                **({"keywords": p["keywords"]} if p.get("keywords") else {}),
+            }
+            for p in (config.get("projects") or [])
+        ],
         "open_tasks": [_task_view(t) for t in db.get_active_tasks()],
         "recently_closed": [
             {"id": t["id"], "title": t["title"], "outcome": t["outcome"]}

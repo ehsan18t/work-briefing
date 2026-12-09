@@ -57,4 +57,5 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.BRIEFING_GITHUB_TOKEN }}
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_SITE: ${{ secrets.JIRA_SITE }}
+          JIRA_SITES_JSON: ${{ secrets.JIRA_SITES_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

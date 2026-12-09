@@ -3,9 +3,21 @@ import type schema from "../schema/settings.json";
 
 type Defaults = (typeof schema)["defaults"];
 
+export type ProjectConfig = {
+  name: string;
+  shorthand: string;
+  keywords: string[];
+  chat_spaces: string[];
+  github_repos: string[];
+  jira_site: string;
+  jira_email: string;
+  jira_project_keys: string[];
+  jira_handed_off_statuses: string[];
+};
+
 /** The settings document. Lists that default to empty get their item types here. */
 export type Settings = Omit<Defaults, "projects" | "github" | "chat"> & {
-  projects: { name: string; shorthand: string }[];
+  projects: ProjectConfig[];
   github: Omit<Defaults["github"], "repos"> & { repos: { repo: string; project: string }[] };
   chat: Omit<Defaults["chat"], "channels" | "user_name_overrides"> & {
     channels: Record<"work" | "general" | "announcement" | "info" | "learning", string[]>;

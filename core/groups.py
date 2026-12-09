@@ -141,6 +141,8 @@ def build_groups(
             else:
                 key = ("chat", row["thread_id"] or row["source_key"])
             header = {"space": container, "channel_role": payload.get("channel_role") or "general"}
+            if payload.get("project"):
+                header["project"] = payload["project"]
             item = _chat_item(row)
         group = groups.setdefault(key, Group(key[0], key[1], header, []))
         group.items.append(item)

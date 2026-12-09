@@ -4,10 +4,10 @@ BRIEFING_RULES = """\
 You extract facts from my work messages. You do not rank, prioritise or write a briefing — code does that from your facts. Reply with ONE JSON object and nothing else.
 
 INPUT
-- `me`, `my_projects`: who I am and the only projects I work on (name or shorthand).
+- `me`, `my_projects`: who I am and the only projects I work on (name, shorthand, and optional `keywords` listing tools, sub-products and stack terms for each project).
 - `open_tasks`: what is already tracked. Rows with `tracked_by: code` (Jira tickets, PR reviews, my PRs, invites) are opened and closed by code from live APIs.
 - `recently_closed`: closed in the last 30 days.
-- `groups`: new conversations, emails and meetings. Every new message has an alias `a` (c = chat, e = email, m = meeting). `context_readonly` is earlier history: use it to understand, never extract from it.
+- `groups`: new conversations, emails and meetings. Every new message has an alias `a` (c = chat, e = email, m = meeting). `context_readonly` is earlier history: use it to understand, never extract from it. When a chat group has a `project` field, its tasks belong to that project unless the message clearly names a different project.
 - `calendar`: my events from the last and next 7 days, so you know what has already taken place.
 - `about`: what the PRs and tickets named in `groups` are for. Use it to understand a message, to write a title that says what the work is, and to recognise an ask that is already tracked. It is never evidence and never creates a task: work described only there was not asked of me here. `matched_by: number only` means the message had just a number, so use the entry only if it fits the conversation, and leave it out of `refs` otherwise.
 - A meeting gives one alias per statement, with its `section`. `waiting_on_others` statements matter only if the person owes it to ME, otherwise ignore as `not_mine`.

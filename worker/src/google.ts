@@ -216,14 +216,19 @@ export async function options(env: Env, ws: Db, user: User, kind: string, q: str
     let page = "";
     for (let i = 0; i < 5; i++) {
       const data = await gget(
-        `https://chat.googleapis.com/v1/spaces?pageSize=1000&filter=${encodeURIComponent('spaceType = "SPACE"')}${page ? `&pageToken=${page}` : ""}`,
+        `https://chat.googleapis.com/v1/spaces?pageSize=1000&filter=${encodeURIComponent('spaceType = "SPACE" OR spaceType = "GROUP_CHAT"')}${page ? `&pageToken=${page}` : ""}`,
         token,
       );
       for (const s of (data.spaces as Record<string, unknown>[]) ?? []) {
+        const name = String(s.displayName ?? "").trim();
+        const id = String(s.name ?? "");
+        const isGroup = s.spaceType === "GROUP_CHAT";
+        if (!name && !id) continue;
+        const shortId = id.split("/").pop() ?? id;
         out.push({
-          value: String(s.displayName ?? ""),
-          label: String(s.displayName ?? s.name),
-          detail: String(s.name),
+          value: name || id,
+          label: name ? `${name} (${isGroup ? "Group chat" : "Space"})` : `Group chat (${shortId})`,
+          detail: id,
         });
       }
       page = String(data.nextPageToken ?? "");

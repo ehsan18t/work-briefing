@@ -26,6 +26,48 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return None
 
 
+def _clean_space_name(display_name: str = "", container_label: str = "") -> str:
+    clean = display_name.strip()
+    if not clean and container_label:
+        for suffix in (" (SPACE)", " (GROUP_CHAT)", " (DIRECT_MESSAGE)"):
+            if container_label.endswith(suffix):
+                clean = container_label[: -len(suffix)].strip()
+                break
+        else:
+            clean = container_label.strip()
+    return clean
+
+
+def _matches_entry(entry: str, clean_lower: str, id_lower: str, *, exact: bool) -> bool:
+    e = str(entry).strip().lower()
+    if not e:
+        return False
+    if exact:
+        return e == clean_lower or (bool(id_lower) and e == id_lower)
+    return bool(clean_lower) and e in clean_lower
+
+
+def resolve_chat_project(
+    chat_cfg: dict[str, Any],
+    *,
+    display_name: str = "",
+    space_id: str = "",
+    container_label: str = "",
+) -> str | None:
+    """Returns the project shorthand bound to a Chat Space or Group Chat, if any."""
+    project_spaces = chat_cfg.get("project_spaces") or {}
+    if not project_spaces:
+        return None
+    clean_lower = _clean_space_name(display_name, container_label).lower()
+    id_lower = space_id.strip().lower()
+    for exact in (True, False):
+        for proj, entries in project_spaces.items():
+            for entry in entries or []:
+                if _matches_entry(entry, clean_lower, id_lower, exact=exact):
+                    return str(proj)
+    return None
+
+
 def resolve_chat_role(
     chat_cfg: dict[str, Any],
     *,
@@ -36,9 +78,11 @@ def resolve_chat_role(
 ) -> str | None:
     """
     Resolves a Google Chat Space / DM / Group Chat to its configured role:
-      - 'dm' / 'group' (controlled by include_dms / include_group_chats)
-      - 'work' / 'general' / 'announcement' / 'info' / 'learning' (strict allowlist for Spaces)
-      - None if the Space is NOT in the allowlist (skip scanning)
+      - 'dm' (controlled by include_dms)
+      - 'work' if bound to a project via chat.project_spaces (works for Spaces & Group Chats)
+      - 'work' / 'general' / 'announcement' / 'info' / 'learning' if listed in chat.channels
+      - 'group' for other Group Chats when include_group_chats is True
+      - None otherwise (skip scanning)
     Works on both live Chat API space dicts and stored SQLite `container` labels.
     """
     include_dms = bool(chat_cfg.get("include_dms", True))
@@ -51,33 +95,33 @@ def resolve_chat_role(
     ):
         return "dm" if include_dms else None
 
-    if (
-        space_type == "GROUP_CHAT"
-        or container_label.startswith("GROUP_CHAT:")
-        or container_label.endswith("(GROUP_CHAT)")
+    if resolve_chat_project(
+        chat_cfg, display_name=display_name, space_id=space_id, container_label=container_label
     ):
-        return "group" if include_groups else None
+        return "work"
 
-    clean_name = display_name.strip()
-    if not clean_name and container_label:
-        clean_name = container_label.removesuffix(" (SPACE)").strip()
-    clean_lower = clean_name.lower()
+    clean_lower = _clean_space_name(display_name, container_label).lower()
     id_lower = space_id.strip().lower()
 
     channels = chat_cfg.get("channels") or {}
     # Pass 1: exact match on displayName or space resource ID (spaces/XXXX)
     for role in CHANNEL_ROLE_ORDER:
         for entry in channels.get(role) or []:
-            e = str(entry).strip().lower()
-            if e and (e == clean_lower or (id_lower and e == id_lower)):
+            if _matches_entry(entry, clean_lower, id_lower, exact=True):
                 return role
 
     # Pass 2: case-insensitive substring fallback (e.g., "team standup" matches "Team standup 🖥️")
     for role in CHANNEL_ROLE_ORDER:
         for entry in channels.get(role) or []:
-            e = str(entry).strip().lower()
-            if e and clean_lower and e in clean_lower:
+            if _matches_entry(entry, clean_lower, id_lower, exact=False):
                 return role
+
+    if (
+        space_type == "GROUP_CHAT"
+        or container_label.startswith("GROUP_CHAT:")
+        or container_label.endswith("(GROUP_CHAT)")
+    ):
+        return "group" if include_groups else None
 
     return None
 
@@ -123,6 +167,7 @@ def _format_message_payload(
     channel_role: str,
     overrides: dict[str, str],
     unknown_ids: set[str],
+    project: str | None = None,
 ) -> dict[str, Any]:
     text = (msg.get("formattedText") or msg.get("text") or "").strip()
     attachments = [
@@ -135,6 +180,8 @@ def _format_message_payload(
         "sender": _resolve_sender(msg, overrides, unknown_ids),
         "text": text,
     }
+    if project:
+        payload["project"] = project
     if attachments:
         payload["attachments"] = attachments
     return payload
@@ -237,7 +284,7 @@ def sync_chat(
         )
 
     channels_cfg = chat_cfg.get("channels") or {}
-    if not any(channels_cfg.get(r) for r in CHANNEL_ROLE_ORDER):
+    if not any(channels_cfg.get(r) for r in CHANNEL_ROLE_ORDER) and not chat_cfg.get("project_spaces"):
         print(
             "       [chat] Note: chat.channels allowlist is empty, only DMs & Group Chats "
             "will be scanned. Run `python app.py list-spaces` to add Spaces to config.yaml."
@@ -275,6 +322,11 @@ def sync_chat(
         if role is None:
             stats["spaces_not_in_allowlist"] += 1
             continue
+        bound_project = resolve_chat_project(
+            chat_cfg,
+            display_name=space.get("displayName") or "",
+            space_id=space.get("name") or "",
+        )
 
         last_active = _parse_iso(space.get("lastActiveTime"))
         if last_active and last_active < since_dt:
@@ -317,7 +369,7 @@ def sync_chat(
                     if user.get("name") and user.get("displayName"):
                         seen_users.setdefault(user["name"], user["displayName"])
                 payload = _format_message_payload(
-                    msg, space_lbl, role, user_overrides, unknown_user_ids
+                    msg, space_lbl, role, user_overrides, unknown_user_ids, project=bound_project
                 )
                 if not payload["text"] and not payload.get("attachments"):
                     continue

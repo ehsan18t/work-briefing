@@ -76,8 +76,26 @@ def _strings(value: Any, rule: dict[str, Any], where: str) -> list[str]:
         raise SettingsError(f"{where} must be a list.")
     if len(value) > rule.get("max", 1000):
         raise SettingsError(f"{where} has more than {rule['max']} entries.")
-    out = [_str(v, {"max": rule.get("itemMax", 500)}, f"{where}[{i}]") for i, v in enumerate(value)]
+    item_rule: dict[str, Any] = {"max": rule.get("itemMax", 500)}
+    if rule.get("format"):
+        item_rule["format"] = rule["format"]
+    out = [_str(v, item_rule, f"{where}[{i}]") for i, v in enumerate(value)]
     return [v for v in out if v]
+
+
+def _item_field(value: Any, rule: dict[str, Any], where: str) -> Any:
+    kind = rule.get("type", "string")
+    if kind == "strings":
+        return _strings([] if value is None else value, rule, where)
+    if kind == "boolean":
+        if value is None:
+            return False
+        if not isinstance(value, bool):
+            raise SettingsError(f"{where} must be true or false.")
+        return value
+    if kind == "integer":
+        return _int(value, rule, where)
+    return _str("" if value is None else value, rule, where)
 
 
 def _string_map(value: Any, rule: dict[str, Any], where: str) -> dict[str, str]:
@@ -181,7 +199,7 @@ def _walk(value: Any, defaults: Any, path: str, out_models: dict[str, Any], *, d
             if not isinstance(item, dict) or (not drop_unknown and set(item) - set(rule["item"])):
                 raise SettingsError(f"{path}[{i}] must only have: {', '.join(rule['item'])}.")
             items.append({
-                k: _str(item.get(k, ""), r, f"{path}[{i}].{k}") for k, r in rule["item"].items()
+                k: _item_field(item.get(k), r, f"{path}[{i}].{k}") for k, r in rule["item"].items()
             })
         return items
     if kind == "models":
@@ -208,6 +226,47 @@ def enabled_google_scopes(settings: dict[str, Any]) -> list[str]:
     return scopes
 
 
+def origin(url: str) -> str:
+    """scheme://host of an https address, lower-cased; empty for anything else."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(str(url or "").strip())
+    return f"https://{parts.netloc.lower()}" if parts.scheme == "https" and parts.netloc else ""
+
+
+def jira_tokens_by_origin(environ: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
+    """Map of pinned Jira https://host -> (api_token, optional_email) from runner secrets.
+
+    Reads JIRA_SITES_JSON ({"https://site.atlassian.net": "token"} or
+    {"https://site.atlassian.net": {"token": "...", "email": "..."}}) and the
+    legacy single-site JIRA_SITE + JIRA_API_TOKEN pair.
+    """
+    import os
+
+    env = os.environ if environ is None else environ
+    out: dict[str, tuple[str, str]] = {}
+    raw_json = str(env.get("JIRA_SITES_JSON") or "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+        except json.JSONDecodeError:
+            parsed = {}
+        if isinstance(parsed, dict):
+            for site, entry in parsed.items():
+                key = origin(str(site))
+                if not key:
+                    continue
+                if isinstance(entry, str) and entry.strip():
+                    out[key] = (entry.strip(), "")
+                elif isinstance(entry, dict) and str(entry.get("token") or "").strip():
+                    out[key] = (str(entry["token"]).strip(), str(entry.get("email") or "").strip())
+    pinned = origin(str(env.get("JIRA_SITE") or ""))
+    single_token = str(env.get("JIRA_API_TOKEN") or "").strip()
+    if pinned and single_token:
+        out.setdefault(pinned, (single_token, ""))
+    return out
+
+
 def build_config(settings: dict[str, Any], workdir: str | Path) -> dict[str, Any]:
     """The same dictionary app.load_config returns, built from validated settings."""
     s = validate(settings)
@@ -217,6 +276,77 @@ def build_config(settings: dict[str, Any], workdir: str | Path) -> dict[str, Any
         name: {"provider": "gemini", "api_key_env": "GEMINI_API_KEY", **spec}
         for name, spec in s["llm"]["models"].items()
     }
+
+    # Merge project-bound GitHub repos with any legacy github.repos entries (project-bound wins).
+    repos: list[dict[str, str]] = []
+    seen_repos: set[str] = set()
+    for p in s["projects"]:
+        proj = p["shorthand"] or p["name"]
+        for repo in p.get("github_repos") or []:
+            low = repo.lower()
+            if low not in seen_repos:
+                seen_repos.add(low)
+                repos.append({"repo": repo, "project": proj})
+    for entry in s["github"].get("repos") or []:
+        low = entry["repo"].lower()
+        if low not in seen_repos:
+            seen_repos.add(low)
+            repos.append(dict(entry))
+
+    # Project-bound Google Chat spaces & group chats (treated as work + tagged with project).
+    project_spaces: dict[str, list[str]] = {}
+    for p in s["projects"]:
+        proj = p["shorthand"] or p["name"]
+        spaces = list(p.get("chat_spaces") or [])
+        if proj and spaces:
+            project_spaces[proj] = spaces
+
+    # Multi-site Jira targets: each project may bind its own Jira Cloud site, plus legacy jira.base_url.
+    jira_targets: list[dict[str, Any]] = []
+    seen_jira_origins: set[str] = set()
+    default_handed_off = list(s["jira"].get("handed_off_statuses") or ["QA"])
+    for p in s["projects"]:
+        site = str(p.get("jira_site") or "").strip().rstrip("/")
+        if not site:
+            continue
+        proj = p["shorthand"] or p["name"]
+        keys = [k.upper() for k in (p.get("jira_project_keys") or []) if k]
+        if not keys and p.get("shorthand"):
+            keys = [p["shorthand"].upper()]
+        jira_targets.append({
+            "base_url": site,
+            "email": str(p.get("jira_email") or s["jira"].get("email") or ""),
+            "project_keys": keys,
+            "handed_off_statuses": list(p.get("jira_handed_off_statuses") or default_handed_off),
+            "project": proj,
+            "token_env": "JIRA_API_TOKEN",
+        })
+        site_origin = origin(site)
+        if site_origin:
+            seen_jira_origins.add(site_origin)
+
+    legacy_base = str(s["jira"].get("base_url") or "").strip().rstrip("/")
+    if legacy_base and origin(legacy_base) not in seen_jira_origins:
+        legacy_keys = [k.upper() for k in (s["jira"].get("project_keys") or []) if k]
+        if not legacy_keys:
+            legacy_keys = [
+                p["shorthand"].upper()
+                for p in s["projects"]
+                if p.get("shorthand") and not p.get("jira_site")
+            ]
+        jira_targets.append({
+            "base_url": legacy_base,
+            "email": str(s["jira"].get("email") or ""),
+            "project_keys": legacy_keys,
+            "handed_off_statuses": default_handed_off,
+            "project": "",
+            "token_env": "JIRA_API_TOKEN",
+        })
+
+    chat_cfg = {**s["chat"]}
+    if project_spaces:
+        chat_cfg["project_spaces"] = project_spaces
+
     return {
         "user": user,
         "projects": s["projects"],
@@ -235,10 +365,10 @@ def build_config(settings: dict[str, Any], workdir: str | Path) -> dict[str, Any
         "auth": {"scopes": enabled_google_scopes(s)},
         "gmail": s["gmail"],
         "calendar": s["calendar"],
-        "chat": s["chat"],
+        "chat": chat_cfg,
         "drive_transcripts": s["drive_transcripts"],
-        "github": {**s["github"], "token_env": "GITHUB_TOKEN"},
-        "jira": {**s["jira"], "token_env": "JIRA_API_TOKEN"},
+        "github": {**s["github"], "repos": repos, "token_env": "GITHUB_TOKEN"},
+        "jira": {**s["jira"], "targets": jira_targets, "token_env": "JIRA_API_TOKEN"},
     }
 
 
@@ -265,7 +395,12 @@ def import_config(config: dict[str, Any]) -> dict[str, Any]:
         ]
         out["github"]["repos"] = [{"repo": r.get("repo", ""), "project": r.get("project", "")} for r in out["github"]["repos"]]
     if "projects" in out:
-        out["projects"] = [{"name": p.get("name", ""), "shorthand": p.get("shorthand", "")} for p in out["projects"] or []]
+        proj_keys = tuple(RULES["projects"]["item"].keys())
+        out["projects"] = [
+            {k: p[k] for k in proj_keys if k in p and p[k] is not None}
+            for p in out["projects"] or []
+            if isinstance(p, dict)
+        ]
     if "chat" in out and out["chat"].get("user_name_overrides") is None:
         out["chat"]["user_name_overrides"] = {}
     for key in ("aliases",):

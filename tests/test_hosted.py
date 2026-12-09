@@ -92,16 +92,22 @@ class Settings(unittest.TestCase):
     def test_example_config_builds_the_same_config(self):
         raw = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))
         built = build_config(import_config(raw), "/tmp/w")
-        for section in ("user", "projects", "ranking", "gmail", "calendar", "chat", "drive_transcripts"):
+        for section in ("user", "ranking", "gmail", "calendar", "chat", "drive_transcripts"):
             self.assertEqual(built[section], raw[section], section)
+        self.assertEqual(
+            [{"name": p["name"], "shorthand": p["shorthand"]} for p in built["projects"]],
+            raw["projects"],
+            "projects",
+        )
         self.assertEqual(built["llm"]["profile"], raw["llm"]["profile"])
         for name, spec in raw["llm"]["models"].items():
             self.assertEqual(built["llm"]["models"][name], spec)
         for section in ("github", "jira"):
             expect = {**raw[section]}
+            got = {k: v for k, v in built[section].items() if k != "targets"}
             if section == "github":
                 expect["repos"] = [r if isinstance(r, dict) else {"repo": r, "project": ""} for r in expect["repos"]]
-            self.assertEqual(built[section], expect, section)
+            self.assertEqual(got, expect, section)
 
     def test_defaults_are_valid(self):
         self.assertEqual(validate({}), DEFAULTS)
@@ -145,7 +151,20 @@ class Settings(unittest.TestCase):
             validate(stored)
         cleaned = validate(stored, drop_unknown=True)
         self.assertEqual(cleaned["user"]["timezone"], "Asia/Dhaka")
-        self.assertEqual(cleaned["projects"], [{"name": "Core", "shorthand": "CORE"}])
+        self.assertEqual(
+            cleaned["projects"],
+            [{
+                "name": "Core",
+                "shorthand": "CORE",
+                "keywords": [],
+                "chat_spaces": [],
+                "github_repos": [],
+                "jira_site": "",
+                "jira_email": "",
+                "jira_project_keys": [],
+                "jira_handed_off_statuses": [],
+            }],
+        )
         self.assertEqual(validate(cleaned)["user"]["timezone"], "Asia/Dhaka")
 
 
@@ -1210,3 +1229,104 @@ class ManualProcessing(unittest.TestCase):
         reply.write_text('{"oops": true}', encoding="utf-8")
         with self.assertRaises(SystemExit):
             self.call("apply", file=str(reply), salvage=False)
+
+
+class ProjectBindings(unittest.TestCase):
+    """Per-project Chat spaces/groups, GitHub repos and multi-site Jira."""
+
+    def test_build_config_compiles_project_repos_spaces_and_jira_targets(self):
+        settings = validate({
+            "user": {"name": "Ehsan", "email": "ehsan@example.com", "timezone": "Asia/Dhaka"},
+            "chat": {**DEFAULTS["chat"], "include_group_chats": False},
+            "projects": [
+                {
+                    "name": "Ensurily",
+                    "shorthand": "ENS",
+                    "keywords": ["Medrec", "React"],
+                    "chat_spaces": ["Ensurily", "Ensurily Engineers"],
+                    "github_repos": ["Ensurily/ensurily-backend", "Ensurily/ensurily-web"],
+                    "jira_site": "https://ensurily.atlassian.net",
+                    "jira_project_keys": ["ENS"],
+                },
+                {
+                    "name": "Drift",
+                    "shorthand": "DFT",
+                    "chat_spaces": ["Learners Program - Jakuan Ahmed"],
+                    "github_repos": ["SazimLearnerProgram/drift"],
+                    "jira_site": "https://drift.atlassian.net",
+                    "jira_project_keys": ["DFT"],
+                },
+            ],
+        })
+        cfg = build_config(settings, "/tmp")
+        self.assertEqual(
+            cfg["github"]["repos"],
+            [
+                {"repo": "Ensurily/ensurily-backend", "project": "ENS"},
+                {"repo": "Ensurily/ensurily-web", "project": "ENS"},
+                {"repo": "SazimLearnerProgram/drift", "project": "DFT"},
+            ],
+        )
+        self.assertEqual(
+            cfg["chat"]["project_spaces"],
+            {"ENS": ["Ensurily", "Ensurily Engineers"], "DFT": ["Learners Program - Jakuan Ahmed"]},
+        )
+        self.assertEqual(len(cfg["jira"]["targets"]), 2)
+        self.assertEqual(cfg["jira"]["targets"][0]["base_url"], "https://ensurily.atlassian.net")
+        self.assertEqual(cfg["jira"]["targets"][1]["base_url"], "https://drift.atlassian.net")
+
+    def test_group_chat_allowlist_and_project_binding(self):
+        from connectors.chat import resolve_chat_project, resolve_chat_role
+
+        chat_cfg = {
+            "include_dms": True,
+            "include_group_chats": False,
+            "channels": {"general": ["General"]},
+            "project_spaces": {"ENS": ["Ensurily", "Ensurily Engineers"]},
+        }
+        # Bound GROUP_CHAT is read as work even when include_group_chats is False.
+        self.assertEqual(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Ensurily Engineers"), "work")
+        self.assertEqual(resolve_chat_project(chat_cfg, container_label="Ensurily Engineers (GROUP_CHAT)"), "ENS")
+        # Unlisted bot/social GROUP_CHAT is skipped.
+        self.assertIsNone(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Notify me about emails"))
+        self.assertIsNone(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Chicken Gang"))
+
+    def test_multi_site_jira_pins_each_token_to_its_own_origin(self):
+        settings = validate({
+            "projects": [
+                {"name": "Ensurily", "shorthand": "ENS", "jira_site": "https://ensurily.atlassian.net", "jira_project_keys": ["ENS"]},
+                {"name": "Drift", "shorthand": "DFT", "jira_site": "https://drift.atlassian.net", "jira_project_keys": ["DFT"]},
+            ],
+        })
+        cfg = build_config(settings, "/tmp")
+        env = {
+            "GITHUB_TOKEN": "",
+            "JIRA_API_TOKEN": "tok-ens",
+            "JIRA_SITE": "https://ensurily.atlassian.net",
+            "JIRA_SITES_JSON": json.dumps({"https://drift.atlassian.net": "tok-dft"}),
+        }
+        import os
+
+        job = refresh.Job(FakeHrana(Path(tempfile.mkdtemp()) / "r.db"), "run", 1, refresh.Log(False), Path("/tmp"))
+        with mock.patch.dict(os.environ, env, clear=False):
+            job.mark_unconfigured(cfg)
+        self.assertTrue(cfg["jira"]["enabled"])
+        self.assertEqual(
+            [(t["base_url"], t["token"]) for t in cfg["jira"]["targets"]],
+            [("https://ensurily.atlassian.net", "tok-ens"), ("https://drift.atlassian.net", "tok-dft")],
+        )
+
+        # Remove drift token: only ensurily stays authorized, drift never gets ensurily's token.
+        cfg2 = build_config(settings, "/tmp")
+        job2 = refresh.Job(FakeHrana(Path(tempfile.mkdtemp()) / "r.db"), "run", 1, refresh.Log(False), Path("/tmp"))
+        with mock.patch.dict(os.environ, {**env, "JIRA_SITES_JSON": ""}, clear=False):
+            job2.mark_unconfigured(cfg2)
+        self.assertTrue(cfg2["jira"]["enabled"])
+        self.assertEqual([(t["base_url"], t["token"]) for t in cfg2["jira"]["targets"]], [("https://ensurily.atlassian.net", "tok-ens")])
+
+    def test_structured_project_matches_case_insensitive_key_and_repo_name(self):
+        from core.structured import _project
+
+        cfg = {"projects": [{"name": "Drift", "shorthand": "DFT"}, {"name": "Ensurily", "shorthand": "ENS"}]}
+        self.assertEqual(_project("Dft 99 settings page", cfg), "DFT")
+        self.assertEqual(_project("Update layout", cfg, "SazimLearnerProgram/drift-frontend"), "DFT")
