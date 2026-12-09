@@ -23,7 +23,7 @@ In the runner repository, open **Settings → Secrets and variables → Actions 
 | `BRIEFING_GITHUB_TOKEN` | Optional: a token that can read your work repositories | See below. GitHub reserves secret names starting with `GITHUB_`. |
 | `JIRA_API_TOKEN` | Optional: your Atlassian API token | [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) |
 
-**With Jira, also add a variable** (the **Variables** tab, next to Secrets): `JIRA_SITE`, your Jira address such as `https://your-site.atlassian.net`. The job sends your Jira token only to this site, even if the website's Jira setting names another one.
+**With Jira, also add a secret** `JIRA_SITE`: your Jira address, such as `https://your-site.atlassian.net`. The job sends your Jira token only to this site, even if the website's Jira setting names another one. Make it a secret, not a variable: GitHub prints variables in the public log, and the address can name your employer or client.
 
 **The database token expires after 90 days.** The website warns two weeks before. Create a new one under Settings → Connections and replace `TURSO_AUTH_TOKEN`. **Revoke all** stops every earlier token at once, including one you think has leaked; refreshes fail until you update the secret.
 

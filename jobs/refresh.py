@@ -314,7 +314,7 @@ class Job:
                 config["jira"]["enabled"] = False
                 self.sources["jira"] = {
                     "state": "not_configured",
-                    "detail": "Add a JIRA_SITE variable to the runner repository with your Jira site address.",
+                    "detail": "Add a JIRA_SITE secret to the runner repository with your Jira site address.",
                 }
             elif pinned != chosen:
                 config["jira"]["enabled"] = False
