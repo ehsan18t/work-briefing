@@ -189,6 +189,12 @@ def sync_calendar(
                         if prev.get("description", "") != description:
                             change_hints.append("DESCRIPTION UPDATED")
 
+                    meet_link = str(event.get("hangoutLink") or "")
+                    if not meet_link:
+                        for ep in (event.get("conferenceData") or {}).get("entryPoints") or []:
+                            if ep.get("entryPointType") == "video" and ep.get("uri"):
+                                meet_link = str(ep["uri"])
+                                break
                     payload = {
                         "title": title,
                         "status": status,
@@ -198,8 +204,9 @@ def sync_calendar(
                         "organizer": (event.get("organizer") or {}).get("displayName")
                         or (event.get("organizer") or {}).get("email", ""),
                         "link": event.get("htmlLink", ""),
+                        "meet_link": meet_link,
                         "event_type": event.get("eventType", "default"),
-                        "has_call": bool(event.get("hangoutLink") or event.get("conferenceData")),
+                        "has_call": bool(meet_link or event.get("conferenceData")),
                     }
                     if location:
                         payload["location"] = location

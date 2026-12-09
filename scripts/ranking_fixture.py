@@ -21,7 +21,7 @@ TODAY = "2026-12-09"
 
 def base(i: int, **over):
     t = {
-        "id": f"T-{i:03d}", "title": f"Task {i}", "kind": "task", "origin": "email", "impact": "none",
+        "id": f"T-{i:03d}", "title": f"Task {i}", "kind": "task", "origin": "email", "impact": "none", "priority": "",
         "due_date": None, "planned_date": None, "waiting_on_me": "", "source_id": None,
         "first_seen": "2026-12-01T00:00:00+00:00", "last_activity": "2026-12-08T00:00:00+00:00",
         "created_at": "2026-12-01T00:00:00+00:00", "facts": {},
@@ -36,6 +36,8 @@ def cases():
     variants = [
         {}, {"waiting_on_me": "Priya"}, {"impact": "production"}, {"impact": "release"}, {"impact": "blocks"},
         {"kind": "rsvp"}, {"kind": "rsvp", "facts": {"series": True}}, {"kind": "review", "source_id": "review:a/b#1", "waiting_on_me": "Marco"},
+        {"kind": "review", "source_id": "review:a/b#2", "waiting_on_me": "Marco", "priority": "high", "facts": {"re_review": True}},
+        {"priority": "urgent"}, {"priority": "high"}, {"priority": "low", "waiting_on_me": "Priya"},
         {"facts": {"handed_off": True}}, {"facts": {"doubt": "maybe done already"}}, {"facts": {"flags": ["CI failing"]}},
         {"facts": {"priority": "Highest"}}, {"facts": {"category": "In Progress"}}, {"kind": "qa"}, {"origin": "meeting"},
         {"last_activity": "2026-10-01T00:00:00+00:00"}, {"source_id": "jira:NW-1", "last_activity": "2026-10-01T00:00:00+00:00"},

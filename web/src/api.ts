@@ -1,5 +1,16 @@
 // Calls to the Worker. State changes carry X-Requested-With, which the Worker requires (CSRF).
-import type { Brief, Me, Option, Runner, RunView, Settings, TaskDetail, TaskPatch, TaskView } from "../../shared/types";
+import type {
+  Brief,
+  Me,
+  Option,
+  Priority,
+  Runner,
+  RunView,
+  Settings,
+  TaskDetail,
+  TaskPatch,
+  TaskView,
+} from "../../shared/types";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -57,8 +68,14 @@ export const api = {
       `/api/tasks?${new URLSearchParams({ q, status, limit: String(limit) })}`,
     ),
   task: (id: string) => call<TaskDetail>("GET", `/api/tasks/${id}`),
-  addTask: (data: { title: string; planned_date?: string | null; notes?: string; op_id: string }) =>
-    call<{ task: TaskView }>("POST", "/api/tasks", data),
+  addTask: (data: {
+    title: string;
+    planned_date?: string | null;
+    priority?: Priority;
+    project?: string;
+    notes?: string;
+    op_id: string;
+  }) => call<{ task: TaskView }>("POST", "/api/tasks", data),
   editTask: (id: string, patch: TaskPatch) => call<{ task: TaskView }>("PATCH", `/api/tasks/${id}`, patch),
   setStatus: (id: string, action: "complete" | "drop" | "reopen", revision: number) =>
     call<{ task: TaskView }>("POST", `/api/tasks/${id}/${action}`, { revision }),

@@ -5,10 +5,14 @@ import {
   Anchor,
   Badge,
   Button,
+  Chip,
   Group,
   Loader,
   Paper,
+  SegmentedControl,
+  Select,
   Stack,
+  Tabs,
   Text,
   TextInput,
   Title,
@@ -16,27 +20,63 @@ import {
 } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
-import { IconPlus, IconX } from "@tabler/icons-react";
+import {
+  IconCalendarEvent,
+  IconChevronDown,
+  IconChevronRight,
+  IconExternalLink,
+  IconGitPullRequest,
+  IconPlus,
+  IconVideo,
+  IconX,
+} from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
-import type { Brief, NoteType, Tier } from "../../../shared/types";
+import dayjs from "dayjs";
+import { useMemo, useState } from "react";
+import {
+  type Brief,
+  type NoteType,
+  PRIORITY_LEVELS,
+  type Priority,
+  type TaskView,
+  TIER_NAMES,
+  type Tier,
+  type UpcomingMeeting,
+} from "../../../shared/types";
 import { api } from "../api";
 import { RunStatus } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
-import { day, newOpId, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
+import { day, meetingTime, newOpId, PRIORITY_META, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
+
+const TIER_LABEL: Record<Tier, string> = {
+  now: "Now",
+  today: "Today",
+  week: "This week",
+  stale: "Still relevant?",
+  handed_off: "Handed off, in QA",
+  later: "Later",
+};
 
 function QuickAdd() {
   const qc = useQueryClient();
   const [title, setTitle] = useState("");
   const [planned, setPlanned] = useState<string | null>(null);
+  const [priority, setPriority] = useState<Priority>("");
   const [opId, setOpId] = useState(newOpId);
   const add = useMutation({
-    mutationFn: () => api.addTask({ title: title.trim(), planned_date: planned, op_id: opId }),
+    mutationFn: () =>
+      api.addTask({
+        title: title.trim(),
+        planned_date: planned,
+        ...(priority ? { priority } : {}),
+        op_id: opId,
+      }),
     onSuccess: ({ task }) => {
       notifications.show({ message: `Added ${task.id}` });
       setTitle("");
       setPlanned(null);
+      setPriority("");
       setOpId(newOpId());
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
@@ -59,6 +99,15 @@ function QuickAdd() {
           maxLength={300}
           onChange={(e) => setTitle(e.currentTarget.value)}
         />
+        <Select
+          label="Priority"
+          placeholder="Auto"
+          clearable
+          w={120}
+          value={priority || null}
+          onChange={(v) => setPriority((v as Priority) ?? "")}
+          data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
+        />
         <DatePickerInput
           label="Plan for"
           placeholder="Any day"
@@ -66,7 +115,7 @@ function QuickAdd() {
           value={planned}
           onChange={setPlanned}
           valueFormat="ddd D MMM"
-          w={150}
+          w={140}
         />
         <Button type="submit" leftSection={<IconPlus size={16} />} loading={add.isPending} disabled={!title.trim()}>
           Add
@@ -76,14 +125,118 @@ function QuickAdd() {
   );
 }
 
-const SECTIONS: { tier: Tier; title: string; open: boolean }[] = [
-  { tier: "now", title: "Now", open: true },
-  { tier: "today", title: "Today", open: true },
-  { tier: "week", title: "This week", open: true },
-  { tier: "stale", title: "Still relevant?", open: false },
-  { tier: "handed_off", title: "Handed off, in QA", open: false },
-  { tier: "later", title: "Later", open: false },
-];
+function dayHeading(d: string, today: string): string {
+  if (d === today) return `Today · ${day(d)}`;
+  if (d === dayjs(today).add(1, "day").format("YYYY-MM-DD")) return `Tomorrow · ${day(d)}`;
+  return day(d);
+}
+
+function UpcomingMeetingsCard({
+  meetings,
+  today,
+  timezone,
+}: {
+  meetings: UpcomingMeeting[];
+  today: string;
+  timezone: string;
+}) {
+  const [open, setOpen] = useState(true);
+  const byDay = useMemo(() => {
+    const map = new Map<string, UpcomingMeeting[]>();
+    for (const m of meetings) {
+      const list = map.get(m.day) ?? [];
+      list.push(m);
+      map.set(m.day, list);
+    }
+    return [...map.entries()];
+  }, [meetings]);
+
+  if (!meetings.length) return null;
+
+  return (
+    <Paper withBorder p="sm" radius="md">
+      <Group justify="space-between" wrap="nowrap">
+        <Group gap="xs" style={{ cursor: "pointer" }} onClick={() => setOpen((o) => !o)}>
+          {open ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+          <IconCalendarEvent size={17} />
+          <Text fw={600} size="sm">
+            Upcoming meetings (next 4 days)
+          </Text>
+          <Badge size="sm" variant="light" color="indigo">
+            {meetings.length}
+          </Badge>
+        </Group>
+        <Text size="xs" c="dimmed">
+          {timezone}
+        </Text>
+      </Group>
+      {open && (
+        <Stack gap="xs" mt="sm">
+          {byDay.map(([d, list]) => (
+            <Stack key={d} gap={4}>
+              <Text size="xs" fw={700} tt="uppercase" c={d === today ? "indigo" : "dimmed"}>
+                {dayHeading(d, today)}
+              </Text>
+              {list.map((m) => (
+                <Group key={m.id} justify="space-between" wrap="nowrap" gap="xs" pl="xs">
+                  <Group gap="xs" wrap="wrap" style={{ minWidth: 0, flex: 1 }}>
+                    <Text size="xs" fw={600} c="dimmed" style={{ minWidth: 120, flexShrink: 0 }}>
+                      {meetingTime(m.start, m.end, timezone, m.all_day)}
+                    </Text>
+                    <Text size="sm" fw={500} style={{ minWidth: 0 }}>
+                      {m.title}
+                    </Text>
+                    {m.rsvp === "needsAction" && (
+                      <Badge size="xs" color="yellow" variant="light">
+                        Needs RSVP
+                      </Badge>
+                    )}
+                    {m.rsvp === "tentative" && (
+                      <Badge size="xs" color="gray" variant="light">
+                        Tentative
+                      </Badge>
+                    )}
+                  </Group>
+                  <Group gap={4} wrap="nowrap">
+                    {m.meet_link && (
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        color="teal"
+                        component="a"
+                        href={m.meet_link}
+                        target="_blank"
+                        rel="noreferrer"
+                        leftSection={<IconVideo size={13} />}
+                      >
+                        Join
+                      </Button>
+                    )}
+                    {m.link && (
+                      <Tooltip label="Open in Google Calendar">
+                        <ActionIcon
+                          size="sm"
+                          variant="subtle"
+                          component="a"
+                          href={m.link}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="Open in Google Calendar"
+                        >
+                          <IconExternalLink size={15} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                  </Group>
+                </Group>
+              ))}
+            </Stack>
+          ))}
+        </Stack>
+      )}
+    </Paper>
+  );
+}
 
 function SetupHints() {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
@@ -145,11 +298,176 @@ function SourceProblems() {
   );
 }
 
+function groupByProject(tasks: TaskView[]): [string, TaskView[]][] {
+  const map = new Map<string, TaskView[]>();
+  for (const t of tasks) {
+    const key = t.project || "General";
+    const list = map.get(key) ?? [];
+    list.push(t);
+    map.set(key, list);
+  }
+  return [...map.entries()].sort((a, b) => {
+    if (a[0] === "General") return 1;
+    if (b[0] === "General") return -1;
+    return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+  });
+}
+
+function TaskSection({
+  title,
+  badgeColor = "gray",
+  tasks,
+  subtitle,
+  showProject = true,
+}: {
+  title: string;
+  badgeColor?: string;
+  tasks: TaskView[];
+  subtitle?: string;
+  showProject?: boolean;
+}) {
+  if (!tasks.length) return null;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs" align="center">
+        <Title order={5}>{title}</Title>
+        <Badge size="sm" variant="light" color={badgeColor}>
+          {tasks.length}
+        </Badge>
+        {subtitle && (
+          <Text size="xs" c="dimmed">
+            {subtitle}
+          </Text>
+        )}
+      </Group>
+      {tasks.map((t) => (
+        <TaskRow key={t.id} task={t} showProject={showProject} />
+      ))}
+    </Stack>
+  );
+}
+
+function ProjectAccordions({ tasks, defaultOpenCount = 3 }: { tasks: TaskView[]; defaultOpenCount?: number }) {
+  const groups = groupByProject(tasks);
+  if (!groups.length) return null;
+  const defaults = groups.slice(0, defaultOpenCount).map(([p]) => p);
+  return (
+    <Accordion multiple defaultValue={defaults} variant="separated">
+      {groups.map(([project, list]) => (
+        <Accordion.Item key={project} value={project}>
+          <Accordion.Control>
+            <Group gap="xs">
+              <Text fw={600}>{project}</Text>
+              <Badge size="sm" variant="light" color="gray">
+                {list.length}
+              </Badge>
+            </Group>
+          </Accordion.Control>
+          <Accordion.Panel>
+            <Stack gap="xs">
+              {list.map((t) => (
+                <TaskRow key={t.id} task={t} showProject={false} />
+              ))}
+            </Stack>
+          </Accordion.Panel>
+        </Accordion.Item>
+      ))}
+    </Accordion>
+  );
+}
+
+function EmptyBox({ message }: { message: string }) {
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Text c="dimmed" size="sm">
+        {message}
+      </Text>
+    </Paper>
+  );
+}
+
 export function TodayPage() {
   const brief = useQuery({ queryKey: ["brief"], queryFn: api.brief });
   const b = brief.data;
+  const [tab, setTab] = useState<string>("focus");
+  const [projectFilter, setProjectFilter] = useState<string>("ALL");
+  const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
+  const [groupMode, setGroupMode] = useState<"urgency" | "project">("urgency");
+
+  const allTasks = useMemo(() => {
+    if (!b) return [] as TaskView[];
+    return TIER_NAMES.flatMap((tier) => b.tiers[tier]);
+  }, [b]);
+
+  const projectCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of allTasks) {
+      const p = t.project || "General";
+      map.set(p, (map.get(p) ?? 0) + 1);
+    }
+    return [...map.entries()].sort((a, b) => {
+      if (a[0] === "General") return 1;
+      if (b[0] === "General") return -1;
+      return b[1] - a[1] || a[0].localeCompare(b[0]);
+    });
+  }, [allTasks]);
+
+  const matches = useMemo(
+    () => (t: TaskView) => {
+      if (projectFilter !== "ALL" && (t.project || "General") !== projectFilter) return false;
+      if (priorityFilter !== "ALL" && (t.priority || "auto") !== priorityFilter) return false;
+      return true;
+    },
+    [projectFilter, priorityFilter],
+  );
+
+  const filtered = useMemo(() => allTasks.filter(matches), [allTasks, matches]);
+
+  const buckets = useMemo(() => {
+    const byTier = (tier: Tier) => filtered.filter((t) => t.tier === tier);
+    const prReviews = filtered.filter((t) => t.kind === "review");
+    const followUpReviews = prReviews.filter((t) => t.re_review && t.tier !== "later" && t.tier !== "stale");
+    const freshReviewsToday = prReviews.filter((t) => !t.re_review && (t.tier === "today" || t.tier === "now"));
+
+    const nowItems = byTier("now");
+    const nowIds = new Set(nowItems.map((t) => t.id));
+    const focusNow = [...nowItems, ...followUpReviews.filter((t) => !nowIds.has(t.id))];
+    const focusNowIds = new Set(focusNow.map((t) => t.id));
+
+    const todayAll = byTier("today").filter((t) => !focusNowIds.has(t.id));
+    const directToday = todayAll.filter((t) => !t.source_id);
+    const trackedToday = todayAll.filter((t) => Boolean(t.source_id) && !(t.kind === "review" && !t.re_review));
+    const weekItems = byTier("week");
+
+    const focusAll = [...focusNow, ...directToday, ...trackedToday, ...weekItems];
+    const directAsks = filtered.filter((t) => !t.source_id);
+    const trackedWork = filtered.filter((t) => Boolean(t.source_id) && t.kind !== "review");
+    const laterAndStale = [...byTier("stale"), ...byTier("later")];
+
+    return {
+      focusNow,
+      directToday,
+      trackedToday,
+      weekItems,
+      focusAll,
+      freshReviewsToday,
+      directAsks,
+      prReviews,
+      followUpReviews: prReviews.filter((t) => t.re_review),
+      firstTimeReviews: prReviews.filter((t) => !t.re_review),
+      trackedWork,
+      laterAndStale,
+      staleItems: byTier("stale"),
+      laterItems: byTier("later"),
+    };
+  }, [filtered]);
+
+  const waitingAndFyiCount = b
+    ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
+    : 0;
+
   return (
-    <Stack gap="lg" maw={900}>
+    <Stack gap="md" maw={980}>
       <Group justify="space-between" align="flex-start" wrap="wrap">
         <div>
           <Title order={2}>{b ? day(b.today) : "Today"}</Title>
@@ -165,73 +483,380 @@ export function TodayPage() {
           <RunStatus />
         </Stack>
       </Group>
+
       <SetupHints />
       <SourceProblems />
+
+      {b && <UpcomingMeetingsCard meetings={b.upcoming_meetings ?? []} today={b.today} timezone={b.timezone} />}
+
       <QuickAdd />
+
       {brief.isPending && <Loader />}
       {brief.error && <Alert color="red">{brief.error.message}</Alert>}
+
       {b && (
         <>
-          <Stack gap="xs">
-            <Title order={4}>Top three</Title>
-            {b.top.length ? (
-              b.top.map((t) => <TaskRow key={t.id} task={t} />)
-            ) : (
-              <Paper withBorder p="md">
-                <Text c="dimmed">Nothing urgent. Plan something for today, or enjoy the quiet.</Text>
-              </Paper>
-            )}
-          </Stack>
-          <Accordion multiple defaultValue={SECTIONS.filter((s) => s.open).map((s) => s.tier)} variant="separated">
-            {SECTIONS.map(({ tier, title }) => {
-              const top = new Set(b.top.map((t) => t.id));
-              const list = b.tiers[tier].filter((t) => !top.has(t.id));
-              if (!list.length) return null;
-              return (
-                <Accordion.Item key={tier} value={tier}>
-                  <Accordion.Control>
-                    <Group gap="xs">
-                      <Text fw={600}>{title}</Text>
-                      <Badge size="sm" variant="light" color="gray">
-                        {list.length}
-                      </Badge>
+          <Group justify="space-between" align="center" gap="xs" wrap="wrap">
+            <Chip.Group multiple={false} value={projectFilter} onChange={(v) => setProjectFilter(v || "ALL")}>
+              <Group gap={6} wrap="wrap">
+                <Chip value="ALL" size="xs" variant="light">
+                  All ({allTasks.length})
+                </Chip>
+                {projectCounts.map(([p, count]) => (
+                  <Chip key={p} value={p} size="xs" variant="light">
+                    {p} ({count})
+                  </Chip>
+                ))}
+              </Group>
+            </Chip.Group>
+            <Group gap="xs" wrap="wrap">
+              <Select
+                size="xs"
+                w={135}
+                value={priorityFilter}
+                onChange={(v) => setPriorityFilter(v || "ALL")}
+                data={[
+                  { value: "ALL", label: "All priorities" },
+                  ...PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p })),
+                  { value: "auto", label: "Auto / unset" },
+                ]}
+              />
+              <SegmentedControl
+                size="xs"
+                value={groupMode}
+                onChange={(v) => setGroupMode(v as "urgency" | "project")}
+                data={[
+                  { value: "urgency", label: "By urgency" },
+                  { value: "project", label: "By project" },
+                ]}
+              />
+            </Group>
+          </Group>
+
+          <Tabs value={tab} onChange={(v) => setTab(v || "focus")} variant="outline" radius="md">
+            <Tabs.List mb="md">
+              <Tabs.Tab
+                value="focus"
+                rightSection={
+                  <Badge size="xs" variant="light" color="indigo">
+                    {buckets.focusNow.length + buckets.directToday.length + buckets.trackedToday.length}
+                  </Badge>
+                }
+              >
+                Focus
+              </Tabs.Tab>
+              <Tabs.Tab
+                value="direct"
+                rightSection={
+                  <Badge size="xs" variant="light" color="violet">
+                    {buckets.directAsks.length}
+                  </Badge>
+                }
+              >
+                Direct asks
+              </Tabs.Tab>
+              <Tabs.Tab
+                value="reviews"
+                rightSection={
+                  <Badge
+                    size="xs"
+                    variant={buckets.followUpReviews.length ? "filled" : "light"}
+                    color={buckets.followUpReviews.length ? "teal" : "gray"}
+                  >
+                    {buckets.prReviews.length}
+                  </Badge>
+                }
+              >
+                PR Reviews
+              </Tabs.Tab>
+              <Tabs.Tab
+                value="tracked"
+                rightSection={
+                  <Badge size="xs" variant="light" color="blue">
+                    {buckets.trackedWork.length}
+                  </Badge>
+                }
+              >
+                Jira & My PRs
+              </Tabs.Tab>
+              <Tabs.Tab
+                value="later"
+                rightSection={
+                  <Badge size="xs" variant="light" color="gray">
+                    {buckets.laterAndStale.length}
+                  </Badge>
+                }
+              >
+                Later & Stale
+              </Tabs.Tab>
+              <Tabs.Tab
+                value="fyi"
+                rightSection={
+                  <Badge size="xs" variant="light" color="gray">
+                    {waitingAndFyiCount}
+                  </Badge>
+                }
+              >
+                Waiting & FYI
+              </Tabs.Tab>
+            </Tabs.List>
+
+            <Tabs.Panel value="focus">
+              <Stack gap="md">
+                {buckets.freshReviewsToday.length > 0 && (
+                  <Paper withBorder p="xs" radius="md" bg="var(--mantine-color-default-hover)">
+                    <Group justify="space-between" wrap="wrap" gap="xs">
+                      <Group gap="xs">
+                        <IconGitPullRequest size={16} />
+                        <Text size="sm">
+                          <b>{buckets.freshReviewsToday.length}</b> first-time PR review
+                          {buckets.freshReviewsToday.length === 1 ? "" : "s"} waiting (
+                          {groupByProject(buckets.freshReviewsToday)
+                            .map(([p, l]) => `${p}: ${l.length}`)
+                            .join(", ")}
+                          )
+                        </Text>
+                      </Group>
+                      <Button size="compact-xs" variant="light" onClick={() => setTab("reviews")}>
+                        Open PR Reviews
+                      </Button>
                     </Group>
-                  </Accordion.Control>
-                  <Accordion.Panel>
-                    <Stack gap="xs">
-                      {list.map((t) => (
-                        <TaskRow key={t.id} task={t} />
-                      ))}
-                    </Stack>
-                  </Accordion.Panel>
-                </Accordion.Item>
-              );
-            })}
-          </Accordion>
-          {b.waiting_on_others.length > 0 && (
-            <Stack gap="xs">
-              <Title order={4}>Waiting on others</Title>
-              {b.waiting_on_others.map((n) => (
-                <Paper key={n.id} withBorder p="sm">
-                  <Group justify="space-between" wrap="nowrap">
-                    <Text size="sm">
-                      <b>{n.title}</b>
-                      {n.who ? ` · ${n.who}` : ""}
-                      {n.due ? ` · promised ${day(n.due)}` : ""}
-                    </Text>
-                    {n.link && (
-                      <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer">
-                        source
-                      </Anchor>
+                  </Paper>
+                )}
+
+                {groupMode === "project" ? (
+                  buckets.focusAll.length ? (
+                    <ProjectAccordions tasks={buckets.focusAll} defaultOpenCount={5} />
+                  ) : (
+                    <EmptyBox message="Nothing urgent or scheduled for Focus right now." />
+                  )
+                ) : (
+                  <>
+                    <TaskSection
+                      title="Now & follow-ups"
+                      badgeColor="red"
+                      tasks={buckets.focusNow}
+                      subtitle="Overdue, urgent, due soon, or follow-up PR reviews"
+                    />
+                    <TaskSection
+                      title="Direct asks (untracked)"
+                      badgeColor="indigo"
+                      tasks={buckets.directToday}
+                      subtitle="From Chat, Email or Meetings — not linked to Jira or GitHub"
+                    />
+                    <TaskSection title="Today — tracked" badgeColor="blue" tasks={buckets.trackedToday} />
+                    {buckets.weekItems.length > 0 && (
+                      <Accordion
+                        variant="separated"
+                        defaultValue={buckets.focusNow.length + buckets.directToday.length < 4 ? "week" : null}
+                      >
+                        <Accordion.Item value="week">
+                          <Accordion.Control>
+                            <Group gap="xs">
+                              <Text fw={600}>This week</Text>
+                              <Badge size="sm" variant="light" color="gray">
+                                {buckets.weekItems.length}
+                              </Badge>
+                            </Group>
+                          </Accordion.Control>
+                          <Accordion.Panel>
+                            <Stack gap="xs">
+                              {buckets.weekItems.map((t) => (
+                                <TaskRow key={t.id} task={t} />
+                              ))}
+                            </Stack>
+                          </Accordion.Panel>
+                        </Accordion.Item>
+                      </Accordion>
                     )}
-                  </Group>
-                </Paper>
-              ))}
-            </Stack>
-          )}
-          <Notes notes={b.notes} />
+                    {!buckets.focusAll.length && (
+                      <EmptyBox message="Nothing urgent in Focus. Check PR Reviews, Jira & My PRs, or enjoy the quiet." />
+                    )}
+                  </>
+                )}
+              </Stack>
+            </Tabs.Panel>
+
+            <Tabs.Panel value="direct">
+              <Stack gap="md">
+                {!buckets.directAsks.length ? (
+                  <EmptyBox message="No unlinked Chat, Email or Meeting asks matching the current filter." />
+                ) : groupMode === "project" ? (
+                  <ProjectAccordions tasks={buckets.directAsks} defaultOpenCount={5} />
+                ) : (
+                  TIER_NAMES.map((tier) => {
+                    const list = buckets.directAsks.filter((t) => t.tier === tier);
+                    return (
+                      <TaskSection
+                        key={tier}
+                        title={TIER_LABEL[tier]}
+                        badgeColor={tier === "now" ? "red" : tier === "today" ? "indigo" : "gray"}
+                        tasks={list}
+                      />
+                    );
+                  })
+                )}
+              </Stack>
+            </Tabs.Panel>
+
+            <Tabs.Panel value="reviews">
+              <Stack gap="md">
+                {!buckets.prReviews.length ? (
+                  <EmptyBox message="No open PR reviews matching the current filter." />
+                ) : (
+                  <>
+                    <TaskSection
+                      title="Follow-up reviews (highest priority)"
+                      badgeColor="teal"
+                      tasks={buckets.followUpReviews}
+                      subtitle="PRs you already reviewed once — quick wins to unblock merge"
+                    />
+                    {buckets.firstTimeReviews.length > 0 && (
+                      <Stack gap="xs">
+                        <Group gap="xs">
+                          <Title order={5}>First-time reviews</Title>
+                          <Badge size="sm" variant="light" color="gray">
+                            {buckets.firstTimeReviews.length}
+                          </Badge>
+                        </Group>
+                        <ProjectAccordions tasks={buckets.firstTimeReviews} defaultOpenCount={2} />
+                      </Stack>
+                    )}
+                  </>
+                )}
+              </Stack>
+            </Tabs.Panel>
+
+            <Tabs.Panel value="tracked">
+              <Stack gap="md">
+                {!buckets.trackedWork.length ? (
+                  <EmptyBox message="No Jira tickets or own PRs matching the current filter." />
+                ) : groupMode === "project" ? (
+                  <ProjectAccordions tasks={buckets.trackedWork} defaultOpenCount={5} />
+                ) : (
+                  <>
+                    {(["now", "today", "week"] as Tier[]).map((tier) => (
+                      <TaskSection
+                        key={tier}
+                        title={TIER_LABEL[tier]}
+                        badgeColor={tier === "now" ? "red" : tier === "today" ? "blue" : "gray"}
+                        tasks={buckets.trackedWork.filter((t) => t.tier === tier)}
+                      />
+                    ))}
+                    <Accordion variant="separated" multiple defaultValue={[]}>
+                      {(["handed_off", "later", "stale"] as Tier[]).map((tier) => {
+                        const list = buckets.trackedWork.filter((t) => t.tier === tier);
+                        if (!list.length) return null;
+                        return (
+                          <Accordion.Item key={tier} value={tier}>
+                            <Accordion.Control>
+                              <Group gap="xs">
+                                <Text fw={600}>{TIER_LABEL[tier]}</Text>
+                                <Badge size="sm" variant="light" color="gray">
+                                  {list.length}
+                                </Badge>
+                              </Group>
+                            </Accordion.Control>
+                            <Accordion.Panel>
+                              <Stack gap="xs">
+                                {list.map((t) => (
+                                  <TaskRow key={t.id} task={t} />
+                                ))}
+                              </Stack>
+                            </Accordion.Panel>
+                          </Accordion.Item>
+                        );
+                      })}
+                    </Accordion>
+                  </>
+                )}
+              </Stack>
+            </Tabs.Panel>
+
+            <Tabs.Panel value="later">
+              <Stack gap="md">
+                {!buckets.laterAndStale.length ? (
+                  <EmptyBox message="Nothing deferred, low-priority or stale right now." />
+                ) : groupMode === "project" ? (
+                  <ProjectAccordions tasks={buckets.laterAndStale} defaultOpenCount={4} />
+                ) : (
+                  <>
+                    <TaskSection
+                      title="Still relevant?"
+                      badgeColor="yellow"
+                      tasks={buckets.staleItems}
+                      subtitle="Quiet or possibly finished — confirm, complete or drop"
+                    />
+                    <TaskSection
+                      title="Later & deferred"
+                      badgeColor="gray"
+                      tasks={buckets.laterItems}
+                      subtitle="Low priority, future-planned, or undated backlog"
+                    />
+                  </>
+                )}
+              </Stack>
+            </Tabs.Panel>
+
+            <Tabs.Panel value="fyi">
+              <Stack gap="md">
+                <WaitingOnOthers items={b.waiting_on_others} />
+                <Notes notes={b.notes} />
+                {waitingAndFyiCount === 0 && <EmptyBox message="No waiting items or FYI notes right now." />}
+              </Stack>
+            </Tabs.Panel>
+          </Tabs>
         </>
       )}
+    </Stack>
+  );
+}
+
+function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
+  const qc = useQueryClient();
+  const dismiss = useMutation({
+    mutationFn: (id: string) => api.dismissNote(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
+    onError: (err: Error) => notifications.show({ color: "red", title: "Not dismissed", message: err.message }),
+  });
+  if (!items.length) return null;
+  return (
+    <Stack gap="xs">
+      <Group gap="xs">
+        <Title order={5}>Waiting on others</Title>
+        <Badge size="sm" variant="light" color="gray">
+          {items.length}
+        </Badge>
+      </Group>
+      {items.map((n) => (
+        <Paper key={n.id} withBorder p="sm" radius="md">
+          <Group justify="space-between" wrap="nowrap" gap="xs">
+            <Text size="sm">
+              <b>{n.title}</b>
+              {n.who ? ` · ${n.who}` : ""}
+              {n.due ? ` · promised ${day(n.due)}` : ""}
+            </Text>
+            <Group gap={4} wrap="nowrap">
+              {n.link && (
+                <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer">
+                  source
+                </Anchor>
+              )}
+              <Tooltip label="Dismiss">
+                <ActionIcon
+                  size="sm"
+                  variant="subtle"
+                  color="gray"
+                  aria-label={`Dismiss ${n.id}`}
+                  onClick={() => dismiss.mutate(n.id)}
+                >
+                  <IconX size={14} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+          </Group>
+        </Paper>
+      ))}
     </Stack>
   );
 }
@@ -249,56 +874,49 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
     onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
     onError: (err: Error) => notifications.show({ color: "red", title: "Not dismissed", message: err.message }),
   });
+  const present = NOTE_SECTIONS.filter((s) => notes[s.type]?.length);
+  if (!present.length) return null;
   return (
-    <>
-      {NOTE_SECTIONS.map(({ type, title, help }) =>
-        notes[type].length ? (
-          <Stack gap="xs" key={type}>
-            <div>
-              <Group gap="xs">
-                <Title order={4}>{title}</Title>
-                <Badge size="sm" variant="light" color="gray">
-                  {notes[type].length}
-                </Badge>
+    <Stack gap="md">
+      {present.map(({ type, title, help }) => (
+        <Stack key={type} gap="xs">
+          <Group gap="xs" align="baseline">
+            <Title order={5}>{title}</Title>
+            <Badge size="sm" variant="light" color="gray">
+              {notes[type].length}
+            </Badge>
+            <Text size="xs" c="dimmed">
+              {help}
+            </Text>
+          </Group>
+          {notes[type].map((n) => (
+            <Paper key={n.id} withBorder p="sm" radius="md">
+              <Group justify="space-between" wrap="nowrap" gap="xs">
+                <Text size="sm">
+                  {n.link ? (
+                    <Anchor href={n.link} target="_blank" rel="noreferrer">
+                      {n.title}
+                    </Anchor>
+                  ) : (
+                    n.title
+                  )}
+                </Text>
+                <Tooltip label="Dismiss">
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color="gray"
+                    aria-label={`Dismiss ${n.id}`}
+                    onClick={() => dismiss.mutate(n.id)}
+                  >
+                    <IconX size={14} />
+                  </ActionIcon>
+                </Tooltip>
               </Group>
-              <Text size="xs" c="dimmed">
-                {help}
-              </Text>
-            </div>
-            {notes[type].map((n) => (
-              <Paper key={n.id} withBorder p="sm">
-                <Group justify="space-between" wrap="nowrap" gap="xs">
-                  <Text size="sm" style={{ minWidth: 0 }}>
-                    {n.title}
-                    <Text span size="xs" c="dimmed">
-                      {" "}
-                      · {day(n.first_seen)} · {n.id}
-                    </Text>
-                  </Text>
-                  <Group gap={4} wrap="nowrap">
-                    {n.link && (
-                      <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer">
-                        {type === "learning" ? "open" : "source"}
-                      </Anchor>
-                    )}
-                    <Tooltip label="Dismiss">
-                      <ActionIcon
-                        variant="subtle"
-                        color="gray"
-                        aria-label={`Dismiss ${n.id}`}
-                        loading={dismiss.isPending && dismiss.variables === n.id}
-                        onClick={() => dismiss.mutate(n.id)}
-                      >
-                        <IconX size={16} />
-                      </ActionIcon>
-                    </Tooltip>
-                  </Group>
-                </Group>
-              </Paper>
-            ))}
-          </Stack>
-        ) : null,
-      )}
-    </>
+            </Paper>
+          ))}
+        </Stack>
+      ))}
+    </Stack>
   );
 }

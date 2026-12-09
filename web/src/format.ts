@@ -11,6 +11,40 @@ export function when(value: string | null | undefined): string {
   return dayjs(value).format("D MMM, HH:mm");
 }
 
+export function meetingTime(start: string, end: string, tz: string, allDay: boolean): string {
+  if (allDay) return "All day";
+  try {
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+    const s = fmt.format(new Date(start));
+    if (end && end.length > 10) return `${s} – ${fmt.format(new Date(end))}`;
+    return s;
+  } catch {
+    return dayjs(start).format("HH:mm");
+  }
+}
+
+export const PRIORITY_META: Record<string, { label: string; color: string }> = {
+  urgent: { label: "Urgent", color: "red" },
+  high: { label: "High", color: "orange" },
+  medium: { label: "Medium", color: "blue" },
+  low: { label: "Low", color: "gray" },
+};
+
+export const ORIGIN_LABEL: Record<string, string> = {
+  chat_dm: "DM",
+  chat_group: "Group chat",
+  chat_channel: "Channel",
+  announcement: "Announcement",
+  meeting: "Meeting",
+  email: "Email",
+  calendar: "Calendar",
+};
+
 export function newOpId(): string {
   return crypto.randomUUID();
 }

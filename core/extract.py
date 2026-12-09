@@ -14,6 +14,7 @@ from core.prompts import BRIEFING_RULES, IGNORE_REASONS
 
 KINDS = ("reply", "review", "qa", "task")
 IMPACTS = ("production", "release", "blocks", "none")
+PRIORITIES = ("urgent", "high", "medium", "low")
 PREFIX = {"chat": "c", "email": "e", "meeting": "m"}
 _CATEGORY = {"review": "pr_review", "qa": "qa"}
 _DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$")
@@ -79,6 +80,13 @@ def _task_view(t: dict[str, Any]) -> dict[str, Any]:
 
 _BROADCAST_RE = re.compile(r"(@all\b|\b(?:guys|everyone|everybody|team|all of you|folks)\b)", re.IGNORECASE)
 _REQUEST_RE = re.compile(r"\b(please|pls|plz|kindly|can you|could you|make sure|need you|expected to|must)\b", re.IGNORECASE)
+_CC_ONLY_RE = re.compile(r"\b(?:cc|fyi)[.:\s]+(?:[^.\n]*?@me\b)", re.IGNORECASE)
+_CASUAL_DM_RE = re.compile(
+    r"^(?:thanks?|thank you|thx|ty|ok(?:ay)?|got it|sounds good|no worries|np|sure thing|"
+    r"cool|awesome|nice|great|haha+|lol|good (?:morning|afternoon|evening|night)|happy\b|"
+    r"welcome|you're welcome|cheers|noted|acknowledged|done|yep|yeah|yes|nope)\b",
+    re.IGNORECASE,
+)
 
 
 def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
@@ -87,13 +95,21 @@ def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
     if group.kind == "email" or sender == "me":
         return False
     if "@me" in text:
-        return True
+        # Ignore pure CC/FYI mentions like "cc. @me" when @me is not addressed elsewhere in the message.
+        without_cc = _CC_ONLY_RE.sub("", text)
+        if "@me" in without_cc:
+            return True
     role = group.header.get("channel_role")
     if role in ("group", "work", "announcement") and _BROADCAST_RE.search(text) and _REQUEST_RE.search(text):
         return True
-    words = re.sub(r"<?https?://\S+|<customEmojis\S+", " ", text).split()
-    # A bare link or a two-word reply in a DM asks nothing.
-    return role == "dm" and len(words) >= 4
+    cleaned = re.sub(r"<?https?://\S+|<customEmojis\S+", " ", text).strip()
+    words = cleaned.split()
+    # A bare link, a short reply, or a casual acknowledgement without a question/ask in a DM asks nothing.
+    if role != "dm" or len(words) < 4:
+        return False
+    if "?" not in cleaned and not _REQUEST_RE.search(cleaned) and _CASUAL_DM_RE.match(cleaned) and len(words) <= 12:
+        return False
+    return True
 
 
 def _dm_partners(db: WorkspaceDB, names: Names) -> dict[str, str]:
@@ -181,6 +197,10 @@ def build_prompt(
             {"id": r["id"], "who": r["who"], "what": r["title"], **({"due": r["due"]} if r["due"] else {})}
             for r in conn.execute("SELECT id, who, title, due FROM notes WHERE type = 'waiting' AND closed_at IS NULL ORDER BY id")
         ]
+        open_info = [
+            {"id": r["id"], "title": r["title"]}
+            for r in conn.execute("SELECT id, title FROM notes WHERE type = 'info' AND closed_at IS NULL ORDER BY id")
+        ]
     data = {
         "batch_id": batch_id,
         "today": localtime.local_weekday_minute(utc_now_iso()),
@@ -196,6 +216,7 @@ def build_prompt(
         ],
         "open_tasks": [_task_view(t) for t in db.get_active_tasks()],
         **({"open_waiting": open_waiting} if open_waiting else {}),
+        **({"open_info": open_info} if open_info else {}),
         "recently_closed": [
             {"id": t["id"], "title": t["title"], "outcome": t["outcome"]}
             for t in db.get_completed_tasks_window(days=history)
@@ -409,9 +430,9 @@ def check(
     good: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
     tasks = {t["id"]: t for t in db.get_tasks()}
     with db.connect() as conn:
-        waiting_ids = {
+        resolvable_note_ids = {
             r["id"]
-            for r in conn.execute("SELECT id FROM notes WHERE type = 'waiting' AND closed_at IS NULL")
+            for r in conn.execute("SELECT id FROM notes WHERE type IN ('waiting', 'info') AND closed_at IS NULL")
         }
     used: set[str] = set()
     names = Names(db, config)
@@ -451,7 +472,7 @@ def check(
                 problem = f"unknown task id '{entry.get('id')}'."
             elif section == "resolved" and (
                 not isinstance(entry.get("id"), str)
-                or (entry["id"] not in tasks and entry["id"] not in waiting_ids)
+                or (entry["id"] not in tasks and entry["id"] not in resolvable_note_ids)
             ):
                 problem = f"unknown task id '{entry.get('id')}'."
             elif section == "updates" and tasks[entry["id"]]["status"] in CLOSED_STATUSES:
@@ -483,6 +504,8 @@ def check(
             if entry.get("impact") not in (None, *IMPACTS):
                 errors.append(f"{where}: impact must be one of {IMPACTS}.")
                 entry["impact"] = "none"
+            raw_pri = str(entry.get("priority") or "").strip().lower()
+            entry["priority"] = raw_pri if raw_pri in PRIORITIES else ""
             if entry.get("due"):
                 quote = _normal(str(entry.get("due_quote") or ""))
                 if not _valid_due(entry["due"]):
@@ -732,11 +755,13 @@ def apply(
                 t["facts"]["ai_waiting"] = True
             if entry.get("impact") not in (None, "none"):
                 t["impact"] = entry["impact"]
+            if entry.get("priority") in PRIORITIES and not t.get("user_priority"):
+                t["priority"] = entry["priority"]
             conn.execute(
                 "UPDATE tasks SET title = ?, sources_json = ?, last_activity = ?, due_date = ?, due_quote = ?, "
-                "waiting_on_me = ?, impact = ?, facts_json = ?, updated_at = ? WHERE id = ?",
+                "waiting_on_me = ?, impact = ?, priority = ?, facts_json = ?, updated_at = ? WHERE id = ?",
                 (t["title"], json.dumps(t["sources"]), t["last_activity"], t["due_date"], t["due_quote"],
-                 t["waiting_on_me"], t["impact"], json.dumps(t["facts"]), now, tid),
+                 t["waiting_on_me"], t["impact"], t.get("priority") or "", json.dumps(t["facts"]), now, tid),
             )
 
         for entry, target, link, origin in prepared:
@@ -747,12 +772,12 @@ def apply(
             tid = db.allocate_task_id(conn)
             stamps = [times[s] for s in entry["sources"]]
             conn.execute(
-                "INSERT INTO tasks (id, title, project, origin, category, kind, status, due_date, "
+                "INSERT INTO tasks (id, title, project, origin, category, kind, status, priority, due_date, "
                 "due_quote, requester, waiting_on_me, impact, refs_json, link, sources_json, "
                 "first_seen, last_activity, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (tid, str(entry["title"]).strip(), str(entry.get("project") or "General"), origin,
-                 _CATEGORY.get(entry["kind"], "action"), entry["kind"], entry.get("due"),
+                 _CATEGORY.get(entry["kind"], "action"), entry["kind"], entry.get("priority") or "", entry.get("due"),
                  entry["due_quote"], str(entry.get("asked_by") or ""), str(entry.get("waiting") or ""),
                  entry.get("impact") or "none", json.dumps(entry["refs"]), link,
                  json.dumps(entry["sources"]), min(stamps), max(stamps), now, now),
@@ -765,10 +790,11 @@ def apply(
         for entry in good["resolved"]:
             if entry["id"] not in by_id:
                 conn.execute(
-                    "UPDATE notes SET closed_at = ? WHERE id = ? AND type = 'waiting' AND closed_at IS NULL",
+                    "UPDATE notes SET closed_at = ? WHERE id = ? AND type IN ('waiting', 'info') AND closed_at IS NULL",
                     (now, entry["id"]),
                 )
-                report.closed.append(f"{entry['id']} (waiting)")
+                kind_label = "info" if entry["id"].startswith("I-") else "waiting"
+                report.closed.append(f"{entry['id']} ({kind_label})")
                 continue
             t = by_id[entry["id"]]
             touch(entry["id"], entry)

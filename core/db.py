@@ -89,7 +89,7 @@ class WorkspaceDB:
                     origin TEXT NOT NULL DEFAULT 'other',
                     category TEXT NOT NULL DEFAULT 'action',
                     status TEXT NOT NULL DEFAULT 'open',
-                    priority TEXT NOT NULL DEFAULT 'medium',
+                    priority TEXT NOT NULL DEFAULT '',
                     due_date TEXT,
                     requester TEXT,
                     notes TEXT NOT NULL DEFAULT '',
@@ -226,6 +226,10 @@ class WorkspaceDB:
                 )
             if "kind" not in task_cols:
                 self._migrate_tasks(conn)
+            if "user_priority" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN user_priority INTEGER NOT NULL DEFAULT 0"
+                )
 
     @staticmethod
     def _migrate_tasks(conn: sqlite3.Connection) -> None:
@@ -883,7 +887,8 @@ class WorkspaceDB:
             "origin": row["origin"],
             "category": row["category"],
             "status": row["status"],
-            "priority": row["priority"],
+            "priority": row["priority"] or "",
+            "user_priority": bool(row["user_priority"]) if "user_priority" in row.keys() else False,
             "due_date": row["due_date"],
             "requester": row["requester"],
             "notes": row["notes"],

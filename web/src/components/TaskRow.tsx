@@ -1,14 +1,14 @@
 import { ActionIcon, Anchor, Badge, Checkbox, Group, Menu, Paper, Stack, Text, Tooltip } from "@mantine/core";
 import { DatePicker } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
-import { IconCalendarEvent, IconDots, IconExternalLink } from "@tabler/icons-react";
+import { IconCalendarEvent, IconDots, IconExternalLink, IconFlag, IconFlagFilled } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import dayjs from "dayjs";
 import { useState } from "react";
-import type { TaskPatch, TaskView } from "../../../shared/types";
+import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
-import { day } from "../format";
+import { day, ORIGIN_LABEL, PRIORITY_META } from "../format";
 
 const KIND: Record<string, string> = { review: "Review", rsvp: "RSVP", qa: "QA", reply: "Reply" };
 
@@ -47,7 +47,22 @@ export function useTaskActions() {
   return { status, edit };
 }
 
-export function TaskRow({ task, showReason = true }: { task: TaskView; showReason?: boolean }) {
+function nextWeekday(targetDay: number): string {
+  const today = dayjs();
+  let diff = targetDay - today.day();
+  if (diff <= 0) diff += 7;
+  return today.add(diff, "day").format("YYYY-MM-DD");
+}
+
+export function TaskRow({
+  task,
+  showReason = true,
+  showProject = true,
+}: {
+  task: TaskView;
+  showReason?: boolean;
+  showProject?: boolean;
+}) {
   const { status, edit } = useTaskActions();
   const navigate = useNavigate();
   const [planOpen, setPlanOpen] = useState(false);
@@ -56,6 +71,12 @@ export function TaskRow({ task, showReason = true }: { task: TaskView; showReaso
     setPlanOpen(false);
     edit.mutate({ id: task.id, patch: { revision: task.revision, planned_date: value } });
   };
+  const setPriority = (value: Priority) => {
+    edit.mutate({ id: task.id, patch: { revision: task.revision, priority: value } });
+  };
+  const priMeta = task.priority ? PRIORITY_META[task.priority] : null;
+  const originTag = !task.source_id ? ORIGIN_LABEL[task.origin] : "";
+
   return (
     <Paper withBorder p="sm" radius="md">
       <Group wrap="nowrap" align="flex-start" gap="sm">
@@ -78,14 +99,39 @@ export function TaskRow({ task, showReason = true }: { task: TaskView; showReaso
             >
               {task.title}
             </Anchor>
-            {KIND[task.kind] && (
+            {task.kind === "review" && task.re_review && (
+              <Badge size="xs" color="teal" variant="filled">
+                Follow-up
+              </Badge>
+            )}
+            {priMeta && (
+              <Badge
+                size="xs"
+                color={priMeta.color}
+                variant={task.priority === "urgent" ? "filled" : "light"}
+                title={task.source_priority ? `App priority (Jira: ${task.source_priority})` : "App priority"}
+              >
+                {priMeta.label}
+              </Badge>
+            )}
+            {showProject && task.project && task.project !== "General" && (
+              <Badge size="xs" variant="outline" color="gray">
+                {task.project}
+              </Badge>
+            )}
+            {originTag && (
+              <Badge size="xs" variant="dot" color="indigo">
+                {originTag}
+              </Badge>
+            )}
+            {KIND[task.kind] && !(task.kind === "review" && task.re_review) && (
               <Badge size="xs" variant="light">
                 {KIND[task.kind]}
               </Badge>
             )}
-            {task.priority === "Highest" && (
-              <Badge size="xs" color="red">
-                Highest
+            {!priMeta && task.source_priority === "Highest" && (
+              <Badge size="xs" color="red" variant="light">
+                Jira Highest
               </Badge>
             )}
             {task.flags.map((f) => (
@@ -121,6 +167,41 @@ export function TaskRow({ task, showReason = true }: { task: TaskView; showReaso
           </Group>
         </Stack>
         <Group gap={2} wrap="nowrap">
+          {!closed && (
+            <Menu position="bottom-end" withinPortal>
+              <Menu.Target>
+                <Tooltip label={priMeta ? `Priority: ${priMeta.label}` : "Set priority"}>
+                  <ActionIcon variant="subtle" color={priMeta ? priMeta.color : "gray"} aria-label="Set priority">
+                    {priMeta ? <IconFlagFilled size={17} /> : <IconFlag size={17} />}
+                  </ActionIcon>
+                </Tooltip>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Label>Priority (this app)</Menu.Label>
+                {PRIORITY_LEVELS.map((lvl) => {
+                  const meta = PRIORITY_META[lvl];
+                  const active = task.priority === lvl;
+                  return (
+                    <Menu.Item
+                      key={lvl}
+                      {...(meta?.color ? { color: meta.color } : {})}
+                      {...(active ? { fw: 700 } : {})}
+                      onClick={() => setPriority(lvl)}
+                    >
+                      {meta?.label ?? lvl}
+                      {active ? " ✓" : ""}
+                    </Menu.Item>
+                  );
+                })}
+                {task.priority && (
+                  <>
+                    <Menu.Divider />
+                    <Menu.Item onClick={() => setPriority("")}>Reset to Auto</Menu.Item>
+                  </>
+                )}
+              </Menu.Dropdown>
+            </Menu>
+          )}
           {task.link && (
             <Tooltip label="Open source">
               <ActionIcon
@@ -138,26 +219,18 @@ export function TaskRow({ task, showReason = true }: { task: TaskView; showReaso
           {!closed && (
             <Menu opened={planOpen} onChange={setPlanOpen} position="bottom-end" withinPortal>
               <Menu.Target>
-                <Tooltip label="Plan a day">
+                <Tooltip label="Schedule / defer">
                   <ActionIcon variant="subtle" aria-label="Plan a day">
                     <IconCalendarEvent size={18} />
                   </ActionIcon>
                 </Tooltip>
               </Menu.Target>
               <Menu.Dropdown>
+                <Menu.Label>Schedule for</Menu.Label>
                 <Menu.Item onClick={() => plan(dayjs().format("YYYY-MM-DD"))}>Today</Menu.Item>
                 <Menu.Item onClick={() => plan(dayjs().add(1, "day").format("YYYY-MM-DD"))}>Tomorrow</Menu.Item>
-                <Menu.Item
-                  onClick={() =>
-                    plan(
-                      dayjs().day(5).isBefore(dayjs(), "day")
-                        ? dayjs().add(1, "week").day(5).format("YYYY-MM-DD")
-                        : dayjs().day(5).format("YYYY-MM-DD"),
-                    )
-                  }
-                >
-                  Friday
-                </Menu.Item>
+                <Menu.Item onClick={() => plan(nextWeekday(5))}>Friday</Menu.Item>
+                <Menu.Item onClick={() => plan(nextWeekday(1))}>Next Monday</Menu.Item>
                 {task.planned_date && (
                   <Menu.Item color="red" onClick={() => plan(null)}>
                     Clear plan

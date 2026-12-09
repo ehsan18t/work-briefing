@@ -260,17 +260,23 @@ def sync_github(
                 # GitHub drops a reviewer from requested_reviewers once they review,
                 # so a current request outranks any earlier review.
                 my_review_state = "requested" if my_review_requested else prev_review
+                prior_review = str((prev or {}).get("prior_review") or "none")
                 if (
                     check_reviews
                     and username
                     and live_state == "OPEN"
                     and not is_author
-                    and not my_review_requested
                 ):
                     try:
-                        my_review_state = _my_review_state(
+                        reviewed = _my_review_state(
                             repo_full, num, username, token, pacer
                         )
+                        if my_review_requested:
+                            prior_review = reviewed
+                        else:
+                            my_review_state = reviewed
+                            if reviewed != "none":
+                                prior_review = reviewed
                     except Exception as exc:
                         print(f"       [github] ERROR reading reviews of {repo_full}#{num}: {exc}")
                         stats["complete"] = False
@@ -297,6 +303,9 @@ def sync_github(
                     "url": pr.get("html_url", ""),
                     "updated_at": localtime.local_stamp(updated_at) if updated_at else "",
                 }
+                if my_review_requested and prior_review in ("CHANGES_REQUESTED", "COMMENTED", "APPROVED"):
+                    payload["prior_review"] = prior_review
+                    payload["re_review"] = True
                 if merged_at:
                     payload["merged_at"] = localtime.local_day(merged_at)
                 elif closed_at:

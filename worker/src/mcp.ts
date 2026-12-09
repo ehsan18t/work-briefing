@@ -17,6 +17,11 @@ import { userByKey, workspace } from "./users.ts";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const DATE = { type: ["string", "null"], description: "YYYY-MM-DD, or null to clear" };
+const PRIORITY = {
+  type: ["string", "null"],
+  enum: ["urgent", "high", "medium", "low", "", null],
+  description: "App-local priority (independent of Jira): urgent, high, medium, low, or empty/null for auto.",
+};
 
 const TOOLS = [
   {
@@ -54,7 +59,9 @@ const TOOLS = [
         title: { type: "string" },
         planned_date: DATE,
         due_date: DATE,
+        priority: PRIORITY,
         notes: { type: "string" },
+        project: { type: "string" },
         op_id: { type: "string" },
       },
       required: ["title"],
@@ -63,7 +70,7 @@ const TOOLS = [
   {
     name: "edit_task",
     description:
-      "Change title, planned_date, due_date, notes or project. Omitted fields are kept; null clears a date. Needs the revision you last read.",
+      "Change title, planned_date, due_date, priority, notes or project in this app (never alters Jira). Omitted fields are kept; null clears a date; '' or null resets priority to auto. Needs the revision you last read.",
     inputSchema: {
       type: "object",
       properties: {
@@ -72,6 +79,7 @@ const TOOLS = [
         title: { type: "string" },
         planned_date: DATE,
         due_date: DATE,
+        priority: PRIORITY,
         notes: { type: "string" },
         project: { type: "string" },
       },
@@ -113,12 +121,15 @@ function compact(t: TaskView) {
     revision: t.revision,
     title: t.title,
     status: t.status,
+    priority: t.priority || "auto",
     due_date: t.due_date,
     planned_date: t.planned_date,
     tier: t.tier,
     reason: t.reason,
     link: t.link,
     project: t.project,
+    kind: t.kind,
+    re_review: t.re_review || undefined,
   };
 }
 
@@ -133,6 +144,7 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
       const b = await brief(ws, settings);
       return {
         today: b.today,
+        upcoming_meetings: b.upcoming_meetings,
         counts: b.counts,
         top: b.top.map(compact),
         tiers: Object.fromEntries(Object.entries(b.tiers).map(([k, v]) => [k, v.map(compact)])),

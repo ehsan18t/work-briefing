@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from core import localtime
@@ -45,6 +46,11 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         (r["payload"].get("key") or f"{r['payload']['repo']}#{r['payload']['number']}").lower(): r["payload"]
         for r in db.get_raw_items("github", "jira")
     }
+    my_reported_tickets = [
+        r
+        for r in db.get_raw_items("jira")
+        if r["payload"].get("reported_by_me") or names.is_me(str(r["payload"].get("reporter") or ""))
+    ]
 
     def view(row: dict[str, Any]) -> dict[str, str]:
         p = row["payload"]
@@ -71,13 +77,27 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         own_refs[item_id] = sorted(r.lower() for r in own)
         refs = own | set().union(*(find_refs(view(r)["text"]) for r in picked + rows), set())
         states = [s for r in sorted(refs) if (s := _live(r, live))]
+        # Surface Jira tickets I filed whose summary matches this ask (helps close "Create ticket" tasks).
+        seen_keys = {s["ref"].lower() for s in states}
+        matched_reported = []
+        for jr in my_reported_tickets:
+            jp = jr["payload"]
+            jkey = str(jp.get("key") or "")
+            if not jkey or jkey.lower() in seen_keys or jr["item_timestamp"] < start:
+                continue
+            overlap = len(wanted & _words(str(jp.get("summary") or "")))
+            if overlap >= 2:
+                matched_reported.append(
+                    (overlap, {"ref": jkey, "summary": jp.get("summary", ""), "state": jp.get("status", ""), "reported_by": "me"})
+                )
+        matched_reported.sort(key=lambda x: -x[0])
         data = {"id": item_id, "title": title, **extra, "asked_in": [view(r) for r in rows[-4:]]}
         named = [r for r in sorted(own) if r in about.items]
         named = list(dict.fromkeys(named + [k for r in named if (k := about.ticket(r))]))
         if named:
             data["about"] = [about.entry(r, ABOUT_CHARS) for r in named[:6]]
-        if states:
-            data["live_states"] = states[:8]
+        if states or matched_reported:
+            data["live_states"] = (states + [m for _, m in matched_reported[:4]])[:10]
         return data, picked
 
     own_refs: dict[str, list[str]] = {}
@@ -144,6 +164,22 @@ def _closing_ref(proof: str, own: list[str], live: dict[str, dict[str, Any]]) ->
     )
 
 
+def _filed_ticket_proof(proof: str, task: dict[str, Any] | None, live: dict[str, dict[str, Any]], names: Names) -> bool:
+    """For 'create/file a ticket' tasks, a matching Jira ticket reported by me proves completion."""
+    if not task or not re.search(r"\b(create|file|open|log|raise)\b.*\b(ticket|issue|jira|bug|task)\b", task["title"], re.IGNORECASE):
+        return False
+    wanted = _words(task["title"])
+    for r in find_refs(proof):
+        p = live.get(r.lower())
+        if not p or "key" not in p:
+            continue
+        if not (p.get("reported_by_me") or names.is_me(str(p.get("reporter") or ""))):
+            continue
+        if len(wanted & _words(str(p.get("summary") or ""))) >= 2:
+            return True
+    return False
+
+
 def _sender(db: WorkspaceDB, source: str) -> str:
     payload = (db.get_raw_item_payload(source) if source else None) or {}
     return payload.get("sender") or payload.get("from") or ""
@@ -174,10 +210,11 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
                 continue
             item_id, verdict, proof = v["id"], v["verdict"], str(v.get("proof") or "").strip()
             why = re.sub(r"\s+", " ", str(v.get("why") or ""))[:160]
-            by_me = names.sender(_sender(db, batch["proofs"].get(proof, ""))) == "me"
-            if verdict == "done" and not by_me and not _closing_ref(proof, batch["refs"].get(item_id, []), live):
-                verdict = "maybe_done"
             if not item_id.startswith("T-"):
+                # For W-* (waiting on someone else), a later message alias from either side or a closed ref proves delivery.
+                has_w_proof = proof in batch["proofs"] or _closing_ref(proof, batch["refs"].get(item_id, []), live)
+                if verdict == "done" and not has_w_proof:
+                    verdict = "maybe_done"
                 if verdict in ("done", "past_event", "duplicate", "not_mine"):
                     conn.execute("UPDATE notes SET closed_at = ? WHERE id = ?", (now, item_id))
                     log.append(f"{item_id} closed ({verdict}): {why}")
@@ -185,16 +222,27 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
             t = tasks.get(item_id)
             if t is None or t["source_id"] or item_id in closed:
                 continue
+            by_me = names.sender(_sender(db, batch["proofs"].get(proof, ""))) == "me"
+            if (
+                verdict == "done"
+                and not by_me
+                and not _closing_ref(proof, batch["refs"].get(item_id, []), live)
+                and not _filed_ticket_proof(proof, t, live, names)
+            ):
+                verdict = "maybe_done"
             facts = {k: x for k, x in t["facts"].items() if k != "doubt"}
             due, quote, impact, waiting = t["due_date"], t["due_quote"], t["impact"], t["waiting_on_me"]
             # What I reopened or dated on the page is not the model's to change.
             mine = facts.get("my_due")
             asked = open_mentions.get(item_id, "")
-            if v.get("due_applies") is False and due and not mine and not asked:
+            # A stale unanswered mention (>14 days quiet) should not forever block doubt/confirmation.
+            age = datetime.now(timezone.utc) - localtime.parse_iso(t["last_activity"] or t["created_at"])
+            stale_ask = age > timedelta(days=14)
+            if v.get("due_applies") is False and due and not mine and (not asked or stale_ask):
                 due, quote = None, ""
             if v.get("impact") in IMPACTS and IMPACTS.index(v["impact"]) < IMPACTS.index(impact):
                 impact = v["impact"]
-            if v.get("still_waiting") is False and not asked:
+            if v.get("still_waiting") is False and (not asked or stale_ask):
                 waiting = ""
             if (due, impact, waiting) != (t["due_date"], t["impact"], t["waiting_on_me"]):
                 log.append(f"{item_id} corrected: {t['title']}")
@@ -209,7 +257,7 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
                 merged = list(dict.fromkeys(tasks[other]["sources"] + t["sources"]))
                 tasks[other]["sources"] = merged
                 conn.execute("UPDATE tasks SET sources_json = ? WHERE id = ?", (json.dumps(merged), other))
-            elif verdict in DOUBTS and not asked:
+            elif verdict in DOUBTS and (not asked or stale_ask):
                 facts["doubt"] = DOUBTS[verdict] + (f": {why}" if why else "")
             notes = t["notes"]
             if facts.get("doubt"):

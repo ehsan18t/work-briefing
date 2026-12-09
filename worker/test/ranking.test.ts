@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type RankSettings, type RankTask, rank, rankWithPlan } from "../src/ranking.ts";
+import { compareSort, type RankSettings, type RankTask, rank, rankWithPlan } from "../src/ranking.ts";
 
 type Case = { task: RankTask; tier: string; reason: string; overdue: number };
 const fixture = JSON.parse(readFileSync(new URL("./ranking.fixture.json", import.meta.url), "utf8")) as {
@@ -39,6 +39,65 @@ test("a plan for today raises a later task to Today with a reason", () => {
 test("a future plan cannot hide an earlier deadline", () => {
   const t = { ...plain, due_date: "2026-12-05", planned_date: "2026-12-20" };
   assert.equal(rankWithPlan(t, fixture.settings, fixture.today, fixture.tz, now).tier, "now");
+});
+
+test("a future plan defers a today task without an earlier deadline", () => {
+  const t = { ...plain, waiting_on_me: "Priya", planned_date: "2026-12-11" };
+  const r = rankWithPlan(t, fixture.settings, fixture.today, fixture.tz, now);
+  assert.equal(r.tier, "week");
+  assert.match(r.reason, /^planned for /);
+  const far = rankWithPlan(
+    { ...plain, waiting_on_me: "Priya", planned_date: "2026-12-25" },
+    fixture.settings,
+    fixture.today,
+    fixture.tz,
+    now,
+  );
+  assert.equal(far.tier, "later");
+});
+
+test("app priority promotes urgent/high and demotes low, and follow-up reviews sort ahead of fresh ones", () => {
+  assert.equal(
+    rankWithPlan({ ...plain, priority: "urgent" }, fixture.settings, fixture.today, fixture.tz, now).tier,
+    "now",
+  );
+  assert.equal(
+    rankWithPlan({ ...plain, priority: "high" }, fixture.settings, fixture.today, fixture.tz, now).tier,
+    "today",
+  );
+  assert.equal(
+    rankWithPlan(
+      { ...plain, waiting_on_me: "Priya", priority: "low" },
+      fixture.settings,
+      fixture.today,
+      fixture.tz,
+      now,
+    ).tier,
+    "later",
+  );
+  const followUp = rank(
+    {
+      ...plain,
+      kind: "review",
+      source_id: "review:a/b#2",
+      waiting_on_me: "Marco",
+      priority: "high",
+      facts: { re_review: true },
+    },
+    fixture.settings,
+    fixture.today,
+    fixture.tz,
+    now,
+  );
+  const fresh = rank(
+    { ...plain, kind: "review", source_id: "review:a/b#1", waiting_on_me: "Marco", priority: "medium", facts: {} },
+    fixture.settings,
+    fixture.today,
+    fixture.tz,
+    now,
+  );
+  assert.equal(followUp.reason, "follow-up review");
+  assert.ok(compareSort(followUp.sort, fresh.sort) < 0);
 });
 
 test("a stronger Now reason is kept when the plan is today", () => {

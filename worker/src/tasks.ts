@@ -1,10 +1,29 @@
 // Task operations shared by the website and MCP. Every call is scoped to one workspace database.
 
 import { index, parse, type Query, score, trigrams } from "../../shared/search.ts";
-import { type Brief, type Evidence, NOTE_TYPES, type TaskView } from "../../shared/types.ts";
+import {
+  type Brief,
+  type Evidence,
+  NOTE_TYPES,
+  PRIORITY_LEVELS,
+  type Priority,
+  type TaskView,
+  type UpcomingMeeting,
+} from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
-import { compareSort, dayIn, type Ranked, type RankTask, rankWithPlan, TIERS, type Tier } from "./ranking.ts";
+import {
+  compareSort,
+  dayIn,
+  daysBetween,
+  localDay,
+  parseIso,
+  type Ranked,
+  type RankTask,
+  rankWithPlan,
+  TIERS,
+  type Tier,
+} from "./ranking.ts";
 import { DEFAULTS, type Settings, SettingsError, validate } from "./settings.ts";
 import { now } from "./users.ts";
 
@@ -60,6 +79,15 @@ function facts(row: Row): Record<string, unknown> {
   }
 }
 
+const VALID_PRIORITIES = new Set<string>(PRIORITY_LEVELS);
+const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "focusTime"]);
+const UPCOMING_MEETING_DAYS = 4;
+
+function normPriority(raw: unknown): Priority {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return VALID_PRIORITIES.has(s) ? (s as Priority) : "";
+}
+
 function rankTask(row: Row): RankTask {
   return {
     id: str(row.id),
@@ -67,6 +95,7 @@ function rankTask(row: Row): RankTask {
     kind: str(row.kind) || "task",
     origin: str(row.origin) || "other",
     impact: str(row.impact) || "none",
+    priority: normPriority(row.priority),
     due_date: row.due_date === null ? null : str(row.due_date) || null,
     planned_date: row.planned_date === null ? null : str(row.planned_date) || null,
     waiting_on_me: str(row.waiting_on_me),
@@ -96,9 +125,12 @@ export function view(row: Row, ranked?: Ranked): TaskView {
     waiting_on_me: str(row.waiting_on_me),
     source_id: row.source_id === null ? null : str(row.source_id) || null,
     personal_title: num(row.user_title) === 1,
-    priority: typeof f.priority === "string" ? f.priority : "",
+    priority: normPriority(row.priority),
+    user_priority: num(row.user_priority) === 1,
+    source_priority: typeof f.priority === "string" ? f.priority : "",
     source_status: typeof f.status === "string" ? f.status : "",
     flags: Array.isArray(f.flags) ? (f.flags as unknown[]).map(String) : [],
+    re_review: Boolean(f.re_review),
     closed_by: str(row.closed_by),
     created_by: str(row.created_by),
     created_at: str(row.created_at),
@@ -113,12 +145,57 @@ export function view(row: Row, ranked?: Ranked): TaskView {
   return t;
 }
 
+function upcomingMeetings(rows: Row[], today: string, tz: string, at: number): UpcomingMeeting[] {
+  const out: UpcomingMeeting[] = [];
+  for (const row of rows) {
+    let p: Record<string, unknown> = {};
+    try {
+      p = JSON.parse(str(row.payload_json) || "{}") as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (p.status === "cancelled" || p.my_rsvp === "declined") continue;
+    if (typeof p.event_type === "string" && MARKER_EVENTS.has(p.event_type)) continue;
+    const start = String(p.start || str(row.item_timestamp) || "");
+    if (start.length < 10) continue;
+    const end = String(p.end || "");
+    const allDay = start.length === 10;
+    const day = allDay ? start : localDay(start, tz);
+    const offset = daysBetween(today, day);
+    if (offset < 0 || offset >= UPCOMING_MEETING_DAYS) continue;
+    if (!allDay) {
+      const startMs = parseIso(start);
+      const endMs = end.length > 10 ? parseIso(end) : startMs + 3_600_000;
+      // Hide timed meetings that finished more than 15 minutes ago.
+      if (!Number.isNaN(endMs) && endMs < at - 15 * 60_000) continue;
+    }
+    out.push({
+      id: str(row.source_key),
+      title: String(p.title || "(Untitled Event)"),
+      start,
+      end,
+      day,
+      all_day: allDay,
+      rsvp: String(p.my_rsvp || ""),
+      organizer: String(p.organizer || ""),
+      link: String(p.link || ""),
+      meet_link: String(p.meet_link || ""),
+      has_call: Boolean(p.has_call),
+      location: String(p.location || ""),
+    });
+  }
+  out.sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));
+  return out.slice(0, 30);
+}
+
 export async function brief(ws: Db, settings: Settings, at = Date.now()): Promise<Brief> {
   const tz = settings.user.timezone;
   const today = dayIn(at, tz);
   const marks = ACTIVE.map(() => "?").join(", ");
   const fyiCutoff = new Date(at - settings.ranking.fyi_days * 86_400_000).toISOString();
-  const [active, closed, notes, fyi] = await ws.many([
+  const calFrom = new Date(at - 24 * 3_600_000).toISOString();
+  const calUntil = new Date(at + (UPCOMING_MEETING_DAYS + 1) * 86_400_000).toISOString();
+  const [active, closed, notes, fyi, calendar] = await ws.many([
     { sql: `SELECT * FROM tasks WHERE status IN (${marks})`, args: ACTIVE },
     {
       sql: "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?",
@@ -132,6 +209,12 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
             AND (type = 'info' OR (type IN ('announcement', 'learning') AND first_seen >= ?))
             ORDER BY first_seen DESC LIMIT 100`,
       args: [fyiCutoff],
+    },
+    {
+      sql: `SELECT source_key, item_timestamp, payload_json FROM raw_items
+            WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
+            ORDER BY item_timestamp ASC LIMIT 120`,
+      args: [calFrom, calUntil],
     },
   ]);
   const tiers = Object.fromEntries(TIERS.map((t) => [t, [] as { v: TaskView; r: Ranked }[]])) as Record<
@@ -148,6 +231,7 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
   return {
     today,
     timezone: tz,
+    upcoming_meetings: upcomingMeetings(calendar ?? [], today, tz, at),
     top,
     tiers: out,
     counts: {
@@ -420,12 +504,24 @@ function checkText(v: unknown, field: string, max: number, required = false): st
   return value;
 }
 
+function checkPriority(v: unknown): Priority {
+  if (v === null || v === "") return "";
+  if (typeof v !== "string")
+    throw new HttpError(422, "invalid", "priority must be urgent, high, medium, low, or empty for auto.");
+  const p = v.trim().toLowerCase();
+  if (p === "") return "";
+  if (!VALID_PRIORITIES.has(p))
+    throw new HttpError(422, "invalid", "priority must be urgent, high, medium, low, or empty for auto.");
+  return p as Priority;
+}
+
 export type AddInput = {
   title: unknown;
   planned_date?: unknown;
   due_date?: unknown;
   notes?: unknown;
   project?: unknown;
+  priority?: unknown;
   op_id?: unknown;
 };
 
@@ -435,6 +531,8 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
   const due = input.due_date === undefined ? null : checkDate(input.due_date, "due_date");
   const notes = input.notes === undefined ? "" : checkText(input.notes, "notes", 4000);
   const project = input.project === undefined ? "General" : checkText(input.project, "project", 80) || "General";
+  const priority = input.priority === undefined ? "" : checkPriority(input.priority);
+  const userPriority = priority ? 1 : 0;
   const opId = input.op_id === undefined ? "" : checkText(input.op_id, "op_id", 100);
   if (opId) {
     const seen = await ws.one("SELECT t.* FROM operations o JOIN tasks t ON t.id = o.task_id WHERE o.op_id = ?", [
@@ -454,10 +552,10 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
     const at = now();
     const stmts: Stmt[] = [
       {
-        sql: `INSERT INTO tasks (id, title, project, origin, category, status, priority, due_date, notes, created_at,
+        sql: `INSERT INTO tasks (id, title, project, origin, category, status, priority, user_priority, due_date, notes, created_at,
                updated_at, kind, first_seen, last_activity, user_title, facts_json, planned_date, revision, created_by)
-              VALUES (?, ?, ?, 'other', 'action', 'open', 'medium', ?, ?, ?, ?, 'task', ?, ?, 1, ?, ?, 1, ?)`,
-        args: [id, title, project, due, notes, at, at, at, at, facts, planned, actor],
+              VALUES (?, ?, ?, 'other', 'action', 'open', ?, ?, ?, ?, ?, ?, 'task', ?, ?, 1, ?, ?, 1, ?)`,
+        args: [id, title, project, priority, userPriority, due, notes, at, at, at, at, facts, planned, actor],
       },
       {
         sql: "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -498,6 +596,7 @@ export type EditInput = {
   due_date?: unknown;
   notes?: unknown;
   project?: unknown;
+  priority?: unknown;
 };
 
 async function current(ws: Db, id: string): Promise<Row> {
@@ -589,8 +688,18 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     args.push(project);
     changes.project = project;
   }
+  if (input.priority !== undefined) {
+    const priority = checkPriority(input.priority);
+    sets.push("priority = ?", "user_priority = ?");
+    args.push(priority, priority ? 1 : 0);
+    changes.priority = priority || null;
+  }
   if (!sets.length)
-    throw new HttpError(422, "invalid", "Nothing to change: send title, planned_date, due_date, notes or project.");
+    throw new HttpError(
+      422,
+      "invalid",
+      "Nothing to change: send title, planned_date, due_date, notes, project or priority.",
+    );
   return guarded(ws, id, input.revision, sets, args, actor, "edit", changes);
 }
 

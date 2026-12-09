@@ -31,6 +31,7 @@ LOCAL, BASE = WORK / "local.db", WORK / "base.db"
 PROMPT = WORK / "prompt.txt"
 REVIEW_PROMPT = WORK / "review_prompt.txt"
 REVIEW_BATCH = WORK / "review_batch.json"
+REVIEW_PLAN = WORK / "review_batches.json"
 ACTIVE = ("queued", "dispatched", "running")
 # Smaller than the hosted model's chunk, so each prompt is comfortable for an assistant.
 DEFAULT_TOKENS = 40_000
@@ -133,18 +134,25 @@ def cmd_review_next(args: argparse.Namespace) -> None:
 
     db, config, spec = _open()
     limit = min(args.tokens, spec.chunk_input)
-    batches = review.build(db, config, estimate_tokens, limit)
-    if not batches:
+    idx = max(0, args.index)
+    # Persist the batch split on index 0 (or --rebuild) so applying batch 0 never shifts later indices.
+    if idx == 0 or args.rebuild or not REVIEW_PLAN.exists():
+        built = review.build(db, config, estimate_tokens, limit)
+        REVIEW_PLAN.write_text(
+            json.dumps([{"prompt": p, "batch": b} for p, b in built], ensure_ascii=False),
+            encoding="utf-8",
+        )
+    plan = json.loads(REVIEW_PLAN.read_text(encoding="utf-8"))
+    if not plan:
         print("Nothing to review. Next: python -m jobs.manual push")
         return
-    idx = max(0, args.index)
-    if idx >= len(batches):
-        print(f"All {len(batches)} review batch(es) done. Next: python -m jobs.manual push")
+    if idx >= len(plan):
+        print(f"All {len(plan)} review batch(es) done. Next: python -m jobs.manual push")
         return
-    prompt, batch = batches[idx]
+    prompt, batch = plan[idx]["prompt"], plan[idx]["batch"]
     REVIEW_PROMPT.write_text(prompt, encoding="utf-8")
     REVIEW_BATCH.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
-    print(f"Wrote {REVIEW_PROMPT} (batch {idx + 1}/{len(batches)}: {len(batch['ids'])} item(s), about {estimate_tokens(prompt):,} tokens).")
+    print(f"Wrote {REVIEW_PROMPT} (batch {idx + 1}/{len(plan)}: {len(batch['ids'])} item(s), about {estimate_tokens(prompt):,} tokens).")
     print("Reply with ONE JSON object as the prompt says, save it, then: python -m jobs.manual review-apply <reply file>")
 
 
@@ -200,6 +208,7 @@ def main() -> None:
     p = sub.add_parser("review-next")
     p.add_argument("--tokens", type=int, default=DEFAULT_TOKENS, help="Prompt size limit.")
     p.add_argument("--index", type=int, default=0, help="0-based review batch index.")
+    p.add_argument("--rebuild", action="store_true", help="Rebuild the saved review batch split from current DB state.")
     p.set_defaults(func=cmd_review_next)
     p = sub.add_parser("review-apply")
     p.add_argument("file")

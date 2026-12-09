@@ -34,6 +34,20 @@ class Wanted:
     due: str | None = None
     waiting: str = ""
     facts: dict[str, Any] = field(default_factory=dict)
+    priority: str = ""
+
+
+def _jira_priority(name: str) -> str:
+    low = str(name or "").strip().lower()
+    if low in ("highest", "critical", "blocker", "p0", "p1"):
+        return "urgent"
+    if low in ("high", "p2"):
+        return "high"
+    if low in ("medium", "normal", "p3"):
+        return "medium"
+    if low in ("low", "lowest", "trivial", "minor", "p4"):
+        return "low"
+    return ""
 
 
 def is_deadline_event(p: dict[str, Any]) -> bool:
@@ -98,6 +112,7 @@ def _jira(
                     "handed_off": p["status"].lower() in proj_handed_off and not open_prs,
                     "prs": [{"name": f"{x['repo'].split('/')[-1]} #{x['number']}", "url": x["url"]} for x in open_prs],
                 },
+                priority=_jira_priority(p.get("priority", "")),
             )
     return wanted, closed
 
@@ -121,10 +136,19 @@ def _github(
                 "I reviewed it" if p["my_review"] != "none" else "request removed"
             )
         else:
+            re_review = bool(p.get("re_review"))
+            review_facts: dict[str, Any] = {
+                "pr": name, "author": p["author"], "requested_at": p.get("my_request_at") or "",
+            }
+            if re_review:
+                review_facts["re_review"] = True
+                if p.get("prior_review"):
+                    review_facts["prior_review"] = p["prior_review"]
             wanted[review] = Wanted(
                 review, "review", title, p["url"], p["project"], row["modified_token"],
                 row["item_timestamp"], "github", [ref.lower()], waiting=p["author"],
-                facts={"pr": name, "author": p["author"], "requested_at": p.get("my_request_at") or ""},
+                facts=review_facts,
+                priority="high" if re_review else "medium",
             )
 
         own = f"github:{ref}"
@@ -134,6 +158,7 @@ def _github(
             wanted[own] = Wanted(
                 own, "task", title, p["url"], p["project"], row["modified_token"],
                 row["item_timestamp"], "github", [ref.lower()], facts={"pr": name, "flags": flags},
+                priority="high",
             )
         else:
             closed[own] = done or ("shown on its ticket" if flags else "nothing left to fix")
@@ -279,10 +304,10 @@ def sync_structured(
             if row is None:
                 tid = db.allocate_task_id(conn)
                 conn.execute(
-                    "INSERT INTO tasks (id, source_id, kind, title, link, project, origin, status, "
+                    "INSERT INTO tasks (id, source_id, kind, title, link, project, origin, status, priority, "
                     "due_date, waiting_on_me, refs_json, facts_json, first_seen, last_activity, "
-                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (tid, sid, w.kind, w.title, w.link, w.project, w.origin, w.due, w.waiting,
+                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (tid, sid, w.kind, w.title, w.link, w.project, w.origin, w.priority, w.due, w.waiting,
                      json.dumps(w.refs), json.dumps(facts), stamp, w.seen, stamp, stamp),
                 )
                 log.append(f"{tid} opened: {w.title}")
@@ -301,11 +326,12 @@ def sync_structured(
             facts |= known
             due = row["due_date"] if known.get("my_due") or known.get("ai_due") else w.due
             waiting = row["waiting_on_me"] if known.get("ai_waiting") else w.waiting
+            priority = row["priority"] if row.get("user_priority") else (w.priority or row["priority"])
             seen = max(row["last_activity"], w.seen)
             conn.execute(
-                "UPDATE tasks SET title = ?, link = ?, project = ?, due_date = ?, waiting_on_me = ?, "
+                "UPDATE tasks SET title = ?, link = ?, project = ?, priority = ?, due_date = ?, waiting_on_me = ?, "
                 "refs_json = ?, facts_json = ?, last_activity = ?, status = ?, updated_at = ? WHERE id = ?",
-                (row["title"] if row["user_title"] else w.title, w.link, w.project, due, waiting,
+                (row["title"] if row["user_title"] else w.title, w.link, w.project, priority, due, waiting,
                  json.dumps(w.refs), json.dumps(facts), seen, status, stamp, row["id"]),
             )
             if reopen:

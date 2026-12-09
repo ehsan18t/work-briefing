@@ -21,6 +21,7 @@ export type RankTask = {
   kind: string;
   origin: string;
   impact: string;
+  priority?: string;
   due_date: string | null;
   planned_date: string | null;
   waiting_on_me: string;
@@ -35,6 +36,7 @@ export type Ranked = { tier: Tier; reason: string; overdue: number; sort: (strin
 
 const DAY = 86_400_000;
 const IMPACT = ["production", "release", "blocks", "none"];
+const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, medium: 2, "": 2, low: 3 };
 
 /** Python's datetime.fromisoformat, with naive values read as UTC. */
 export function parseIso(value: string): number {
@@ -72,13 +74,21 @@ export function rank(t: RankTask, cfg: RankSettings, today: string, tz: string, 
   const left = due ? daysBetween(today, dueDay(due, tz)) : null;
   const overdue = left !== null && left < 0 ? -left : 0;
   const { facts, kind } = t;
+  const priority = (t.priority || "").toLowerCase();
+  const priRank = PRIORITY_RANK[priority] ?? 2;
+  const reReview = kind !== "review" || facts.re_review ? 0 : 1;
   const waiting = t.waiting_on_me;
   const quietMs = now - parseIso(t.last_activity || t.created_at);
   const code = Boolean(t.source_id);
 
   const out = (tier: Tier, reason: string): Ranked => {
     const impact = Math.max(0, IMPACT.indexOf(t.impact));
-    return { tier, reason, overdue, sort: [-overdue, due || "9999", impact, waiting ? 0 : 1, t.first_seen, t.id] };
+    return {
+      tier,
+      reason,
+      overdue,
+      sort: [-overdue, priRank, due || "9999", impact, reReview, waiting ? 0 : 1, t.first_seen, t.id],
+    };
   };
 
   if (kind === "rsvp") {
@@ -96,12 +106,18 @@ export function rank(t: RankTask, cfg: RankSettings, today: string, tz: string, 
   if (t.impact === "production") return out("now", "affects production");
   if (t.impact === "release" && (left === null || left >= 0)) return out("now", "blocks a release");
   if (left !== null && left <= cfg.due_soon_days) return out("now", waiting ? `${waiting} is waiting` : "");
+  if (priority === "urgent") return out("now", "urgent priority");
+  if (priority === "low") return out("later", "low priority");
 
   const flags = Array.isArray(facts.flags) ? (facts.flags as string[]) : [];
-  if (waiting) return out("today", kind === "review" && code ? "review requested" : `${waiting} is waiting`);
+  if (waiting) {
+    if (kind === "review" && code) return out("today", facts.re_review ? "follow-up review" : "review requested");
+    return out("today", `${waiting} is waiting`);
+  }
   if (flags.length) return out("today", "");
   if (t.impact === "blocks") return out("today", "blocks someone");
-  if (facts.priority === "Highest") return out("today", "Highest priority in Jira");
+  if (priority === "high") return out("today", "high priority");
+  if (!priority && facts.priority === "Highest") return out("today", "Highest priority in Jira");
 
   if (left !== null && left <= cfg.week_days) return out("week", "");
   if (facts.category === "In Progress" || kind === "qa")
@@ -134,6 +150,15 @@ export function rankWithPlan(t: RankTask, cfg: RankSettings, today: string, tz: 
   if (plan && plan <= today && r.tier !== "now" && r.tier !== "handed_off") {
     const reason = plan === today ? "planned for today" : `planned for ${shortDay(plan)}`;
     return { ...r, tier: "today", reason: r.tier === "today" && r.reason ? r.reason : reason };
+  }
+  // A future plan defers a task out of Now/Today unless an earlier deadline demands attention first.
+  if (plan && plan > today && (r.tier === "now" || r.tier === "today" || r.tier === "week")) {
+    const dueBeforePlan = t.due_date ? dueDay(t.due_date, tz) < plan : false;
+    if (!dueBeforePlan) {
+      const planLeft = daysBetween(today, plan);
+      const deferredTier: Tier = planLeft <= cfg.week_days ? "week" : "later";
+      return { ...r, tier: deferredTier, reason: `planned for ${shortDay(plan)}` };
+    }
   }
   if (!r.reason) r.reason = fallbackReason(t, today, tz);
   return r;

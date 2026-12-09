@@ -7,6 +7,7 @@ import {
   Group,
   Loader,
   SegmentedControl,
+  Select,
   Stack,
   Text,
   Textarea,
@@ -23,10 +24,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { type Indexed, index, rank } from "../../../shared/search";
-import type { TaskPatch, TaskView } from "../../../shared/types";
+import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { TaskRow, useTaskActions } from "../components/TaskRow";
-import { day, when } from "../format";
+import { day, PRIORITY_META, when } from "../format";
 
 const route = getRouteApi("/tasks");
 /** How many recent tasks the page holds for instant search. */
@@ -36,13 +37,21 @@ function indexTask(t: TaskView): Indexed {
   return index({ id: t.id, title: t.title, project: t.project, notes: t.notes, source_id: t.source_id });
 }
 
-type Draft = { title: string; planned_date: string | null; due_date: string | null; notes: string; project: string };
+type Draft = {
+  title: string;
+  planned_date: string | null;
+  due_date: string | null;
+  priority: Priority;
+  notes: string;
+  project: string;
+};
 
 function draftOf(t: TaskView): Draft {
   return {
     title: t.title,
     planned_date: t.planned_date,
     due_date: t.due_date ? t.due_date.slice(0, 10) : null,
+    priority: t.priority,
     notes: t.notes,
     project: t.project,
   };
@@ -72,6 +81,7 @@ function TaskEditor({ task }: { task: TaskView }) {
       if (v.title !== orig.title) patch.title = v.title;
       if (v.planned_date !== orig.planned_date) patch.planned_date = v.planned_date;
       if (v.due_date !== orig.due_date) patch.due_date = v.due_date;
+      if (v.priority !== orig.priority) patch.priority = v.priority;
       if (v.notes !== orig.notes) patch.notes = v.notes;
       if (v.project !== orig.project) patch.project = v.project;
       return api.editTask(task.id, patch);
@@ -146,7 +156,18 @@ function TaskEditor({ task }: { task: TaskView }) {
             {...form.getInputProps("due_date")}
           />
         </Group>
-        <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
+        <Group grow>
+          <Select
+            label="Priority (this app)"
+            description={task.source_priority ? `Jira: ${task.source_priority}` : undefined}
+            clearable
+            placeholder="Auto"
+            value={form.values.priority || null}
+            onChange={(v) => form.setFieldValue("priority", (v as Priority) ?? "")}
+            data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
+          />
+          <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
+        </Group>
         <Textarea label="Notes" autosize minRows={2} maxRows={10} maxLength={4000} {...form.getInputProps("notes")} />
         <Group justify="space-between">
           <Button type="submit" loading={save.isPending} disabled={!form.isDirty()}>
@@ -266,6 +287,7 @@ export function TasksPage() {
   const navigate = useNavigate();
   const [q, setQ] = useState(search.q ?? "");
   const [debounced] = useDebouncedValue(q.trim(), 300);
+  const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
   const status = search.status ?? "active";
   // The recent tasks load once per status; typing filters them in the browser, with no round trip.
   const all = useQuery({ queryKey: ["tasks", "", status], queryFn: () => api.tasks("", status, LOADED) });
@@ -286,10 +308,14 @@ export function TasksPage() {
     enabled: truncated && debounced !== "",
   });
   const shown = useMemo(() => {
-    if (!local || !remote.data || debounced !== q.trim()) return local;
-    const seen = new Set(local.map((t) => t.id));
-    return [...local, ...remote.data.tasks.filter((t) => !seen.has(t.id))];
-  }, [local, remote.data, debounced, q]);
+    const base =
+      !local || !remote.data || debounced !== q.trim()
+        ? local
+        : [...local, ...remote.data.tasks.filter((t) => !new Set(local.map((x) => x.id)).has(t.id))];
+    if (!base) return undefined;
+    if (priorityFilter === "ALL") return base;
+    return base.filter((t) => (t.priority || "auto") === priorityFilter);
+  }, [local, remote.data, debounced, q, priorityFilter]);
   const tasks = { isPending: all.isPending, error: all.error, data: shown && { tasks: shown } };
 
   return (
@@ -302,6 +328,16 @@ export function TasksPage() {
           placeholder="Search titles, notes, projects or an ID (typos are fine)"
           value={q}
           onChange={(e) => setQ(e.currentTarget.value)}
+        />
+        <Select
+          w={140}
+          value={priorityFilter}
+          onChange={(v) => setPriorityFilter(v || "ALL")}
+          data={[
+            { value: "ALL", label: "All priorities" },
+            ...PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p })),
+            { value: "auto", label: "Auto / unset" },
+          ]}
         />
         <SegmentedControl
           value={status}

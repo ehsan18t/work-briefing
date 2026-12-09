@@ -774,5 +774,106 @@ class Migration(unittest.TestCase):
             self.assertEqual((t["title"], t["kind"], t["last_activity"]), ("Old", "review", "2026-01-02T00:00:00Z"))
 
 
+class PriorityAndReviewUpgrades(Base):
+    def test_user_priority_lock_preserved_across_structured_and_ai_updates(self):
+        self.issue("ALP-77", summary="Fix auth", priority="High")
+        self.sync()
+        t = self.db.get_tasks()[0]
+        self.assertEqual(t["priority"], "high")
+        with self.db.connect() as c:
+            c.execute("UPDATE tasks SET priority = 'low', user_priority = 1 WHERE id = ?", (t["id"],))
+        self.issue("ALP-77", token="2", summary="Fix auth", priority="Highest")
+        self.sync()
+        t2 = self.db.get_tasks()[0]
+        self.assertEqual(t2["priority"], "low")
+        self.assertTrue(t2["user_priority"])
+
+        # AI update also respects user_priority lock
+        self.chat(1, "Please check ALP-77 soon", sender="Ana")
+        bid, _ = self.batch()
+        extract.apply(
+            self.db,
+            self.config,
+            self.reply(bid, updates=[{"id": t["id"], "priority": "urgent", "evidence": ["c1"]}]),
+        )
+        self.assertEqual(self.db.get_tasks()[0]["priority"], "low")
+
+    def test_re_review_and_open_info_resolution(self):
+        self.pr(10, my_review="requested", title="Followup PR", re_review=True, prior_review="CHANGES_REQUESTED")
+        self.pr(11, my_review="requested", title="Fresh PR")
+        self.sync()
+        ranked = ranking.rank_all(self.db.get_active_tasks(), self.config)["today"]
+        self.assertEqual(ranked[0].task["title"], "Followup PR")
+        self.assertEqual(ranked[0].reason, "follow-up review")
+        self.assertEqual(ranked[1].reason, "review requested")
+
+        # Open info note can be retired in resolved
+        self.chat(2, "Staging is down right now", sender="Ana")
+        bid, _ = self.batch()
+        extract.apply(
+            self.db,
+            self.config,
+            self.reply(bid, fyi=[{"type": "info", "title": "Staging is down", "evidence": ["c1"]}]),
+        )
+        with self.db.connect() as c:
+            note_id = c.execute("SELECT id FROM notes WHERE type = 'info'").fetchone()[0]
+        self.chat(3, "Staging is back up now", sender="Ana", when=iso(hours=1))
+        bid2, prompt2 = self.batch()
+        self.assertIn(note_id, prompt2)
+        extract.apply(
+            self.db,
+            self.config,
+            self.reply(bid2, resolved=[{"id": note_id, "outcome": "done", "reason": "back up", "evidence": ["c1"]}]),
+        )
+        with self.db.connect() as c:
+            closed_at = c.execute("SELECT closed_at FROM notes WHERE id = ?", (note_id,)).fetchone()[0]
+        self.assertIsNotNone(closed_at)
+
+    def test_cc_and_casual_dm_do_not_require_answer(self):
+        self.db.set_sync_value("chat_users_cache", json.dumps({"users/1": "Sam"}))
+        self.db.upsert_raw_item(
+            source_key="chat:s/1", source_type="chat", thread_id="t1", container="Work",
+            item_timestamp=iso(minutes=-10), modified_token="1",
+            payload={"text": "Launching tomorrow. cc. <users/1>", "sender": "Ana", "channel_role": "work"},
+        )
+        self.db.upsert_raw_item(
+            source_key="chat:dm/2", source_type="chat", thread_id="t2", container="spaces/dm1 (DIRECT_MESSAGE)",
+            item_timestamp=iso(minutes=-5), modified_token="1",
+            payload={"text": "Thanks a lot for helping out today", "sender": "Ana", "channel_role": "dm"},
+        )
+        self.db.upsert_raw_item(
+            source_key="chat:dm/3", source_type="chat", thread_id="t3", container="spaces/dm1 (DIRECT_MESSAGE)",
+            item_timestamp=iso(minutes=-2), modified_token="1",
+            payload={"text": "Can you check the staging deploy?", "sender": "Ana", "channel_role": "dm"},
+        )
+        bid, prompt = self.batch()
+        with self.db.connect() as c:
+            needs = json.loads(c.execute("SELECT needs_json FROM batches WHERE id = ?", (bid,)).fetchone()[0])
+        self.assertEqual(len(needs), 1)
+        self.assertIn("Can you check", prompt)
+
+    def test_review_closes_filed_ticket_and_waiting_delivery(self):
+        from core import review
+
+        self.chat(4, "Please create a Jira ticket for invoice timeout bug", sender="Ana", when=iso(days=-2))
+        bid, _ = self.batch()
+        extract.apply(
+            self.db,
+            self.config,
+            self.reply(
+                bid,
+                new_tasks=[{"kind": "task", "title": "Create Jira ticket for invoice timeout bug", "asked_by": "Ana", "impact": "none", "project": "ALP", "evidence": ["c1"]}],
+            ),
+        )
+        tid = self.db.get_active_tasks()[0]["id"]
+        self.issue("ALP-901", summary="Invoice timeout bug in billing", reporter="Sam", reported_by_me=True, mine=False)
+        batches = review.build(self.db, self.config, groups.estimate_tokens, 20000)
+        prompt, batch = batches[0]
+        self.assertIn("ALP-901", prompt)
+        verdict = json.dumps({"verdicts": [{"id": tid, "verdict": "done", "proof": "ALP-901", "duplicate_of": "", "due_applies": True, "impact": "none", "still_waiting": False, "why": "filed ALP-901"}]})
+        review.apply(self.db, self.config, verdict, batch)
+        self.assertEqual(self.db.get_tasks()[0]["status"], "completed")
+
+
 if __name__ == "__main__":
     unittest.main()

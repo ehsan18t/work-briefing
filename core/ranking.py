@@ -54,12 +54,15 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
     left = days_between(today, due_day(due)) if due else None
     overdue = -left if left is not None and left < 0 else 0
     facts, kind, waiting = task["facts"], task["kind"], task["waiting_on_me"]
+    priority = str(task.get("priority") or "").lower()
+    pri_rank = {"urgent": 0, "high": 1, "medium": 2, "": 2, "low": 3}.get(priority, 2)
+    re_review = 0 if (kind != "review" or facts.get("re_review")) else 1
     quiet = now - localtime.parse_iso(task["last_activity"] or task["created_at"])
     code = bool(task["source_id"])
 
     def out(tier: str, reason: str) -> Ranked:
         impact = ("production", "release", "blocks", "none").index(task["impact"])
-        sort = (-overdue, due or "9999", impact, not waiting, task["first_seen"], task["id"])
+        sort = (-overdue, pri_rank, due or "9999", impact, re_review, not waiting, task["first_seen"], task["id"])
         return Ranked(task, tier, reason, overdue, sort)
 
     if kind == "rsvp":
@@ -85,15 +88,23 @@ def rank(task: dict[str, Any], cfg: dict[str, int], today: str, now: datetime | 
         return out("now", "blocks a release")
     if left is not None and left <= cfg["due_soon_days"]:
         return out("now", f"{waiting} is waiting" if waiting else "")
+    if priority == "urgent":
+        return out("now", "urgent priority")
+    if priority == "low":
+        return out("later", "low priority")
 
     flags = facts.get("flags") or []
     if waiting:
-        return out("today", "review requested" if kind == "review" and code else f"{waiting} is waiting")
+        if kind == "review" and code:
+            return out("today", "follow-up review" if facts.get("re_review") else "review requested")
+        return out("today", f"{waiting} is waiting")
     if flags:
         return out("today", "")
     if task["impact"] == "blocks":
         return out("today", "blocks someone")
-    if facts.get("priority") == "Highest":
+    if priority == "high":
+        return out("today", "high priority")
+    if not priority and facts.get("priority") == "Highest":
         return out("today", "Highest priority in Jira")
 
     if left is not None and left <= cfg["week_days"]:

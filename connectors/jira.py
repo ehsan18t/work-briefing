@@ -124,11 +124,13 @@ def _sync_jira_target(
         updated = _to_utc(f.get("updated")) or now_iso
 
         mine = (assignee or {}).get("accountId") == my_id
+        reported_by_me = (reporter or {}).get("accountId") == my_id
         source_key = f"jira:{key}"
         payload: dict[str, Any] = {
             "key": key,
             "project": project_override or proj_key,
             "mine": mine,
+            "reported_by_me": reported_by_me,
             "summary": f.get("summary", ""),
             "issue_type": (f.get("issuetype") or {}).get("name", "Task"),
             "status": status_name,

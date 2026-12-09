@@ -21,6 +21,7 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -41,6 +42,7 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "Priya",
@@ -61,6 +63,7 @@
     "kind": "task",
     "origin": "email",
     "impact": "production",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -81,6 +84,7 @@
     "kind": "task",
     "origin": "email",
     "impact": "release",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -101,6 +105,7 @@
     "kind": "task",
     "origin": "email",
     "impact": "blocks",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -121,6 +126,7 @@
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -141,6 +147,7 @@
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -163,6 +170,7 @@
     "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "Marco",
@@ -180,9 +188,96 @@
    "task": {
     "id": "T-009",
     "title": "Task 9",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": null,
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "today",
+   "reason": "follow-up review",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-010",
+    "title": "Task 10",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "urgent",
+    "due_date": null,
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "urgent priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-011",
+    "title": "Task 11",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": null,
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "today",
+   "reason": "high priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-012",
+    "title": "Task 12",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": null,
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "later",
+   "reason": "low priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-013",
+    "title": "Task 13",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -200,11 +295,12 @@
   },
   {
    "task": {
-    "id": "T-010",
-    "title": "Task 10",
+    "id": "T-014",
+    "title": "Task 14",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -222,11 +318,12 @@
   },
   {
    "task": {
-    "id": "T-011",
-    "title": "Task 11",
+    "id": "T-015",
+    "title": "Task 15",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -246,11 +343,12 @@
   },
   {
    "task": {
-    "id": "T-012",
-    "title": "Task 12",
+    "id": "T-016",
+    "title": "Task 16",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -268,11 +366,12 @@
   },
   {
    "task": {
-    "id": "T-013",
-    "title": "Task 13",
+    "id": "T-017",
+    "title": "Task 17",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -290,11 +389,12 @@
   },
   {
    "task": {
-    "id": "T-014",
-    "title": "Task 14",
+    "id": "T-018",
+    "title": "Task 18",
     "kind": "qa",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -310,11 +410,12 @@
   },
   {
    "task": {
-    "id": "T-015",
-    "title": "Task 15",
+    "id": "T-019",
+    "title": "Task 19",
     "kind": "task",
     "origin": "meeting",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -330,11 +431,12 @@
   },
   {
    "task": {
-    "id": "T-016",
-    "title": "Task 16",
+    "id": "T-020",
+    "title": "Task 20",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -350,11 +452,12 @@
   },
   {
    "task": {
-    "id": "T-017",
-    "title": "Task 17",
+    "id": "T-021",
+    "title": "Task 21",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": null,
     "planned_date": null,
     "waiting_on_me": "",
@@ -370,91 +473,12 @@
   },
   {
    "task": {
-    "id": "T-018",
-    "title": "Task 18",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-019",
-    "title": "Task 19",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "Priya",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "Priya is waiting",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-020",
-    "title": "Task 20",
-    "kind": "task",
-    "origin": "email",
-    "impact": "production",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "affects production",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-021",
-    "title": "Task 21",
-    "kind": "task",
-    "origin": "email",
-    "impact": "release",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "blocks a release",
-   "overdue": 0
-  },
-  {
-   "task": {
     "id": "T-022",
     "title": "Task 22",
     "kind": "task",
     "origin": "email",
-    "impact": "blocks",
+    "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
@@ -472,9 +496,94 @@
    "task": {
     "id": "T-023",
     "title": "Task 23",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-024",
+    "title": "Task 24",
+    "kind": "task",
+    "origin": "email",
+    "impact": "production",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "affects production",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-025",
+    "title": "Task 25",
+    "kind": "task",
+    "origin": "email",
+    "impact": "release",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "blocks a release",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-026",
+    "title": "Task 26",
+    "kind": "task",
+    "origin": "email",
+    "impact": "blocks",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-027",
+    "title": "Task 27",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
@@ -490,11 +599,12 @@
   },
   {
    "task": {
-    "id": "T-024",
-    "title": "Task 24",
+    "id": "T-028",
+    "title": "Task 28",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
@@ -512,11 +622,12 @@
   },
   {
    "task": {
-    "id": "T-025",
-    "title": "Task 25",
+    "id": "T-029",
+    "title": "Task 29",
     "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "Marco",
@@ -532,123 +643,35 @@
   },
   {
    "task": {
-    "id": "T-026",
-    "title": "Task 26",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "handed_off": true
-    }
-   },
-   "tier": "handed_off",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-027",
-    "title": "Task 27",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "doubt": "maybe done already"
-    }
-   },
-   "tier": "stale",
-   "reason": "maybe done already",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-028",
-    "title": "Task 28",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "flags": [
-      "CI failing"
-     ]
-    }
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-029",
-    "title": "Task 29",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "priority": "Highest"
-    }
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
     "id": "T-030",
     "title": "Task 30",
-    "kind": "task",
+    "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "high",
     "due_date": "2026-12-09",
     "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
     "first_seen": "2026-12-01T00:00:00+00:00",
     "last_activity": "2026-12-08T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {
-     "category": "In Progress"
+     "re_review": true
     }
    },
    "tier": "now",
-   "reason": "",
+   "reason": "Marco is waiting",
    "overdue": 0
   },
   {
    "task": {
     "id": "T-031",
     "title": "Task 31",
-    "kind": "qa",
+    "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "urgent",
     "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
@@ -667,8 +690,9 @@
     "id": "T-032",
     "title": "Task 32",
     "kind": "task",
-    "origin": "meeting",
+    "origin": "email",
     "impact": "none",
+    "priority": "high",
     "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
@@ -689,67 +713,8 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "low",
     "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-034",
-    "title": "Task 34",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": "jira:NW-1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-035",
-    "title": "Task 35",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-036",
-    "title": "Task 36",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
     "planned_date": null,
     "waiting_on_me": "Priya",
     "source_id": null,
@@ -764,22 +729,96 @@
   },
   {
    "task": {
-    "id": "T-037",
-    "title": "Task 37",
+    "id": "T-034",
+    "title": "Task 34",
     "kind": "task",
     "origin": "email",
-    "impact": "production",
-    "due_date": "2026-12-10",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
     "first_seen": "2026-12-01T00:00:00+00:00",
     "last_activity": "2026-12-08T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
+    "facts": {
+     "handed_off": true
+    }
+   },
+   "tier": "handed_off",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-035",
+    "title": "Task 35",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "doubt": "maybe done already"
+    }
+   },
+   "tier": "stale",
+   "reason": "maybe done already",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-036",
+    "title": "Task 36",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "flags": [
+      "CI failing"
+     ]
+    }
    },
    "tier": "now",
-   "reason": "affects production",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-037",
+    "title": "Task 37",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "priority": "Highest"
+    }
+   },
+   "tier": "now",
+   "reason": "",
    "overdue": 0
   },
   {
@@ -788,28 +827,32 @@
     "title": "Task 38",
     "kind": "task",
     "origin": "email",
-    "impact": "release",
-    "due_date": "2026-12-10",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
     "first_seen": "2026-12-01T00:00:00+00:00",
     "last_activity": "2026-12-08T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
+    "facts": {
+     "category": "In Progress"
+    }
    },
    "tier": "now",
-   "reason": "blocks a release",
+   "reason": "",
    "overdue": 0
   },
   {
    "task": {
     "id": "T-039",
     "title": "Task 39",
-    "kind": "task",
+    "kind": "qa",
     "origin": "email",
-    "impact": "blocks",
-    "due_date": "2026-12-10",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -826,9 +869,178 @@
    "task": {
     "id": "T-040",
     "title": "Task 40",
+    "kind": "task",
+    "origin": "meeting",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-041",
+    "title": "Task 41",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-042",
+    "title": "Task 42",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": "jira:NW-1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-043",
+    "title": "Task 43",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-044",
+    "title": "Task 44",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-045",
+    "title": "Task 45",
+    "kind": "task",
+    "origin": "email",
+    "impact": "production",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "affects production",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-046",
+    "title": "Task 46",
+    "kind": "task",
+    "origin": "email",
+    "impact": "release",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "blocks a release",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-047",
+    "title": "Task 47",
+    "kind": "task",
+    "origin": "email",
+    "impact": "blocks",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-048",
+    "title": "Task 48",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-10",
     "planned_date": null,
     "waiting_on_me": "",
@@ -844,11 +1056,12 @@
   },
   {
    "task": {
-    "id": "T-041",
-    "title": "Task 41",
+    "id": "T-049",
+    "title": "Task 49",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-10",
     "planned_date": null,
     "waiting_on_me": "",
@@ -866,11 +1079,12 @@
   },
   {
    "task": {
-    "id": "T-042",
-    "title": "Task 42",
+    "id": "T-050",
+    "title": "Task 50",
     "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-10",
     "planned_date": null,
     "waiting_on_me": "Marco",
@@ -886,194 +1100,25 @@
   },
   {
    "task": {
-    "id": "T-043",
-    "title": "Task 43",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "handed_off": true
-    }
-   },
-   "tier": "handed_off",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-044",
-    "title": "Task 44",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "doubt": "maybe done already"
-    }
-   },
-   "tier": "stale",
-   "reason": "maybe done already",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-045",
-    "title": "Task 45",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "flags": [
-      "CI failing"
-     ]
-    }
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-046",
-    "title": "Task 46",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "priority": "Highest"
-    }
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-047",
-    "title": "Task 47",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "category": "In Progress"
-    }
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-048",
-    "title": "Task 48",
-    "kind": "qa",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-049",
-    "title": "Task 49",
-    "kind": "task",
-    "origin": "meeting",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-050",
-    "title": "Task 50",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
     "id": "T-051",
     "title": "Task 51",
-    "kind": "task",
+    "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "high",
     "due_date": "2026-12-10",
     "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": "jira:NW-1",
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
     "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
+    "facts": {
+     "re_review": true
+    }
    },
    "tier": "now",
-   "reason": "",
+   "reason": "Marco is waiting",
    "overdue": 0
   },
   {
@@ -1083,7 +1128,8 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-12",
+    "priority": "urgent",
+    "due_date": "2026-12-10",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -1092,7 +1138,7 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "week",
+   "tier": "now",
    "reason": "",
    "overdue": 0
   },
@@ -1103,6 +1149,271 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-054",
+    "title": "Task 54",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-055",
+    "title": "Task 55",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "handed_off": true
+    }
+   },
+   "tier": "handed_off",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-056",
+    "title": "Task 56",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "doubt": "maybe done already"
+    }
+   },
+   "tier": "stale",
+   "reason": "maybe done already",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-057",
+    "title": "Task 57",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "flags": [
+      "CI failing"
+     ]
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-058",
+    "title": "Task 58",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "priority": "Highest"
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-059",
+    "title": "Task 59",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "category": "In Progress"
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-060",
+    "title": "Task 60",
+    "kind": "qa",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-061",
+    "title": "Task 61",
+    "kind": "task",
+    "origin": "meeting",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-062",
+    "title": "Task 62",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-063",
+    "title": "Task 63",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": "jira:NW-1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-064",
+    "title": "Task 64",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-12",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "week",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-065",
+    "title": "Task 65",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "Priya",
@@ -1118,11 +1429,12 @@
   },
   {
    "task": {
-    "id": "T-054",
-    "title": "Task 54",
+    "id": "T-066",
+    "title": "Task 66",
     "kind": "task",
     "origin": "email",
     "impact": "production",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1138,11 +1450,12 @@
   },
   {
    "task": {
-    "id": "T-055",
-    "title": "Task 55",
+    "id": "T-067",
+    "title": "Task 67",
     "kind": "task",
     "origin": "email",
     "impact": "release",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1158,11 +1471,12 @@
   },
   {
    "task": {
-    "id": "T-056",
-    "title": "Task 56",
+    "id": "T-068",
+    "title": "Task 68",
     "kind": "task",
     "origin": "email",
     "impact": "blocks",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1178,11 +1492,12 @@
   },
   {
    "task": {
-    "id": "T-057",
-    "title": "Task 57",
+    "id": "T-069",
+    "title": "Task 69",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1198,11 +1513,12 @@
   },
   {
    "task": {
-    "id": "T-058",
-    "title": "Task 58",
+    "id": "T-070",
+    "title": "Task 70",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1220,11 +1536,12 @@
   },
   {
    "task": {
-    "id": "T-059",
-    "title": "Task 59",
+    "id": "T-071",
+    "title": "Task 71",
     "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "Marco",
@@ -1240,11 +1557,98 @@
   },
   {
    "task": {
-    "id": "T-060",
-    "title": "Task 60",
+    "id": "T-072",
+    "title": "Task 72",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-12",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "today",
+   "reason": "follow-up review",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-073",
+    "title": "Task 73",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "urgent",
+    "due_date": "2026-12-12",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "urgent priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-074",
+    "title": "Task 74",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-12",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "today",
+   "reason": "high priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-075",
+    "title": "Task 75",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-12-12",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "later",
+   "reason": "low priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-076",
+    "title": "Task 76",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1262,11 +1666,12 @@
   },
   {
    "task": {
-    "id": "T-061",
-    "title": "Task 61",
+    "id": "T-077",
+    "title": "Task 77",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1284,11 +1689,12 @@
   },
   {
    "task": {
-    "id": "T-062",
-    "title": "Task 62",
+    "id": "T-078",
+    "title": "Task 78",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1308,11 +1714,12 @@
   },
   {
    "task": {
-    "id": "T-063",
-    "title": "Task 63",
+    "id": "T-079",
+    "title": "Task 79",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1330,11 +1737,12 @@
   },
   {
    "task": {
-    "id": "T-064",
-    "title": "Task 64",
+    "id": "T-080",
+    "title": "Task 80",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1352,11 +1760,12 @@
   },
   {
    "task": {
-    "id": "T-065",
-    "title": "Task 65",
+    "id": "T-081",
+    "title": "Task 81",
     "kind": "qa",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1372,11 +1781,12 @@
   },
   {
    "task": {
-    "id": "T-066",
-    "title": "Task 66",
+    "id": "T-082",
+    "title": "Task 82",
     "kind": "task",
     "origin": "meeting",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1392,11 +1802,12 @@
   },
   {
    "task": {
-    "id": "T-067",
-    "title": "Task 67",
+    "id": "T-083",
+    "title": "Task 83",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1412,11 +1823,12 @@
   },
   {
    "task": {
-    "id": "T-068",
-    "title": "Task 68",
+    "id": "T-084",
+    "title": "Task 84",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-12",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1432,11 +1844,12 @@
   },
   {
    "task": {
-    "id": "T-069",
-    "title": "Task 69",
+    "id": "T-085",
+    "title": "Task 85",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1452,11 +1865,12 @@
   },
   {
    "task": {
-    "id": "T-070",
-    "title": "Task 70",
+    "id": "T-086",
+    "title": "Task 86",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "Priya",
@@ -1472,11 +1886,12 @@
   },
   {
    "task": {
-    "id": "T-071",
-    "title": "Task 71",
+    "id": "T-087",
+    "title": "Task 87",
     "kind": "task",
     "origin": "email",
     "impact": "production",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1492,11 +1907,12 @@
   },
   {
    "task": {
-    "id": "T-072",
-    "title": "Task 72",
+    "id": "T-088",
+    "title": "Task 88",
     "kind": "task",
     "origin": "email",
     "impact": "release",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1512,11 +1928,12 @@
   },
   {
    "task": {
-    "id": "T-073",
-    "title": "Task 73",
+    "id": "T-089",
+    "title": "Task 89",
     "kind": "task",
     "origin": "email",
     "impact": "blocks",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1532,11 +1949,12 @@
   },
   {
    "task": {
-    "id": "T-074",
-    "title": "Task 74",
+    "id": "T-090",
+    "title": "Task 90",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1552,11 +1970,12 @@
   },
   {
    "task": {
-    "id": "T-075",
-    "title": "Task 75",
+    "id": "T-091",
+    "title": "Task 91",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1574,11 +1993,12 @@
   },
   {
    "task": {
-    "id": "T-076",
-    "title": "Task 76",
+    "id": "T-092",
+    "title": "Task 92",
     "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "Marco",
@@ -1594,11 +2014,98 @@
   },
   {
    "task": {
-    "id": "T-077",
-    "title": "Task 77",
+    "id": "T-093",
+    "title": "Task 93",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-20",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "today",
+   "reason": "follow-up review",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-094",
+    "title": "Task 94",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "urgent",
+    "due_date": "2026-12-20",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "urgent priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-095",
+    "title": "Task 95",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-20",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "today",
+   "reason": "high priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-096",
+    "title": "Task 96",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-12-20",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "later",
+   "reason": "low priority",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-097",
+    "title": "Task 97",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1616,11 +2123,12 @@
   },
   {
    "task": {
-    "id": "T-078",
-    "title": "Task 78",
+    "id": "T-098",
+    "title": "Task 98",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1638,11 +2146,12 @@
   },
   {
    "task": {
-    "id": "T-079",
-    "title": "Task 79",
+    "id": "T-099",
+    "title": "Task 99",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1662,11 +2171,12 @@
   },
   {
    "task": {
-    "id": "T-080",
-    "title": "Task 80",
+    "id": "T-100",
+    "title": "Task 100",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1684,11 +2194,12 @@
   },
   {
    "task": {
-    "id": "T-081",
-    "title": "Task 81",
+    "id": "T-101",
+    "title": "Task 101",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1706,11 +2217,12 @@
   },
   {
    "task": {
-    "id": "T-082",
-    "title": "Task 82",
+    "id": "T-102",
+    "title": "Task 102",
     "kind": "qa",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1726,11 +2238,12 @@
   },
   {
    "task": {
-    "id": "T-083",
-    "title": "Task 83",
+    "id": "T-103",
+    "title": "Task 103",
     "kind": "task",
     "origin": "meeting",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
@@ -1746,437 +2259,24 @@
   },
   {
    "task": {
-    "id": "T-084",
-    "title": "Task 84",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-20",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "later",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-085",
-    "title": "Task 85",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-20",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": "jira:NW-1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "later",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-086",
-    "title": "Task 86",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-087",
-    "title": "Task 87",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "Priya",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-088",
-    "title": "Task 88",
-    "kind": "task",
-    "origin": "email",
-    "impact": "production",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-089",
-    "title": "Task 89",
-    "kind": "task",
-    "origin": "email",
-    "impact": "release",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-090",
-    "title": "Task 90",
-    "kind": "task",
-    "origin": "email",
-    "impact": "blocks",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-091",
-    "title": "Task 91",
-    "kind": "rsvp",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "today",
-   "reason": "no reply yet",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-092",
-    "title": "Task 92",
-    "kind": "rsvp",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "series": true
-    }
-   },
-   "tier": "later",
-   "reason": "recurring, no reply yet",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-093",
-    "title": "Task 93",
-    "kind": "review",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "Marco",
-    "source_id": "review:a/b#1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-094",
-    "title": "Task 94",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "handed_off": true
-    }
-   },
-   "tier": "handed_off",
-   "reason": "",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-095",
-    "title": "Task 95",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "doubt": "maybe done already"
-    }
-   },
-   "tier": "stale",
-   "reason": "maybe done already",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-096",
-    "title": "Task 96",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "flags": [
-      "CI failing"
-     ]
-    }
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-097",
-    "title": "Task 97",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "priority": "Highest"
-    }
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-098",
-    "title": "Task 98",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "category": "In Progress"
-    }
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-099",
-    "title": "Task 99",
-    "kind": "qa",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-100",
-    "title": "Task 100",
-    "kind": "task",
-    "origin": "meeting",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-101",
-    "title": "Task 101",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-102",
-    "title": "Task 102",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-05",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": "jira:NW-1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "overdue by 4 days",
-   "overdue": 4
-  },
-  {
-   "task": {
-    "id": "T-103",
-    "title": "Task 103",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
-  },
-  {
-   "task": {
     "id": "T-104",
     "title": "Task 104",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "",
+    "due_date": "2026-12-20",
     "planned_date": null,
-    "waiting_on_me": "Priya",
+    "waiting_on_me": "",
     "source_id": null,
     "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "later",
+   "reason": "",
+   "overdue": 0
   },
   {
    "task": {
@@ -2184,19 +2284,20 @@
     "title": "Task 105",
     "kind": "task",
     "origin": "email",
-    "impact": "production",
-    "due_date": "2026-11-01",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-20",
     "planned_date": null,
     "waiting_on_me": "",
-    "source_id": null,
+    "source_id": "jira:NW-1",
     "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "later",
+   "reason": "",
+   "overdue": 0
   },
   {
    "task": {
@@ -2204,8 +2305,9 @@
     "title": "Task 106",
     "kind": "task",
     "origin": "email",
-    "impact": "release",
-    "due_date": "2026-11-01",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2214,9 +2316,9 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
@@ -2224,8 +2326,30 @@
     "title": "Task 107",
     "kind": "task",
     "origin": "email",
-    "impact": "blocks",
-    "due_date": "2026-11-01",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-05",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
+  },
+  {
+   "task": {
+    "id": "T-108",
+    "title": "Task 108",
+    "kind": "task",
+    "origin": "email",
+    "impact": "production",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2234,18 +2358,61 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-108",
-    "title": "Task 108",
+    "id": "T-109",
+    "title": "Task 109",
+    "kind": "task",
+    "origin": "email",
+    "impact": "release",
+    "priority": "",
+    "due_date": "2026-12-05",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
+  },
+  {
+   "task": {
+    "id": "T-110",
+    "title": "Task 110",
+    "kind": "task",
+    "origin": "email",
+    "impact": "blocks",
+    "priority": "",
+    "due_date": "2026-12-05",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
+  },
+  {
+   "task": {
+    "id": "T-111",
+    "title": "Task 111",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2256,16 +2423,17 @@
    },
    "tier": "today",
    "reason": "no reply yet",
-   "overdue": 38
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-109",
-    "title": "Task 109",
+    "id": "T-112",
+    "title": "Task 112",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2278,16 +2446,17 @@
    },
    "tier": "later",
    "reason": "recurring, no reply yet",
-   "overdue": 38
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-110",
-    "title": "Task 110",
+    "id": "T-113",
+    "title": "Task 113",
     "kind": "review",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "Marco",
     "source_id": "review:a/b#1",
@@ -2296,99 +2465,32 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
-  },
-  {
-   "task": {
-    "id": "T-111",
-    "title": "Task 111",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "handed_off": true
-    }
-   },
-   "tier": "handed_off",
-   "reason": "",
-   "overdue": 38
-  },
-  {
-   "task": {
-    "id": "T-112",
-    "title": "Task 112",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "doubt": "maybe done already"
-    }
-   },
-   "tier": "stale",
-   "reason": "maybe done already",
-   "overdue": 38
-  },
-  {
-   "task": {
-    "id": "T-113",
-    "title": "Task 113",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "flags": [
-      "CI failing"
-     ]
-    }
-   },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
     "id": "T-114",
     "title": "Task 114",
-    "kind": "task",
+    "kind": "review",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "high",
+    "due_date": "2026-12-05",
     "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
     "first_seen": "2026-12-01T00:00:00+00:00",
     "last_activity": "2026-12-08T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {
-     "priority": "Highest"
+     "re_review": true
     }
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
@@ -2397,29 +2499,8 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "category": "In Progress"
-    }
-   },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
-  },
-  {
-   "task": {
-    "id": "T-116",
-    "title": "Task 116",
-    "kind": "qa",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "urgent",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2428,29 +2509,51 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
+  },
+  {
+   "task": {
+    "id": "T-116",
+    "title": "Task 116",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-05",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
     "id": "T-117",
     "title": "Task 117",
     "kind": "task",
-    "origin": "meeting",
+    "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
+    "priority": "low",
+    "due_date": "2026-12-05",
     "planned_date": null,
-    "waiting_on_me": "",
+    "waiting_on_me": "Priya",
     "source_id": null,
     "first_seen": "2026-12-01T00:00:00+00:00",
     "last_activity": "2026-12-08T00:00:00+00:00",
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
+   "tier": "now",
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
@@ -2459,209 +2562,8 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
-  },
-  {
-   "task": {
-    "id": "T-119",
-    "title": "Task 119",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-11-01",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": "jira:NW-1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "stale",
-   "reason": "overdue, no recent activity",
-   "overdue": 38
-  },
-  {
-   "task": {
-    "id": "T-120",
-    "title": "Task 120",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-121",
-    "title": "Task 121",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "Priya",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "Priya is waiting",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-122",
-    "title": "Task 122",
-    "kind": "task",
-    "origin": "email",
-    "impact": "production",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "affects production",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-123",
-    "title": "Task 123",
-    "kind": "task",
-    "origin": "email",
-    "impact": "release",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "blocks a release",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-124",
-    "title": "Task 124",
-    "kind": "task",
-    "origin": "email",
-    "impact": "blocks",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-125",
-    "title": "Task 125",
-    "kind": "rsvp",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "today",
-   "reason": "no reply yet",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-126",
-    "title": "Task 126",
-    "kind": "rsvp",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "series": true
-    }
-   },
-   "tier": "later",
-   "reason": "recurring, no reply yet",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-127",
-    "title": "Task 127",
-    "kind": "review",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
-    "planned_date": null,
-    "waiting_on_me": "Marco",
-    "source_id": "review:a/b#1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "Marco is waiting",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-128",
-    "title": "Task 128",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2674,16 +2576,17 @@
    },
    "tier": "handed_off",
    "reason": "",
-   "overdue": 0
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-129",
-    "title": "Task 129",
+    "id": "T-119",
+    "title": "Task 119",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2696,16 +2599,17 @@
    },
    "tier": "stale",
    "reason": "maybe done already",
-   "overdue": 0
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-130",
-    "title": "Task 130",
+    "id": "T-120",
+    "title": "Task 120",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2719,17 +2623,18 @@
     }
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-131",
-    "title": "Task 131",
+    "id": "T-121",
+    "title": "Task 121",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2741,17 +2646,18 @@
     }
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-132",
-    "title": "Task 132",
+    "id": "T-122",
+    "title": "Task 122",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2763,17 +2669,18 @@
     }
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-133",
-    "title": "Task 133",
+    "id": "T-123",
+    "title": "Task 123",
     "kind": "qa",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2783,17 +2690,18 @@
     "facts": {}
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-134",
-    "title": "Task 134",
+    "id": "T-124",
+    "title": "Task 124",
     "kind": "task",
     "origin": "meeting",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2803,17 +2711,18 @@
     "facts": {}
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-135",
-    "title": "Task 135",
+    "id": "T-125",
+    "title": "Task 125",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2823,17 +2732,18 @@
     "facts": {}
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-136",
-    "title": "Task 136",
+    "id": "T-126",
+    "title": "Task 126",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-09T20:00:00Z",
+    "priority": "",
+    "due_date": "2026-12-05",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": "jira:NW-1",
@@ -2843,17 +2753,18 @@
     "facts": {}
    },
    "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "reason": "overdue by 4 days",
+   "overdue": 4
   },
   {
    "task": {
-    "id": "T-137",
-    "title": "Task 137",
+    "id": "T-127",
+    "title": "Task 127",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2862,18 +2773,19 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-138",
-    "title": "Task 138",
+    "id": "T-128",
+    "title": "Task 128",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "Priya",
     "source_id": null,
@@ -2882,18 +2794,19 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "now",
-   "reason": "Priya is waiting",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-139",
-    "title": "Task 139",
+    "id": "T-129",
+    "title": "Task 129",
     "kind": "task",
     "origin": "email",
     "impact": "production",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2902,18 +2815,19 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "now",
-   "reason": "affects production",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-140",
-    "title": "Task 140",
+    "id": "T-130",
+    "title": "Task 130",
     "kind": "task",
     "origin": "email",
     "impact": "release",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2922,18 +2836,19 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "now",
-   "reason": "blocks a release",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-141",
-    "title": "Task 141",
+    "id": "T-131",
+    "title": "Task 131",
     "kind": "task",
     "origin": "email",
     "impact": "blocks",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2942,18 +2857,19 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-142",
-    "title": "Task 142",
+    "id": "T-132",
+    "title": "Task 132",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2964,16 +2880,17 @@
    },
    "tier": "today",
    "reason": "no reply yet",
-   "overdue": 0
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-143",
-    "title": "Task 143",
+    "id": "T-133",
+    "title": "Task 133",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -2986,16 +2903,17 @@
    },
    "tier": "later",
    "reason": "recurring, no reply yet",
-   "overdue": 0
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-144",
-    "title": "Task 144",
+    "id": "T-134",
+    "title": "Task 134",
     "kind": "review",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "Marco",
     "source_id": "review:a/b#1",
@@ -3004,18 +2922,105 @@
     "created_at": "2026-12-01T00:00:00+00:00",
     "facts": {}
    },
-   "tier": "now",
-   "reason": "Marco is waiting",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-145",
-    "title": "Task 145",
+    "id": "T-135",
+    "title": "Task 135",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-136",
+    "title": "Task 136",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "urgent",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-137",
+    "title": "Task 137",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-138",
+    "title": "Task 138",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-139",
+    "title": "Task 139",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3028,16 +3033,17 @@
    },
    "tier": "handed_off",
    "reason": "",
-   "overdue": 0
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-146",
-    "title": "Task 146",
+    "id": "T-140",
+    "title": "Task 140",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3050,16 +3056,17 @@
    },
    "tier": "stale",
    "reason": "maybe done already",
-   "overdue": 0
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-147",
-    "title": "Task 147",
+    "id": "T-141",
+    "title": "Task 141",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3072,18 +3079,19 @@
      ]
     }
    },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
   },
   {
    "task": {
-    "id": "T-148",
-    "title": "Task 148",
+    "id": "T-142",
+    "title": "Task 142",
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
+    "priority": "",
+    "due_date": "2026-11-01",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3093,6 +3101,134 @@
     "facts": {
      "priority": "Highest"
     }
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-143",
+    "title": "Task 143",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "category": "In Progress"
+    }
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-144",
+    "title": "Task 144",
+    "kind": "qa",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-145",
+    "title": "Task 145",
+    "kind": "task",
+    "origin": "meeting",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-146",
+    "title": "Task 146",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-147",
+    "title": "Task 147",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-11-01",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": "jira:NW-1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "stale",
+   "reason": "overdue, no recent activity",
+   "overdue": 38
+  },
+  {
+   "task": {
+    "id": "T-148",
+    "title": "Task 148",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
    },
    "tier": "now",
    "reason": "",
@@ -3105,129 +3241,8 @@
     "kind": "task",
     "origin": "email",
     "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {
-     "category": "In Progress"
-    }
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-150",
-    "title": "Task 150",
-    "kind": "qa",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-151",
-    "title": "Task 151",
-    "kind": "task",
-    "origin": "meeting",
-    "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-152",
-    "title": "Task 152",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-153",
-    "title": "Task 153",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-10T01:00:00+09:00",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": "jira:NW-1",
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-10-01T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-154",
-    "title": "Task 154",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T23:30:00",
-    "planned_date": null,
-    "waiting_on_me": "",
-    "source_id": null,
-    "first_seen": "2026-12-01T00:00:00+00:00",
-    "last_activity": "2026-12-08T00:00:00+00:00",
-    "created_at": "2026-12-01T00:00:00+00:00",
-    "facts": {}
-   },
-   "tier": "now",
-   "reason": "",
-   "overdue": 0
-  },
-  {
-   "task": {
-    "id": "T-155",
-    "title": "Task 155",
-    "kind": "task",
-    "origin": "email",
-    "impact": "none",
-    "due_date": "2026-12-09T23:30:00",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
     "planned_date": null,
     "waiting_on_me": "Priya",
     "source_id": null,
@@ -3242,12 +3257,13 @@
   },
   {
    "task": {
-    "id": "T-156",
-    "title": "Task 156",
+    "id": "T-150",
+    "title": "Task 150",
     "kind": "task",
     "origin": "email",
     "impact": "production",
-    "due_date": "2026-12-09T23:30:00",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3262,12 +3278,13 @@
   },
   {
    "task": {
-    "id": "T-157",
-    "title": "Task 157",
+    "id": "T-151",
+    "title": "Task 151",
     "kind": "task",
     "origin": "email",
     "impact": "release",
-    "due_date": "2026-12-09T23:30:00",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3282,12 +3299,143 @@
   },
   {
    "task": {
+    "id": "T-152",
+    "title": "Task 152",
+    "kind": "task",
+    "origin": "email",
+    "impact": "blocks",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-153",
+    "title": "Task 153",
+    "kind": "rsvp",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "today",
+   "reason": "no reply yet",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-154",
+    "title": "Task 154",
+    "kind": "rsvp",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "series": true
+    }
+   },
+   "tier": "later",
+   "reason": "recurring, no reply yet",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-155",
+    "title": "Task 155",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Marco is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-156",
+    "title": "Task 156",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "now",
+   "reason": "Marco is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-157",
+    "title": "Task 157",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "urgent",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
     "id": "T-158",
     "title": "Task 158",
     "kind": "task",
     "origin": "email",
-    "impact": "blocks",
-    "due_date": "2026-12-09T23:30:00",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-09T20:00:00Z",
     "planned_date": null,
     "waiting_on_me": "",
     "source_id": null,
@@ -3304,9 +3452,794 @@
    "task": {
     "id": "T-159",
     "title": "Task 159",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-160",
+    "title": "Task 160",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "handed_off": true
+    }
+   },
+   "tier": "handed_off",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-161",
+    "title": "Task 161",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "doubt": "maybe done already"
+    }
+   },
+   "tier": "stale",
+   "reason": "maybe done already",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-162",
+    "title": "Task 162",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "flags": [
+      "CI failing"
+     ]
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-163",
+    "title": "Task 163",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "priority": "Highest"
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-164",
+    "title": "Task 164",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "category": "In Progress"
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-165",
+    "title": "Task 165",
+    "kind": "qa",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-166",
+    "title": "Task 166",
+    "kind": "task",
+    "origin": "meeting",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-167",
+    "title": "Task 167",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-168",
+    "title": "Task 168",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T20:00:00Z",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": "jira:NW-1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-169",
+    "title": "Task 169",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-170",
+    "title": "Task 170",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-171",
+    "title": "Task 171",
+    "kind": "task",
+    "origin": "email",
+    "impact": "production",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "affects production",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-172",
+    "title": "Task 172",
+    "kind": "task",
+    "origin": "email",
+    "impact": "release",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "blocks a release",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-173",
+    "title": "Task 173",
+    "kind": "task",
+    "origin": "email",
+    "impact": "blocks",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-174",
+    "title": "Task 174",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "today",
+   "reason": "no reply yet",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-175",
+    "title": "Task 175",
+    "kind": "rsvp",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "series": true
+    }
+   },
+   "tier": "later",
+   "reason": "recurring, no reply yet",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-176",
+    "title": "Task 176",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Marco is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-177",
+    "title": "Task 177",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "now",
+   "reason": "Marco is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-178",
+    "title": "Task 178",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "urgent",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-179",
+    "title": "Task 179",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-180",
+    "title": "Task 180",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-181",
+    "title": "Task 181",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "handed_off": true
+    }
+   },
+   "tier": "handed_off",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-182",
+    "title": "Task 182",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "doubt": "maybe done already"
+    }
+   },
+   "tier": "stale",
+   "reason": "maybe done already",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-183",
+    "title": "Task 183",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "flags": [
+      "CI failing"
+     ]
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-184",
+    "title": "Task 184",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "priority": "Highest"
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-185",
+    "title": "Task 185",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "category": "In Progress"
+    }
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-186",
+    "title": "Task 186",
+    "kind": "qa",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-187",
+    "title": "Task 187",
+    "kind": "task",
+    "origin": "meeting",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-188",
+    "title": "Task 188",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-189",
+    "title": "Task 189",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-10T01:00:00+09:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": "jira:NW-1",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-10-01T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-190",
+    "title": "Task 190",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-191",
+    "title": "Task 191",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-192",
+    "title": "Task 192",
+    "kind": "task",
+    "origin": "email",
+    "impact": "production",
+    "priority": "",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "affects production",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-193",
+    "title": "Task 193",
+    "kind": "task",
+    "origin": "email",
+    "impact": "release",
+    "priority": "",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "blocks a release",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-194",
+    "title": "Task 194",
+    "kind": "task",
+    "origin": "email",
+    "impact": "blocks",
+    "priority": "",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-195",
+    "title": "Task 195",
+    "kind": "rsvp",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3322,11 +4255,12 @@
   },
   {
    "task": {
-    "id": "T-160",
-    "title": "Task 160",
+    "id": "T-196",
+    "title": "Task 196",
     "kind": "rsvp",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3344,11 +4278,12 @@
   },
   {
    "task": {
-    "id": "T-161",
-    "title": "Task 161",
+    "id": "T-197",
+    "title": "Task 197",
     "kind": "review",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "Marco",
@@ -3364,11 +4299,98 @@
   },
   {
    "task": {
-    "id": "T-162",
-    "title": "Task 162",
+    "id": "T-198",
+    "title": "Task 198",
+    "kind": "review",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "Marco",
+    "source_id": "review:a/b#2",
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {
+     "re_review": true
+    }
+   },
+   "tier": "now",
+   "reason": "Marco is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-199",
+    "title": "Task 199",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "urgent",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-200",
+    "title": "Task 200",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "high",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-201",
+    "title": "Task 201",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "low",
+    "due_date": "2026-12-09T23:30:00",
+    "planned_date": null,
+    "waiting_on_me": "Priya",
+    "source_id": null,
+    "first_seen": "2026-12-01T00:00:00+00:00",
+    "last_activity": "2026-12-08T00:00:00+00:00",
+    "created_at": "2026-12-01T00:00:00+00:00",
+    "facts": {}
+   },
+   "tier": "now",
+   "reason": "Priya is waiting",
+   "overdue": 0
+  },
+  {
+   "task": {
+    "id": "T-202",
+    "title": "Task 202",
+    "kind": "task",
+    "origin": "email",
+    "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3386,11 +4408,12 @@
   },
   {
    "task": {
-    "id": "T-163",
-    "title": "Task 163",
+    "id": "T-203",
+    "title": "Task 203",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3408,11 +4431,12 @@
   },
   {
    "task": {
-    "id": "T-164",
-    "title": "Task 164",
+    "id": "T-204",
+    "title": "Task 204",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3432,11 +4456,12 @@
   },
   {
    "task": {
-    "id": "T-165",
-    "title": "Task 165",
+    "id": "T-205",
+    "title": "Task 205",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3454,11 +4479,12 @@
   },
   {
    "task": {
-    "id": "T-166",
-    "title": "Task 166",
+    "id": "T-206",
+    "title": "Task 206",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3476,11 +4502,12 @@
   },
   {
    "task": {
-    "id": "T-167",
-    "title": "Task 167",
+    "id": "T-207",
+    "title": "Task 207",
     "kind": "qa",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3496,11 +4523,12 @@
   },
   {
    "task": {
-    "id": "T-168",
-    "title": "Task 168",
+    "id": "T-208",
+    "title": "Task 208",
     "kind": "task",
     "origin": "meeting",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3516,11 +4544,12 @@
   },
   {
    "task": {
-    "id": "T-169",
-    "title": "Task 169",
+    "id": "T-209",
+    "title": "Task 209",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
@@ -3536,11 +4565,12 @@
   },
   {
    "task": {
-    "id": "T-170",
-    "title": "Task 170",
+    "id": "T-210",
+    "title": "Task 210",
     "kind": "task",
     "origin": "email",
     "impact": "none",
+    "priority": "",
     "due_date": "2026-12-09T23:30:00",
     "planned_date": null,
     "waiting_on_me": "",
