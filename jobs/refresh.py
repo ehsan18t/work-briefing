@@ -477,18 +477,34 @@ class Job:
             client = clients[spec.name]
             tried: set[str] = set()
             while True:
+                budget_error: ValueError | None = None
                 with self.log.engine():
                     groups = build_groups(wdb, exclude=tried)
-                    chunk = next_chunk(groups, app.chunk_budget(wdb, config, spec), spec.chunk_output)
-                    if chunk is None:
-                        break
-                    batch_id, prompt = fit_chunk(wdb, config, chunk, limit=spec.chunk_input, count_tokens=client.count_tokens)
-                    tried |= set(get_batch(wdb, batch_id).values())
                     try:
-                        app.process_chunk(prompt, config, wdb, client, retries)
-                    except PatchError:
-                        # Nothing usable in the reply: its items stay pending for the next run.
-                        rejected += 1
+                        budget = app.chunk_budget(wdb, config, spec)
+                    except ValueError as exc:
+                        budget_error = exc
+                    else:
+                        chunk = next_chunk(groups, budget, spec.chunk_output)
+                        if chunk is None:
+                            break
+                        batch_id, prompt = fit_chunk(wdb, config, chunk, limit=spec.chunk_input, count_tokens=client.count_tokens)
+                        tried |= set(get_batch(wdb, batch_id).values())
+                        try:
+                            app.process_chunk(prompt, config, wdb, client, retries)
+                        except PatchError:
+                            # Nothing usable in the reply: its items stay pending for the next run.
+                            rejected += 1
+                if budget_error is not None:
+                    self.ai_done = False
+                    self.sources["ai"] = {
+                        "state": "failed",
+                        "detail": "Chunk too small for the open tasks. Raise chunk.input_tokens or close older tasks.",
+                    }
+                    self.log.event(run=self.run_id, stage="ai", state="failed", category="chunk_too_small")
+                    self.checkpoint("ai-stopped")
+                    self.pending(wdb)
+                    return
                 chunks_done += 1
                 self.log.event(run=self.run_id, stage="chunk", items=chunks_done)
                 self.checkpoint("chunk")

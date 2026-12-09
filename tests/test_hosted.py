@@ -627,6 +627,51 @@ class JobRun(unittest.TestCase):
         self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Synced")
         self.assertNotIn(SENTINEL, out)
 
+    def test_model_outage_stops_after_first_transcript(self):
+        for fid in ("tr-1", "tr-2", "tr-3"):
+            self.remote.execute(
+                "INSERT INTO transcripts(file_id, title, modified_time, raw_markdown, status, updated_at) "
+                "VALUES (?, ?, '2026-12-08T10:00:00+00:00', 'Ana: hi', 'pending_extraction', 'x')",
+                (fid, f"Meeting {fid}"),
+            )
+        calls: list[str] = []
+
+        class FailingClient:
+            def __init__(self, spec: Any, counter: Any):
+                self.spec = spec
+
+            def generate(self, *_: Any, **__: Any) -> Any:
+                calls.append("gen")
+                raise RuntimeError("flash-lite: 503 UNAVAILABLE")
+
+        self.env["GEMINI_API_KEY"] = "test-key"
+        with mock.patch("core.llm.LLMClient", FailingClient):
+            code, _ = self.run_job(lambda db, config, **_: set())
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 1)
+        row = self.run_row()
+        self.assertEqual(row["state"], "partial")
+        self.assertEqual(json.loads(row["sources_json"])["ai"]["state"], "failed")
+
+    def test_tiny_chunk_size_reports_ai_problem_and_keeps_sync(self):
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
+            with db.connect() as conn:
+                conn.execute("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-001', 'Synced', 'x', 'x')")
+            return set()
+
+        self.env["GEMINI_API_KEY"] = "test-key"
+        with mock.patch("core.llm.LLMClient"), \
+                mock.patch("app.chunk_budget", side_effect=ValueError("chunk.input_tokens is too small")):
+            code, out = self.run_job(sync)
+        self.assertEqual(code, 0)
+        row = self.run_row()
+        self.assertEqual(row["state"], "partial")
+        ai = json.loads(row["sources_json"])["ai"]
+        self.assertEqual(ai["state"], "failed")
+        self.assertIn("too small", ai["detail"].lower())
+        self.assertIn("category=chunk_too_small", out)
+        self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Synced")
+
     def run_ai(self, outcomes: list[Any]) -> tuple[dict[str, Any], list[str]]:
         """Runs the AI stage over len(outcomes) chunks; each outcome is None, or an exception to raise."""
         from core.extract import PatchError  # noqa: F401  (outcomes may hold one)

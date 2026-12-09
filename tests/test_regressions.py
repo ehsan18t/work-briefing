@@ -134,7 +134,7 @@ class Extraction(Base):
         good = '```yaml\nfile_id: "B"\n```'
         client = SimpleNamespace(
             spec=models.load_profile(self.config)["transcript"],
-            generate=mock.Mock(side_effect=[RuntimeError("HTTP 400"), LLMResult(good)]),
+            generate=mock.Mock(side_effect=[LLMResult("not valid yaml"), LLMResult(good)]),
         )
         self.config["storage"]["extracted_dir"] = str(self.root / "x")
         with mock.patch("builtins.print"):

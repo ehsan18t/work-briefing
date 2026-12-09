@@ -292,7 +292,7 @@ def extract_pending_transcripts(
             )
         except DailyLimitReached:
             raise
-        except (TranscriptError, RuntimeError) as exc:
+        except TranscriptError as exc:
             print(f"       Left for the next run: {exc}")
             continue
         db.save_transcript_extraction(tr["file_id"], extracted)
