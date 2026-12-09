@@ -6,9 +6,21 @@ Built so you never drop a task, never pay high LLM API token bills, and never su
 
 ---
 
+## Hosted demo
+
+A free-tier hosted version runs the same engine with the laptop off: a website and MCP endpoint on Cloudflare Workers, data in Turso, and refreshes on GitHub Actions in each user's own runner repository.
+
+* **[Runner setup (`docs/RUNNER_SETUP.md`)](docs/RUNNER_SETUP.md)**: fork, add secrets, connect the repository, refresh.
+* **[Cloud plan (`docs/CLOUD_IMPLEMENTATION_PLAN.md`)](docs/CLOUD_IMPLEMENTATION_PLAN.md)**: design, decisions, status and what still needs checking.
+
+| Part | Where | Checks |
+| --- | --- | --- |
+| Worker and web app | `worker/`, `web/`, `shared/`, `wrangler.jsonc` | `npm run check`, `npm run typecheck`, `npm test`, `npm run build` |
+| Refresh job | `jobs/refresh.py`, `.github/workflows/refresh.yml` | `python -m unittest discover -s tests` |
+| Databases | `migrations/`, `python -m jobs.admin migrate` | Applied by the owner, never by forks |
+
 ## Documentation
 
-* [Cloud implementation plan and fresh-chat handoff](docs/CLOUD_IMPLEMENTATION_PLAN.md) for the planned hosted website, collector, and MCP server.
 * **[Architecture & Design (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**: How the stateless fresh-chat loop, 3-layer deduplication, 100% source coverage guard, two-stage transcript cache, and API quota pacing work.
 * **[Google Cloud & OAuth Setup (`docs/GOOGLE_SETUP.md`)](docs/GOOGLE_SETUP.md)**: Step-by-step guide to creating your GCP project, enabling the 5 Workspace APIs, and configuring `credentials.json`.
 

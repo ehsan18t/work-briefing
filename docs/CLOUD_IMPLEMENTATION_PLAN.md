@@ -64,7 +64,7 @@ Every factual claim in the previous revision was checked against the repository 
 
 ## Start here in a fresh checkout
 
-**Handoff status, 9 December 2026.** The repository contains the local Python product and its test suite. The Worker, Turso migrations, refresh workflow, setup guide, hosted login, settings and MCP tools are planned deliverables. Check the checkout for later work before starting. Use this plan for hosted behavior, the [current architecture](ARCHITECTURE.md) for domain rules, and the [README](../README.md) for local entry points.
+**Build status, 9 December 2026.** Phases 0 to 5 are built and deployed at https://work-briefing.ahsan-khan.workers.dev. See [Build log](#build-log-9-december-2026) for what was verified live, how the build departs from this plan, and what needs the owner. Older status text below describes the plan as written before the build. Use this plan for hosted behavior, the [current architecture](ARCHITECTURE.md) for domain rules, and the [README](../README.md) for local entry points.
 
 1. Create a fresh Python 3.13 environment, install `requirements.txt`, and run `python -m unittest discover -s tests` from the repository root. Expect 144 passing tests. Start with these:
    - the fixture builders in [test_briefing.py](../tests/test_briefing.py)
@@ -484,6 +484,35 @@ A run moves from queued to dispatched, running, and a terminal state. Claims are
 - Whether the owner's Workspace admin accepts the web OAuth client.
 - Whether the client organization approves or blocks fine-grained GitHub tokens.
 - For someone else's fork: whether they must enable workflows by hand. GitHub documents only that scheduled workflows are off by default in forks. A manual enable is acceptable.
+
+## Build log, 9 December 2026
+
+**Deployed.** Worker `work-briefing` at https://work-briefing.ahsan-khan.workers.dev with a 15-minute Cron Trigger. Turso group `briefing` in `aws-ap-south-1` holds `wb-control` and one `wb-u-<id>` database per user. The project repository `ehsan18t/work-briefing` is public, runs `refresh.yml`, and is the owner's runner repository.
+
+**Verified live.**
+
+| Check | Result |
+| --- | --- |
+| Tenancy spike | A database-scoped token got HTTP 401 on the other database; the group token opened both; a guarded batch rolled back. |
+| `run_worker_first` wildcards | `/api/*`, `/auth/*`, `/mcp` reach the Worker; `/tasks` gets the SPA fallback. |
+| Owner import | 2,978 raw items, 41 transcripts, 19 tasks, 24 patch-log rows, as counted in the review. A second import wrote nothing. |
+| Website API, 26 cases | CSRF header required; idempotent add; stale revision returns 409 with the latest values; a second user gets 404 for the owner's task and has an independent `T-001`; MCP initialize, tools, edits and conflicts; the old bot key fails after rotation; the broker refuses a bad job key; invalid and stale settings are rejected. |
+| Ranking parity | 170 Python fixtures ranked identically by the Worker (`npm test`). |
+| Python suite | 144 original tests plus 23 hosted-job tests pass. |
+
+**Departures from the plan, and why.**
+
+- **The job runs the engine on a local copy.** `jobs/snapshot.py` copies the engine tables from Turso into SQLite, runs the unchanged engine, then writes back only changed rows. A column the website changed during the run keeps the website's value (three-way merge per column), a task ID the website took is renumbered, and ID counters only move forward. Every write is guarded by the run's claim generation and the Google connection generation. This keeps all 144 engine tests valid and needs no Python database driver: `jobs/hrana.py` speaks Turso's HTTP protocol with the standard library. Write-backs happen after sync, transcripts, each AI chunk and review, so an interrupted run resumes from the last checkpoint.
+- **Workspace databases are created by the Worker** on first sign-in, with the Turso platform token, for emails in the `ALLOWED_EMAILS` secret. The owner was provisioned by `python -m jobs.admin provision`, keyed by the work email in `config.yaml`. The database token is minted on **Reveal**.
+- **Secret names.** GitHub reserves the `GITHUB_` prefix, so the data token is `BRIEFING_GITHUB_TOKEN`, passed to the job as `GITHUB_TOKEN`.
+- **Backstop schedule.** `refresh.yml` runs every six hours but only claims a run the website queued and could not dispatch. It never starts a new one, so it spends no Gemini quota.
+- **Owner's dispatch token.** For now the owner's runner uses the owner's `gh` login token (classic, `repo` and `workflow`), as the owner approved. Replace it with a fine-grained token: Settings → Connections → Runner repository.
+
+**Needs the owner.**
+
+1. Sign in with the work Google account (the account in `config.yaml`), then **Settings → Connections → Connect Google**. This is also the first check of the web client's publishing status and the Workspace admin's acceptance. Signing in with another allowlisted account creates a separate, empty user.
+2. Replace the dispatch token with a fine-grained one.
+3. Optional: the backup bundle in `backups/` still holds the pre-rewrite history.
 
 ## Production, later
 

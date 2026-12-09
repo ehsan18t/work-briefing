@@ -12,6 +12,7 @@
       "schema/**",
       "!worker/src/migrations.gen.ts",
       "!worker/worker-configuration.d.ts",
+      "!worker/test/ranking.fixture.json",
       "!**/dist"
     ]
   },
