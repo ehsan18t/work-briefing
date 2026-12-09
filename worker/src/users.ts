@@ -73,7 +73,9 @@ async function platform(env: Env, method: string, path: string, body?: unknown):
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!res.ok) throw new HttpError(502, "turso", `Turso returned ${res.status}.`);
-  return (await res.json()) as Record<string, unknown>;
+  // Some calls, such as rotate, answer with an empty body.
+  const text = await res.text();
+  return (text ? JSON.parse(text) : {}) as Record<string, unknown>;
 }
 
 /** A token for one workspace database: what the user's runner repository stores. */
