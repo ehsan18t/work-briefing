@@ -313,6 +313,68 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(result.written["raw_items"], 450)
         self.assertEqual(self.remote.execute("SELECT count(*) AS n FROM raw_items")[0]["n"], 450)
 
+    def test_retry_after_chunk_conflict_does_not_duplicate_tasks(self):
+        self.remote.execute(
+            "INSERT INTO raw_items (source_key, source_type, item_timestamp, modified_token, payload_json, fetched_at) "
+            "VALUES ('chat:1', 'chat', 'x', 'x', '{}', 'x')"
+        )
+        self.remote.execute("INSERT INTO notes (id, type, title, first_seen) VALUES ('I-001', 'info', 'Old', 'x')")
+        snapshot.download(self.remote, self.local)
+        snapshot.copy(self.local, self.base)
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'New one', 'x', 'x')")
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-004', 'New two', 'x', 'x')")
+        self.local_exec("UPDATE sync_state SET value = '5' WHERE key = 'next_task_seq'")
+        self.local_exec("UPDATE notes SET title = 'Updated' WHERE id = 'I-001'")
+        self.local_exec("UPDATE raw_items SET processed = 1 WHERE source_key = 'chat:1'")
+        real_tx = self.remote.transaction
+        calls = 0
+
+        def conflict_on_second_chunk(stmts: Any, *a: Any, **k: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                # Website dismisses the note after chunk 1 already committed the new tasks.
+                self.remote.execute("UPDATE notes SET closed_at = 'now' WHERE id = 'I-001'")
+            return real_tx(stmts, *a, **k)
+
+        with mock.patch.object(snapshot, "CHUNK_STATEMENTS", 3), \
+                mock.patch.object(self.remote, "transaction", conflict_on_second_chunk):
+            result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(result.renumbered, [])
+        titles = [r["title"] for r in self.remote.execute("SELECT title FROM tasks ORDER BY id")]
+        self.assertEqual(titles, ["Review the plan", "Send the report", "New one", "New two"])
+        self.assertEqual(self.remote.execute("SELECT processed FROM raw_items WHERE source_key = 'chat:1'")[0]["processed"], 1)
+        self.assertEqual(self.remote.execute("SELECT closed_at FROM notes WHERE id = 'I-001'")[0]["closed_at"], "now")
+
+    def test_resent_committed_batch_does_not_duplicate_tasks(self):
+        self.remote.execute(
+            "INSERT INTO raw_items (source_key, source_type, item_timestamp, modified_token, payload_json, fetched_at) "
+            "VALUES ('chat:1', 'chat', 'x', 'x', '{}', 'x')"
+        )
+        snapshot.download(self.remote, self.local)
+        snapshot.copy(self.local, self.base)
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'From chat', 'x', 'x')")
+        self.local_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        self.local_exec("UPDATE raw_items SET processed = 1 WHERE source_key = 'chat:1'")
+        real_tx = self.remote.transaction
+        dropped = False
+
+        def lost_response_resend(stmts: Any, *a: Any, **k: Any) -> Any:
+            nonlocal dropped
+            if not dropped:
+                dropped = True
+                # First request commits on the server, response drops, Hrana._post resends the same batch.
+                real_tx(stmts, *a, **k)
+                return real_tx(stmts, *a, **k)
+            return real_tx(stmts, *a, **k)
+
+        with mock.patch.object(self.remote, "transaction", lost_response_resend):
+            result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(result.renumbered, [])
+        titles = [r["title"] for r in self.remote.execute("SELECT title FROM tasks ORDER BY id")]
+        self.assertEqual(titles, ["Review the plan", "Send the report", "From chat"])
+        self.assertEqual(self.remote.execute("SELECT processed FROM raw_items WHERE source_key = 'chat:1'")[0]["processed"], 1)
+
 
 class Claims(unittest.TestCase):
     def setUp(self):

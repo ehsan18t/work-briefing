@@ -17,7 +17,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | ID | Priority | Area | Title | Status |
 | --- | --- | --- | --- | --- |
 | [V-01](#v-01) | P1 | Write-back | A runner task can overwrite a task just added on the website or by the bot | Open |
-| [V-02/26](#v-0226) | P1 | Write-back | A retry after a partial write duplicates tasks | Open |
+| [V-02/26](#v-0226) | P1 | Write-back | A retry after a partial write duplicates tasks | Fixed |
 | [IMP-01](#imp-01) | P1 (admin only) | Import | Import into a populated workspace overwrites unrelated tasks | Open |
 | [V-03](#v-03) | P2 | Settings | The website accepts timezones the runner rejects | Open |
 | [V-06/07](#v-0607) | P2 | Public logs | Some runner output and errors escape quiet mode | Open |
@@ -386,3 +386,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | Date | IDs | Commit | Notes |
 | --- | --- | --- | --- |
 | 2026-12-09 | all | — | Findings checked against `75bb0c1` and recorded here. Nothing fixed yet. |
+| 2026-12-09 | V-02/26 | this commit | Skip renumbering in `_renumber_collisions` when the remote task row already matches the local row identically. |

@@ -114,14 +114,20 @@ def _seq(value: Any) -> int:
 
 def _renumber_collisions(remote: Hrana, local: sqlite3.Connection, base_ids: set[str], result: Result) -> None:
     """A task the website added during the run may have taken an ID this run also used."""
-    new_ids = [r[0] for r in local.execute("SELECT id FROM tasks") if r[0] not in base_ids]
-    if not new_ids:
+    pk, cols = _pk(local, "tasks")
+    local_rows = {k: row for k, row in _rows(local, "tasks", cols, pk).items() if k not in base_ids}
+    if not local_rows:
         return
-    taken: set[str] = set()
+    remote_rows: dict[str, dict[str, Any]] = {}
+    new_ids = list(local_rows)
     for i in range(0, len(new_ids), 200):
         part = new_ids[i:i + 200]
-        rows = remote.execute(f"SELECT id FROM tasks WHERE id IN ({', '.join('?' for _ in part)})", part)
-        taken |= {r["id"] for r in rows}
+        rows = remote.execute(
+            f'SELECT {_quoted(cols)} FROM tasks WHERE id IN ({", ".join("?" for _ in part)})', part
+        )
+        remote_rows |= {r["id"]: r for r in rows}
+    # An identical remote row is this run's own write from an earlier chunk or resent batch, not a clash.
+    taken = {tid for tid, row in remote_rows.items() if row != local_rows[tid]}
     if not taken:
         return
     remote_seq = remote.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'")
