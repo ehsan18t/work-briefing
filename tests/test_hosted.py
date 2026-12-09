@@ -713,6 +713,54 @@ class JobRun(unittest.TestCase):
         self.assertEqual((row["state"], ai["state"]), ("partial", "partial"))
         self.assertIn("1 chunk", ai["detail"])
 
+    def test_partly_rejected_ai_reply_is_reported_partial(self):
+        from core.llm import LLMResult
+
+        for n, text in ((1, "Can you send the budget today?"), (2, "Also review the vendor contract")):
+            self.remote.execute(
+                "INSERT INTO raw_items (source_key, source_type, thread_id, container, item_timestamp, "
+                "modified_token, payload_json, processed, fetched_at) "
+                "VALUES (?, 'chat', ?, 'Team (SPACE)', '2026-12-08T10:00:00+00:00', 'm', ?, 0, 'x')",
+                (f"chat:m{n}", f"t{n}", json.dumps({"sender": "Ana", "text": text, "channel_role": "work"})),
+            )
+
+        class SalvageClient:
+            def __init__(self, spec: Any, counter: Any):
+                self.spec = spec
+
+            def count_tokens(self, text: str) -> int:
+                return len(text) // 4
+
+            def generate(self, messages: Any, step: str = "", schema: Any = None) -> LLMResult:
+                import re
+
+                m = re.search(r'"batch_id":"([^"]+)"', messages[0][1])
+                if not m:
+                    return LLMResult('{"done":[],"still_open":[]}')
+                bid = m.group(1)
+                # c1 is valid; c2 has an invalid kind so salvage saves c1 and leaves c2 pending.
+                reply = {
+                    "batch_id": bid,
+                    "new_tasks": [
+                        {"kind": "task", "title": "Send the budget", "project": "General", "evidence": ["c1"]},
+                        {"kind": "bogus_kind", "title": "Bad entry", "project": "General", "evidence": ["c2"]},
+                    ],
+                }
+                return LLMResult(json.dumps(reply))
+
+        self.env["GEMINI_API_KEY"] = "test-key"
+        with mock.patch("core.llm.LLMClient", SalvageClient), \
+                mock.patch("app.review_open", lambda *a, **k: None):
+            code, _ = self.run_job(lambda db, config, **_: set())
+        self.assertEqual(code, 0)
+        row = self.run_row()
+        ai = json.loads(row["sources_json"])["ai"]
+        self.assertEqual((row["state"], ai["state"]), ("partial", "partial"))
+        self.assertIn("1 item", ai["detail"])
+        self.assertEqual([r["title"] for r in self.remote.execute("SELECT title FROM tasks")], ["Send the budget"])
+        raw = {r["source_key"]: r["processed"] for r in self.remote.execute("SELECT source_key, processed FROM raw_items")}
+        self.assertEqual(raw, {"chat:m1": 1, "chat:m2": 0})
+
     def test_an_exhausted_allowance_skips_the_model(self):
         from core.models import DailyLimitReached
 

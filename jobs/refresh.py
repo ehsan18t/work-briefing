@@ -437,11 +437,13 @@ class Job:
         return "partial" if failed or not self.ai_done else "succeeded"
 
     def pending(self, wdb: Any) -> int:
-        raw = sum(wdb.get_status_summary()["unprocessed_raw"].values())
+        summary = wdb.get_status_summary()
+        raw = sum(summary["unprocessed_raw"].values())
+        extracted = summary["transcripts_by_status"].get("extracted", 0)
         transcripts = len(wdb.get_pending_transcripts())
-        self.counts["pending_ai"] = raw
+        self.counts["pending_ai"] = raw + extracted
         self.counts["pending_transcripts"] = transcripts
-        return raw + transcripts
+        return raw + extracted + transcripts
 
     def extract(self, wdb: Any, config: dict[str, Any], fresh: set[str]) -> None:
         """Processes as much as today's model allowance permits, saving after every step.
@@ -535,6 +537,8 @@ class Job:
         problems = []
         if rejected:
             problems.append(f"{rejected} chunk(s) had no usable reply")
+        if self.counts["pending_ai"]:
+            problems.append(f"{self.counts['pending_ai']} item(s) still pending")
         if unfinished:
             problems.append(f"{unfinished} transcript(s) could not be extracted")
         if problems:

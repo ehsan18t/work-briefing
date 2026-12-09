@@ -23,7 +23,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | [V-06/07](#v-0607) | P2 | Public logs | Some runner output and errors escape quiet mode | Open |
 | [V-08](#v-08) | P2 | Snapshot | A task added during the download makes the refresh fail | Fixed |
 | [V-10](#v-10) | P2 | Discovery | GitHub with no repositories chosen can never list any | Fixed |
-| [V-11](#v-11) | P2 | AI | A partly rejected AI reply is reported as "ok" | Open |
+| [V-11](#v-11) | P2 | AI | A partly rejected AI reply is reported as "ok" | Fixed |
 | [V-12](#v-12) | P2 | Backfill | A source connected later misses the first-run backfill | Fixed |
 | [V-13](#v-13) | P2 | AI | A model outage retries every transcript; a chunk-size error fails the run | Fixed |
 | [V-15](#v-15) | P2 | Bot | Two simultaneous adds with the same `op_id`: one fails | Open |
@@ -394,3 +394,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | 2026-12-09 | V-29 | this commit | Guard `save_discovered` transactions with the run's claim guard, return `Listing(items, complete)` from `jobs.discover`, and skip deleting older options when capped. |
 | 2026-12-09 | V-12 | this commit | Use `initial_backfill_days` in `backfill_days` when any enabled cursor-based source (`gmail`, `chat`, `drive_transcripts`) has no `last_sync_*` cursor yet. |
 | 2026-12-09 | V-13 | this commit | Stop `extract_pending_transcripts` on model `RuntimeError` (keep skipping `TranscriptError`), and catch `chunk_budget` `ValueError` in `Job.extract` as a partial run with synced data kept. |
+| 2026-12-09 | V-11 | this commit | Count unprocessed raw items and unbundled extracted transcripts in `Job.pending`, and mark AI `partial` when any remain after normal extraction. |
