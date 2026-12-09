@@ -79,3 +79,5 @@ These came from a code review on 9 December 2026 and were confirmed bugs or gaps
 | F-10 | Discovery ignores the GitHub and Jira on/off switches, and stale options are never removed. | Medium | Fixed: discovery honours the switches; complete listings replace old ones |
 | F-11 | Database-token reveals mint non-expiring tokens with no single-token revocation. | Medium | Fixed: 90-day tokens, expiry warning, Revoke all (D-53) |
 | F-12 | A stale Settings tab could save one account's settings into another after switching accounts. | Low | Fixed: every request names the tab's account; other tabs reload on sign-out |
+
+The second review (swarm, 9 December 2026) found that F-01, F-03, F-09, F-11 and F-12 are only partly fixed. Its findings, with status and a work log, are in [REVIEW_FINDINGS.md](REVIEW_FINDINGS.md).
