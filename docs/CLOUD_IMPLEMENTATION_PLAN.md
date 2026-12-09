@@ -74,7 +74,8 @@ Every factual claim in the previous revision was checked against the repository 
    Running `app.py auto` against the owner's workspace performs a real refresh.
 2. Set up [the toolchain and commit checks](#toolchain-and-commit-checks) in phase 0. Then build the first local slice. It has two synthetic accounts with one manual task each, a Worker handler, a control database and two workspace databases. Exercise a browser edit, a bot read, a cross-account lookup and key rotation.
 3. Treat the behaviors in sections 1–7 as agreed. Names and file layout are proposed defaults. Update this file with completed phases, test commands and outstanding live checks.
-4. Local development uses provider fixtures, temporary SQLite files and a fake Gemini client. Hosted checks need Turso databases, a deployed Worker, the owner's repository with the refresh workflow, the intended MCP client and a registered Google OAuth callback. No second GitHub account is needed.
+4. Before building, check every credential listed in [CREDENTIALS_SETUP.md](CREDENTIALS_SETUP.md) with a read-only call, and report anything missing.
+5. Local development uses provider fixtures, temporary SQLite files and a fake Gemini client. Hosted checks need Turso databases, a deployed Worker, the owner's repository with the refresh workflow, the intended MCP client and a registered Google OAuth callback. No second GitHub account is needed.
 
 ## Decision guide
 

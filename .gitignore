@@ -14,3 +14,7 @@ workspace.db-*
 
 # Personal settings; copy config.example.yaml to create it
 config.yaml
+
+# Wrangler local state
+.wrangler/
+node_modules/
