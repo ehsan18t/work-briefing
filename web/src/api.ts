@@ -105,6 +105,7 @@ export const api = {
   refresh: (debug = false, backfill_days = 0) =>
     call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
   dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
+  reopenNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/reopen`, {}),
   logout: async () => {
     await call<Record<string, never>>("POST", "/auth/logout", {});
     localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));

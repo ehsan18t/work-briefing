@@ -99,11 +99,22 @@ export type Brief = {
   waiting_on_others: { id: string; title: string; who: string; due: string | null; link: string }[];
   /** Kept as knowledge, not tasks. Info stays until dismissed; the others for ranking.fyi_days. */
   notes: Record<NoteType, NoteView[]>;
+  /** Completed waiting/info/announcement/learning notes from the last 30 days (reopenable). */
+  closed_notes: ClosedNoteView[];
 };
 
 export const NOTE_TYPES = ["info", "announcement", "learning"] as const;
 export type NoteType = (typeof NOTE_TYPES)[number];
 export type NoteView = { id: string; type: NoteType; title: string; link: string; first_seen: string };
+export type ClosedNoteView = {
+  id: string;
+  type: NoteType | "waiting";
+  title: string;
+  who: string;
+  due: string | null;
+  link: string;
+  closed_at: string;
+};
 
 export type Evidence = {
   source: string;

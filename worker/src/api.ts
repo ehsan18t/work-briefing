@@ -5,7 +5,7 @@ import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
 import { cancelRun, connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
-import { addTask, brief, detail, dismissNote, editTask, loadSettings, search, setStatus } from "./tasks.ts";
+import { addTask, brief, detail, dismissNote, editTask, loadSettings, reopenNote, search, setStatus } from "./tasks.ts";
 import {
   disableBotKey,
   mintDatabaseToken,
@@ -20,7 +20,7 @@ import {
 const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
 const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
 const RUN_CANCEL = /^\/api\/runs\/([0-9a-f-]{36})\/cancel$/;
-const NOTE = /^\/api\/notes\/([FLWI]-\d{1,6})\/dismiss$/;
+const NOTE = /^\/api\/notes\/([FLWI]-\d{1,6})\/(dismiss|reopen)$/;
 
 async function sessionUser(req: Request, env: Env): Promise<User> {
   const user = await userBySession(env, cookies(req).get(SESSION_COOKIE) ?? "");
@@ -118,7 +118,8 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
 
   const n = NOTE.exec(path);
   if (n?.[1] && method === "POST") {
-    await dismissNote(ws, n[1], "web");
+    if (n[2] === "reopen") await reopenNote(ws, n[1], "web");
+    else await dismissNote(ws, n[1], "web");
     return json({ ok: true });
   }
 

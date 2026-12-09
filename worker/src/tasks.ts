@@ -3,6 +3,7 @@
 import { index, parse, type Query, score, trigrams } from "../../shared/search.ts";
 import {
   type Brief,
+  type ClosedNoteView,
   type Evidence,
   NOTE_TYPES,
   PRIORITY_LEVELS,
@@ -193,9 +194,10 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
   const today = dayIn(at, tz);
   const marks = ACTIVE.map(() => "?").join(", ");
   const fyiCutoff = new Date(at - settings.ranking.fyi_days * 86_400_000).toISOString();
+  const closedNoteCutoff = new Date(at - 30 * 86_400_000).toISOString();
   const calFrom = new Date(at - 24 * 3_600_000).toISOString();
   const calUntil = new Date(at + (UPCOMING_MEETING_DAYS + 1) * 86_400_000).toISOString();
-  const [active, closed, notes, fyi, calendar] = await ws.many([
+  const [active, closed, notes, fyi, calendar, closedNotes] = await ws.many([
     { sql: `SELECT * FROM tasks WHERE status IN (${marks})`, args: ACTIVE },
     {
       sql: "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?",
@@ -215,6 +217,12 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
             WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
             ORDER BY item_timestamp ASC LIMIT 120`,
       args: [calFrom, calUntil],
+    },
+    {
+      sql: `SELECT id, type, title, who, due, link, closed_at FROM notes
+            WHERE closed_at IS NOT NULL AND closed_at >= ?
+            ORDER BY closed_at DESC LIMIT 60`,
+      args: [closedNoteCutoff],
     },
   ]);
   const tiers = Object.fromEntries(TIERS.map((t) => [t, [] as { v: TaskView; r: Ranked }[]])) as Record<
@@ -256,15 +264,33 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
           .map((n) => ({ id: str(n.id), type, title: str(n.title), link: str(n.link), first_seen: str(n.first_seen) })),
       ]),
     ) as Brief["notes"],
+    closed_notes: (closedNotes ?? []).map((n) => ({
+      id: str(n.id),
+      type: str(n.type) as ClosedNoteView["type"],
+      title: str(n.title),
+      who: str(n.who),
+      due: n.due === null ? null : str(n.due),
+      link: str(n.link),
+      closed_at: str(n.closed_at),
+    })),
   };
 }
 
-/** Hides an info, announcement or learning note, or a promise from someone else. */
+/** Marks an info, announcement or learning note, or a promise from someone else, as completed. */
 export async function dismissNote(ws: Db, id: string, actor: Actor): Promise<void> {
   const res = await ws.tx([
     { sql: "UPDATE notes SET closed_at = ? WHERE id = ? AND closed_at IS NULL RETURNING id", args: [now(), id] },
   ]);
-  if (!res[0]?.length) throw new HttpError(404, "not_found", `Note ${id} was not found or is already dismissed.`);
+  if (!res[0]?.length) throw new HttpError(404, "not_found", `Note ${id} was not found or is already completed.`);
+  void actor;
+}
+
+/** Reopens a previously completed note or waiting-on-others item. */
+export async function reopenNote(ws: Db, id: string, actor: Actor): Promise<void> {
+  const res = await ws.tx([
+    { sql: "UPDATE notes SET closed_at = NULL WHERE id = ? AND closed_at IS NOT NULL RETURNING id", args: [id] },
+  ]);
+  if (!res[0]?.length) throw new HttpError(404, "not_found", `Note ${id} was not found or is already open.`);
   void actor;
 }
 

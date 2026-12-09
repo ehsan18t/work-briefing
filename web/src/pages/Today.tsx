@@ -5,6 +5,7 @@ import {
   Anchor,
   Badge,
   Button,
+  Checkbox,
   Chip,
   Group,
   Loader,
@@ -28,7 +29,6 @@ import {
   IconGitPullRequest,
   IconPlus,
   IconVideo,
-  IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -36,6 +36,7 @@ import dayjs from "dayjs";
 import { useMemo, useState } from "react";
 import {
   type Brief,
+  type ClosedNoteView,
   type NoteType,
   PRIORITY_LEVELS,
   type Priority,
@@ -802,7 +803,8 @@ export function TodayPage() {
               <Stack gap="md">
                 <WaitingOnOthers items={b.waiting_on_others} />
                 <Notes notes={b.notes} />
-                {waitingAndFyiCount === 0 && <EmptyBox message="No waiting items or FYI notes right now." />}
+                {waitingAndFyiCount === 0 && <EmptyBox message="No open waiting items or FYI notes right now." />}
+                <ClosedNotes items={b.closed_notes ?? []} />
               </Stack>
             </Tabs.Panel>
           </Tabs>
@@ -814,10 +816,11 @@ export function TodayPage() {
 
 function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
   const qc = useQueryClient();
-  const dismiss = useMutation({
+  const complete = useMutation({
     mutationFn: (id: string) => api.dismissNote(id),
+    onSuccess: (_d, id) => notifications.show({ message: `${id} marked completed` }),
     onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not dismissed", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
   });
   if (!items.length) return null;
   return (
@@ -830,30 +833,26 @@ function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
       </Group>
       {items.map((n) => (
         <Paper key={n.id} withBorder p="sm" radius="md">
-          <Group justify="space-between" wrap="nowrap" gap="xs">
-            <Text size="sm">
-              <b>{n.title}</b>
-              {n.who ? ` · ${n.who}` : ""}
-              {n.due ? ` · promised ${day(n.due)}` : ""}
-            </Text>
-            <Group gap={4} wrap="nowrap">
-              {n.link && (
-                <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer">
-                  source
-                </Anchor>
-              )}
-              <Tooltip label="Dismiss">
-                <ActionIcon
-                  size="sm"
-                  variant="subtle"
-                  color="gray"
-                  aria-label={`Dismiss ${n.id}`}
-                  onClick={() => dismiss.mutate(n.id)}
-                >
-                  <IconX size={14} />
-                </ActionIcon>
-              </Tooltip>
+          <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
+            <Group wrap="nowrap" gap="sm" align="flex-start" style={{ flex: 1, minWidth: 0 }}>
+              <Checkbox
+                mt={2}
+                aria-label={`Mark ${n.id} completed`}
+                checked={false}
+                disabled={complete.isPending}
+                onChange={() => complete.mutate(n.id)}
+              />
+              <Text size="sm">
+                <b>{n.title}</b>
+                {n.who ? ` · ${n.who}` : ""}
+                {n.due ? ` · promised ${day(n.due)}` : ""}
+              </Text>
             </Group>
+            {n.link && (
+              <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer" style={{ flexShrink: 0 }}>
+                source
+              </Anchor>
+            )}
           </Group>
         </Paper>
       ))}
@@ -862,17 +861,29 @@ function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
 }
 
 const NOTE_SECTIONS: { type: NoteType; title: string; help: string }[] = [
-  { type: "info", title: "Info", help: "Worth keeping up with. Not tasks: act on them if you need to, then dismiss." },
+  {
+    type: "info",
+    title: "Info",
+    help: "Worth keeping up with. Check off once handled — stays in Completed for 30 days.",
+  },
   { type: "announcement", title: "Worth knowing", help: "Recent decisions and changes." },
   { type: "learning", title: "Learning", help: "Shared articles, videos and tools." },
 ];
 
+const CLOSED_NOTE_TYPE_LABEL: Record<ClosedNoteView["type"], string> = {
+  waiting: "Waiting",
+  info: "Info",
+  announcement: "Worth knowing",
+  learning: "Learning",
+};
+
 function Notes({ notes }: { notes: Brief["notes"] }) {
   const qc = useQueryClient();
-  const dismiss = useMutation({
+  const complete = useMutation({
     mutationFn: (id: string) => api.dismissNote(id),
+    onSuccess: (_d, id) => notifications.show({ message: `${id} marked completed` }),
     onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not dismissed", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
   });
   const present = NOTE_SECTIONS.filter((s) => notes[s.type]?.length);
   if (!present.length) return null;
@@ -891,8 +902,15 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
           </Group>
           {notes[type].map((n) => (
             <Paper key={n.id} withBorder p="sm" radius="md">
-              <Group justify="space-between" wrap="nowrap" gap="xs">
-                <Text size="sm">
+              <Group wrap="nowrap" gap="sm" align="flex-start">
+                <Checkbox
+                  mt={2}
+                  aria-label={`Mark ${n.id} completed`}
+                  checked={false}
+                  disabled={complete.isPending}
+                  onChange={() => complete.mutate(n.id)}
+                />
+                <Text size="sm" style={{ flex: 1 }}>
                   {n.link ? (
                     <Anchor href={n.link} target="_blank" rel="noreferrer">
                       {n.title}
@@ -901,22 +919,73 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
                     n.title
                   )}
                 </Text>
-                <Tooltip label="Dismiss">
-                  <ActionIcon
-                    size="sm"
-                    variant="subtle"
-                    color="gray"
-                    aria-label={`Dismiss ${n.id}`}
-                    onClick={() => dismiss.mutate(n.id)}
-                  >
-                    <IconX size={14} />
-                  </ActionIcon>
-                </Tooltip>
               </Group>
             </Paper>
           ))}
         </Stack>
       ))}
     </Stack>
+  );
+}
+
+function ClosedNotes({ items }: { items: ClosedNoteView[] }) {
+  const qc = useQueryClient();
+  const reopen = useMutation({
+    mutationFn: (id: string) => api.reopenNote(id),
+    onSuccess: (_d, id) => notifications.show({ message: `${id} reopened` }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
+    onError: (err: Error) => notifications.show({ color: "red", title: "Not reopened", message: err.message }),
+  });
+  if (!items.length) return null;
+  return (
+    <Accordion variant="separated" defaultValue={null}>
+      <Accordion.Item value="closed">
+        <Accordion.Control>
+          <Group gap="xs">
+            <Text fw={600}>Completed (last 30 days)</Text>
+            <Badge size="sm" variant="light" color="gray">
+              {items.length}
+            </Badge>
+          </Group>
+        </Accordion.Control>
+        <Accordion.Panel>
+          <Stack gap="xs">
+            {items.map((n) => (
+              <Paper key={n.id} withBorder p="sm" radius="md">
+                <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
+                  <Group wrap="nowrap" gap="sm" align="flex-start" style={{ flex: 1, minWidth: 0 }}>
+                    <Checkbox
+                      mt={2}
+                      aria-label={`Reopen ${n.id}`}
+                      checked
+                      disabled={reopen.isPending}
+                      onChange={() => reopen.mutate(n.id)}
+                    />
+                    <Stack gap={2} style={{ minWidth: 0 }}>
+                      <Group gap={6} wrap="wrap">
+                        <Text size="sm" td="line-through" c="dimmed">
+                          {n.title}
+                        </Text>
+                        <Badge size="xs" variant="light" color="gray">
+                          {CLOSED_NOTE_TYPE_LABEL[n.type]}
+                        </Badge>
+                      </Group>
+                      <Text size="xs" c="dimmed">
+                        {[n.who, `completed ${day(n.closed_at)}`, n.id].filter(Boolean).join(" · ")}
+                      </Text>
+                    </Stack>
+                  </Group>
+                  {n.link && (
+                    <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer" style={{ flexShrink: 0 }}>
+                      source
+                    </Anchor>
+                  )}
+                </Group>
+              </Paper>
+            ))}
+          </Stack>
+        </Accordion.Panel>
+      </Accordion.Item>
+    </Accordion>
   );
 }
