@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
+import { HttpError } from "../src/http.ts";
 import { migrations } from "../src/migrations.gen.ts";
-import { addTask } from "../src/tasks.ts";
+import { addTask, setStatus } from "../src/tasks.ts";
 
 // In-memory SQLite workspace implementing the same Db.tx guard semantics as Turso Hrana.
 function workspace(): { db: Db; sql: DatabaseSync } {
@@ -80,4 +81,41 @@ test("simultaneous adds with the same op_id return the same task", async () => {
   assert.equal(second.id, first.id);
   const countAfter = sql.prepare("SELECT count(*) AS n FROM tasks").get() as { n: number };
   assert.equal(countAfter.n, 2);
+});
+
+test("stale complete and reopen return 409 with the latest task", async () => {
+  const { db } = workspace();
+  const created = await addTask(db, { title: "Ship release" }, "web");
+  assert.equal(created.revision, 1);
+
+  const done = await setStatus(db, created.id, 1, "complete", "web");
+  assert.equal(done.revision, 2);
+
+  await assert.rejects(setStatus(db, created.id, 1, "complete", "bot"), (err: unknown) => {
+    assert.ok(err instanceof HttpError);
+    assert.equal(err.status, 409);
+    assert.equal(err.code, "conflict");
+    const task = err.body?.task as { revision: number; status: string };
+    assert.equal(task.revision, 2);
+    assert.equal(task.status, "completed");
+    return true;
+  });
+
+  // Current revision on an already-closed task still returns 422.
+  await assert.rejects(
+    setStatus(db, created.id, 2, "complete", "bot"),
+    (err: unknown) => err instanceof HttpError && err.status === 422,
+  );
+
+  const reopened = await setStatus(db, created.id, 2, "reopen", "web");
+  assert.equal(reopened.revision, 3);
+
+  await assert.rejects(setStatus(db, created.id, 2, "reopen", "bot"), (err: unknown) => {
+    assert.ok(err instanceof HttpError);
+    assert.equal(err.status, 409);
+    const task = err.body?.task as { revision: number; status: string };
+    assert.equal(task.revision, 3);
+    assert.equal(task.status, "open");
+    return true;
+  });
 });

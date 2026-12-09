@@ -581,7 +581,14 @@ export async function setStatus(
   actor: Actor,
   outcome?: unknown,
 ): Promise<TaskView> {
+  if (typeof revision !== "number" || !Number.isInteger(revision))
+    throw new HttpError(422, "invalid", "revision is required: send the revision you last read.");
   const row = await current(ws, id);
+  if ((num(row.revision) || 1) !== revision) {
+    throw new HttpError(409, "conflict", "This task changed since you read it. Here are the latest values.", {
+      task: view(row),
+    });
+  }
   const status = str(row.status);
   if (action === "reopen") {
     if (!CLOSED.includes(status)) throw new HttpError(422, "invalid", `Task ${id} is not closed.`);
