@@ -7,6 +7,7 @@ import { CancelRunButton } from "../components/RunStatus";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
 
 const route = getRouteApi("/runs/$runId");
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/;
 
 const COUNT_LABEL: Record<string, string> = {
   backfill_days: "Backfill days",
@@ -93,7 +94,7 @@ export function RunPage() {
                           {...(s.state === "ok" ? { c: "dimmed" } : {})}
                           style={{ wordBreak: "break-word" }}
                         >
-                          {s.detail}
+                          {ISO_TIME.test(s.detail) ? `Read up to ${when(s.detail)}` : s.detail}
                         </Text>
                       </Table.Td>
                     </Table.Tr>
