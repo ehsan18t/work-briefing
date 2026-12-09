@@ -121,17 +121,27 @@ function SetupHints() {
 
 function SourceProblems() {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
-  const sources = me.data?.last_run?.sources ?? {};
-  const bad = Object.entries(sources).filter(([, s]) => !["ok", "off"].includes(s.state));
-  if (!bad.length) return null;
+  const run = me.data?.last_run;
+  const bad = Object.entries(run?.sources ?? {}).filter(([, s]) => !["ok", "off"].includes(s.state));
+  if (!run || !bad.length) return null;
   return (
-    <Group gap="xs">
+    <Stack gap={6}>
       {bad.map(([name, s]) => (
-        <Badge key={name} color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light" title={s.detail}>
-          {SOURCE_LABEL[name] ?? name}: {SOURCE_STATE[s.state]?.label ?? s.state}
-        </Badge>
+        <Group key={name} gap="xs" wrap="nowrap" align="flex-start">
+          <Badge color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light" style={{ flexShrink: 0 }}>
+            {SOURCE_LABEL[name] ?? name}: {SOURCE_STATE[s.state]?.label ?? s.state}
+          </Badge>
+          {s.detail && (
+            <Text size="xs" c="dimmed" lineClamp={2}>
+              {s.detail}
+            </Text>
+          )}
+        </Group>
       ))}
-    </Group>
+      <Anchor size="xs" renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: run.id }} />}>
+        See this refresh's details and log
+      </Anchor>
+    </Stack>
   );
 }
 

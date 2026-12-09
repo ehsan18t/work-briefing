@@ -31,7 +31,7 @@ import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import type { Option, Settings } from "../../../shared/types";
 import { ACTIVE_RUN, ApiError, api } from "../api";
@@ -870,7 +870,12 @@ function Connections() {
                 {runs.data.runs.map((r) => (
                   <Table.Tr key={r.id}>
                     <Table.Td>
-                      <Text size="sm">{when(r.created_at)}</Text>
+                      <Anchor
+                        size="sm"
+                        renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: r.id }} />}
+                      >
+                        {when(r.created_at)}
+                      </Anchor>
                       <Text size="xs" c="dimmed">
                         {r.trigger}
                         {r.debug ? " · debug" : ""}
@@ -880,11 +885,13 @@ function Connections() {
                       <Badge color={RUN_COLOR[r.state] ?? "gray"} variant="light">
                         {RUN_LABEL[r.state] ?? r.state}
                       </Badge>
-                      {r.log_url && (
-                        <Anchor ml="xs" size="xs" href={r.log_url} target="_blank" rel="noreferrer">
-                          log
-                        </Anchor>
-                      )}
+                      <Anchor
+                        ml="xs"
+                        size="xs"
+                        renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: r.id }} />}
+                      >
+                        details
+                      </Anchor>
                       {ACTIVE_RUN.includes(r.state) && <CancelRunButton id={r.id} />}
                       {r.problem && (
                         <Text size="xs" c="dimmed">

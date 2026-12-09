@@ -16,6 +16,8 @@ const LEASE_MS = 20 * 60_000;
 const START_TIMEOUT_MS = 30 * 60_000;
 const QUEUED_TIMEOUT_MS = 12 * 3_600_000;
 const ACTIVE = ["queued", "dispatched", "running"];
+const LIST_COLUMNS =
+  "id, trigger, state, debug, stage, problem, created_at, dispatched_at, claimed_at, finished_at, gh_run_url, backfill_days, sources_json, counts_json";
 
 function gh(token: string): Record<string, string> {
   return {
@@ -96,11 +98,15 @@ function runView(r: Row): RunView {
     backfill_days: num(r.backfill_days),
     sources: parse(r.sources_json, {}),
     counts: parse(r.counts_json, {}),
+    ...(typeof r.log === "string" ? { log: r.log } : {}),
   };
 }
 
 export async function latestRuns(ws: Db, limit = 10): Promise<RunView[]> {
-  return (await ws.all(`SELECT * FROM runs ORDER BY created_at DESC LIMIT ${Math.min(limit, 50)}`)).map(runView);
+  // The private log stays out of lists, which are polled; one run's page loads it.
+  return (await ws.all(`SELECT ${LIST_COLUMNS} FROM runs ORDER BY created_at DESC LIMIT ${Math.min(limit, 50)}`)).map(
+    runView,
+  );
 }
 
 export async function getRun(ws: Db, id: string): Promise<RunView> {

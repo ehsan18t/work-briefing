@@ -103,6 +103,8 @@ export type RunView = {
   backfill_days: number;
   sources: Record<string, SourceState>;
   counts: Record<string, number>;
+  /** The private run log: stage lines and trouble only. Only on a single run's request. */
+  log?: string;
 };
 
 export type Runner = { repo: string; status: string; checked_at: string; token_expires: string; default_branch: string };

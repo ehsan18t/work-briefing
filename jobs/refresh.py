@@ -43,12 +43,98 @@ class Stop(Exception):
         self.state, self.problem, self.category = state, problem, category
 
 
+# Engine output worth keeping in the private run log: trouble, not progress.
+_TROUBLE = re.compile(
+    r"error|fail|warn|retry|retrying|rejected|left for|skipp|unavailable|quota|limit|denied|refused|"
+    r"timeout|timed out|invalid|exception|traceback|http [45]\d\d|\b[45]\d\d\b",
+    re.IGNORECASE,
+)
+_SECRET_ENV = ("GITHUB_TOKEN", "JIRA_API_TOKEN", "GEMINI_API_KEY", "TURSO_AUTH_TOKEN", "BRIEFING_JOB_KEY")
+_SECRET_PARAM = re.compile(r"\b(key|token|access_token|refresh_token|sig)=[^&\s'\"]+", re.IGNORECASE)
+_BEARER = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
+LOG_HEAD, LOG_TAIL, LOG_LINE = 100, 200, 500
+LOG_KEEP_RUNS = 20
+
+
+def redact(text: str) -> str:
+    for name in _SECRET_ENV:
+        value = os.environ.get(name, "").strip()
+        if len(value) >= 8:
+            text = text.replace(value, "***")
+    return _BEARER.sub(r"\1 ***", _SECRET_PARAM.sub(r"\1=***", text))
+
+
+class RunLog:
+    """The private run log, saved on the run's row in the user's own database.
+
+    Stage lines and anything that looks like trouble; progress lines are dropped. It keeps the
+    first LOG_HEAD and last LOG_TAIL lines, so a long run stays one small row.
+    """
+
+    def __init__(self) -> None:
+        self.head: list[str] = []
+        self.tail: list[str] = []
+        self.skipped = 0
+        self.lock = threading.Lock()
+
+    def add(self, text: str) -> None:
+        text = redact(" ".join(str(text).split()))[:LOG_LINE]
+        if not text:
+            return
+        line = f"{datetime.now(timezone.utc):%H:%M:%S} {text}"
+        with self.lock:
+            if len(self.head) < LOG_HEAD:
+                self.head.append(line)
+                return
+            self.tail.append(line)
+            if len(self.tail) > LOG_TAIL:
+                self.tail.pop(0)
+                self.skipped += 1
+
+    def text(self) -> str:
+        with self.lock:
+            gap = [f"… {self.skipped} line(s) skipped …"] if self.skipped else []
+            return "\n".join(self.head + gap + self.tail)
+
+
+class _Sink(io.TextIOBase):
+    """Stands in for stdout and stderr: keeps trouble lines for the run log, optionally echoing."""
+
+    def __init__(self, log: RunLog, echo: Any = None):
+        self.log, self.echo, self.buf = log, echo, ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, s: str) -> int:
+        if self.echo is not None:
+            self.echo.write(s)
+        self.buf += s
+        *lines, self.buf = self.buf.split("\n")
+        for line in lines:
+            if _TROUBLE.search(line):
+                self.log.add(line)
+        return len(s)
+
+    def flush(self) -> None:
+        if self.echo is not None:
+            self.echo.flush()
+
+
 class Log:
     def __init__(self, debug: bool, out: Any = None):
         self.debug = debug
         self.out = out or sys.stdout
+        self.private = RunLog()
 
-    def event(self, **fields: Any) -> None:
+    def note(self, text: str) -> None:
+        """A line for the private run log only."""
+        self.private.add(text)
+
+    def event(self, detail: str = "", **fields: Any) -> None:
+        # The private log keeps the full values; the public line only allowlisted ones.
+        full = " ".join(f"{k}={fields[k]:.1f}" if isinstance(fields[k], float) else f"{k}={fields[k]}" for k in FIELDS if k in fields and k != "run")
+        self.private.add(f"{full}{' · ' + detail if detail else ''}")
         parts = []
         for key in FIELDS:
             if key not in fields:
@@ -65,16 +151,14 @@ class Log:
 
     @contextlib.contextmanager
     def engine(self) -> Iterator[None]:
-        """The engine prints titles and errors. Quiet mode swallows all of it, tracebacks included."""
-        if self.debug:
-            yield
-            return
+        """The engine prints titles and errors. Quiet mode keeps them off the public log: trouble
+        lines go only to the private run log. Debug mode also echoes everything publicly."""
         prev = logging.root.manager.disable
-        logging.disable(logging.CRITICAL)
+        if not self.debug:
+            logging.disable(logging.CRITICAL)
+        sink = _Sink(self.private, echo=self.out if self.debug else None)
         try:
-            with open(os.devnull, "w", encoding="utf-8") as sink, \
-                    contextlib.redirect_stdout(sink), \
-                    contextlib.redirect_stderr(sink):
+            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 yield
         finally:
             logging.disable(prev)
@@ -163,13 +247,20 @@ def claim(db: Hrana, run_id: str, debug: bool, only_queued: bool = False) -> tup
 
 
 class Heartbeat:
-    def __init__(self, db: Hrana, run_id: str, gen: int):
+    def __init__(self, db: Hrana, run_id: str, gen: int, log_text: Callable[[], str] | None = None):
         self.db, self.run_id, self.gen = db, run_id, gen
+        self.log_text = log_text
         self.stage = "starting"
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
     def stmt(self) -> tuple[str, list[Any]]:
+        # The private run log rides along with every heartbeat and checkpoint: no extra writes.
+        if self.log_text is not None:
+            return (
+                "UPDATE runs SET heartbeat_at = ?, stage = ?, log = ? WHERE id = ? AND claim_gen = ? AND state = 'running'",
+                [utc_now(), self.stage, self.log_text(), self.run_id, self.gen],
+            )
         return (
             "UPDATE runs SET heartbeat_at = ?, stage = ? WHERE id = ? AND claim_gen = ? AND state = 'running'",
             [utc_now(), self.stage, self.run_id, self.gen],
@@ -188,21 +279,41 @@ class Heartbeat:
         self._stop.set()
 
 
-def finish(db: Hrana, run_id: str, gen: int, state: str, problem: str, sources: dict[str, Any], counts: dict[str, Any]) -> None:
-    db.execute(
+def has_log_column(db: Hrana) -> bool:
+    """Migration 0006 adds runs.log; a workspace that has not had it yet gets no private log."""
+    try:
+        db.execute("SELECT log FROM runs LIMIT 0")
+        return True
+    except DatabaseError:
+        return False
+
+
+def finish(
+    db: Hrana, run_id: str, gen: int, state: str, problem: str, sources: dict[str, Any], counts: dict[str, Any],
+    log: str | None = None,
+) -> None:
+    stmts: list[tuple[str, Any]] = [(
         "UPDATE runs SET state = ?, problem = ?, finished_at = ?, stage = 'done', sources_json = ?, counts_json = ? "
         "WHERE id = ? AND claim_gen = ? AND state = 'running'",
         (state, problem[:300], utc_now(), json.dumps(sources), json.dumps(counts), run_id, gen),
-    )
+    )]
+    if log is not None:
+        # Saved even when the run was cancelled or expired meanwhile: it explains what happened.
+        stmts.append(("UPDATE runs SET log = ? WHERE id = ?", (log, run_id)))
+        stmts.append((
+            "UPDATE runs SET log = '' WHERE log <> '' AND id NOT IN (SELECT id FROM runs ORDER BY created_at DESC LIMIT ?)",
+            (LOG_KEEP_RUNS,),
+        ))
+    db.many(stmts)
 
 
 class Job:
-    def __init__(self, db: Hrana, run_id: str, gen: int, log: Log, workdir: Path):
+    def __init__(self, db: Hrana, run_id: str, gen: int, log: Log, workdir: Path, keep_log: bool = False):
         self.db, self.run_id, self.gen, self.log, self.work = db, run_id, gen, log, workdir
         self.sources: dict[str, dict[str, str]] = {}
         self.counts: dict[str, int] = {"written": 0, "kept_remote": 0}
         self.google_gen = 0
-        self.beat = Heartbeat(db, run_id, gen)
+        self.beat = Heartbeat(db, run_id, gen, log.private.text if keep_log else None)
         self.local = workdir / "workspace.db"
         self.base = workdir / "base.db"
         self.ai_done = True
@@ -363,7 +474,7 @@ class Job:
             else:
                 self.sources[name] = {"state": "ok", "detail": db.get_sync_value(f"source_ok:{name}") or ""}
         for name, info in self.sources.items():
-            self.log.event(run=self.run_id, stage="sync", source=name, state=info["state"])
+            self.log.event(run=self.run_id, stage="sync", source=name, state=info["state"], detail=info.get("detail", "") if info["state"] not in ("ok", "off") else "")
 
     def save_discovered(self, config: dict[str, Any]) -> None:
         from jobs.discover import KINDS, Listing, discover
@@ -537,7 +648,7 @@ class Job:
             # synced and extracted so far is kept; the rest stays pending for the next run.
             self.ai_done = False
             self.sources["ai"] = {"state": "failed", "detail": f"Model unavailable, the rest waits for the next run: {first_line(exc)[:150]}"}
-            self.log.event(run=self.run_id, stage="ai", state="failed", category="model_unavailable")
+            self.log.event(run=self.run_id, stage="ai", state="failed", category="model_unavailable", detail=str(exc))
             self.checkpoint("ai-stopped")
             self.pending(wdb)
             return
@@ -582,12 +693,13 @@ def _main(debug: bool, log: Log, started: float) -> int:
         return 0
     run_id, gen = claimed
     log.event(run=run_id, stage="claim", state="running", version=JOB_VERSION)
+    keep_log = has_log_column(db)
     if required > JOB_VERSION:
         finish(db, run_id, gen, "needs_update", "Update your fork (Sync fork on GitHub), then refresh again.", {}, {})
         log.event(run=run_id, stage="version", state="needs_update", category="outdated_fork")
         return 1
     with tempfile.TemporaryDirectory(prefix="briefing-") as tmp:
-        job = Job(db, run_id, gen, log, Path(tmp))
+        job = Job(db, run_id, gen, log, Path(tmp), keep_log)
         with job.beat:
             try:
                 state = job.run()
@@ -595,13 +707,15 @@ def _main(debug: bool, log: Log, started: float) -> int:
             except Exception as exc:
                 state = exc.state if isinstance(exc, Stop) else "failed"
                 problem = exc.problem if isinstance(exc, Stop) else first_line(exc)
-                log.event(run=run_id, stage=job.beat.stage, state=state, category=category(exc))
-                if debug:
+                log.event(run=run_id, stage=job.beat.stage, state=state, category=category(exc), detail=problem)
+                if not isinstance(exc, Stop):
                     import traceback
 
-                    traceback.print_exc()
+                    log.note("".join(traceback.format_exception(exc)[-6:]))
+                    if debug:
+                        traceback.print_exc()
         try:
-            finish(db, run_id, gen, state, problem, job.sources, job.counts)
+            finish(db, run_id, gen, state, problem, job.sources, job.counts, log.private.text() if keep_log else None)
         except Exception as exc:
             log.event(run=run_id, stage="finish", state="failed", category=category(exc))
             return 1

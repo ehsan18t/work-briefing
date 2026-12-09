@@ -734,6 +734,54 @@ class JobRun(unittest.TestCase):
         self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Synced")
         self.assertNotIn(SENTINEL, out)
 
+    def test_the_private_run_log_keeps_failures_not_progress(self):
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
+            print("[sync] gmail: 120 new message(s)")
+            print(f"       [github] HTTP 503, retrying in 5.0s... token=ghp_{SENTINEL}")
+            return set()
+
+        def outage(*_: Any, **__: Any) -> None:
+            raise RuntimeError(f"hydrogen: 503 UNAVAILABLE high demand {SENTINEL}")
+
+        self.env["GEMINI_API_KEY"] = "gemini-secret-value"
+        with mock.patch("app.extract_pending_transcripts", outage):
+            code, out = self.run_job(sync)
+        self.assertEqual(code, 0)
+        log = self.run_row()["log"]
+        self.assertIn("stage=claim", log)
+        self.assertIn("hydrogen: 503 UNAVAILABLE high demand", log)
+        self.assertIn("[github] HTTP 503, retrying", log)
+        self.assertIn("token=***", log)
+        self.assertNotIn("120 new message", log)  # progress, not trouble
+        self.assertNotIn(f"ghp_{SENTINEL}", log)
+        # The public output is unchanged: no details there.
+        self.assertNotIn("high demand", out)
+        self.assertNotIn(SENTINEL, out)
+
+    def test_the_private_log_is_capped_and_redacts_secrets(self):
+        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "AIzaSecretValue123"}):
+            private = refresh.RunLog()
+            for i in range(1000):
+                private.add(f"line {i} failed with AIzaSecretValue123 and Bearer abc.def")
+            text = private.text()
+        lines = text.splitlines()
+        self.assertEqual(len(lines), refresh.LOG_HEAD + refresh.LOG_TAIL + 1)
+        self.assertIn("700 line(s) skipped", text)
+        self.assertIn("line 999 failed", lines[-1])
+        self.assertNotIn("AIzaSecretValue123", text)
+        self.assertNotIn("abc.def", text)
+
+    def test_only_the_newest_runs_keep_their_log(self):
+        for i in range(refresh.LOG_KEEP_RUNS + 3):
+            self.remote.execute(
+                "INSERT INTO runs(id, trigger, state, created_at, log) VALUES (?, 'web', 'succeeded', ?, 'old log')",
+                (f"old-{i:02d}", f"2026-01-{i + 1:02d}T00:00:00Z"),
+            )
+        self.run_job(lambda db, config, **_: set())
+        kept = self.remote.execute("SELECT count(*) AS n FROM runs WHERE log <> ''")[0]["n"]
+        self.assertEqual(kept, refresh.LOG_KEEP_RUNS)
+        self.assertNotEqual(self.run_row()["log"], "")
+
     def test_model_outage_stops_after_first_transcript(self):
         for fid in ("tr-1", "tr-2", "tr-3"):
             self.remote.execute(

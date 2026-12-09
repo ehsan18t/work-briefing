@@ -11,6 +11,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { ApiError, api, bindAccount } from "./api";
+import { RunPage } from "./pages/Run";
 import { SettingsPage } from "./pages/Settings";
 import { TasksPage } from "./pages/Tasks";
 import { TodayPage } from "./pages/Today";
@@ -133,8 +134,10 @@ const settingsRoute = createRoute({
   component: SettingsPage,
 });
 
+const runRoute = createRoute({ getParentRoute: () => rootRoute, path: "/runs/$runId", component: RunPage });
+
 export const router = createRouter({
-  routeTree: rootRoute.addChildren([todayRoute, tasksRoute, settingsRoute]),
+  routeTree: rootRoute.addChildren([todayRoute, tasksRoute, settingsRoute, runRoute]),
   context: { queryClient: undefined as unknown as QueryClient },
   defaultPreload: "intent",
 });

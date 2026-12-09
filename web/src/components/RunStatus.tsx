@@ -2,6 +2,7 @@ import { Alert, Anchor, Badge, Button, Group, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPlayerStop, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { ACTIVE_RUN, api } from "../api";
 import { RUN_COLOR, RUN_LABEL, when } from "../format";
@@ -83,11 +84,12 @@ export function RunStatus() {
             <Text size="xs" c="dimmed">
               {active ? `since ${when(latest.created_at)}` : when(latest.finished_at || latest.created_at)}
             </Text>
-            {latest.log_url && (
-              <Anchor size="xs" href={latest.log_url} target="_blank" rel="noreferrer">
-                log
-              </Anchor>
-            )}
+            <Anchor
+              size="xs"
+              renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: latest.id }} />}
+            >
+              details
+            </Anchor>
             {active && <CancelRunButton id={latest.id} />}
           </Group>
         )}
