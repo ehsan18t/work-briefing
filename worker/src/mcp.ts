@@ -2,7 +2,17 @@
 // Authorization: Bearer <bot key>. Keys never travel in the URL.
 import { bearer, HttpError, json } from "./http.ts";
 import { getRun, latestRuns, requestRun } from "./runs.ts";
-import { addTask, brief, detail, editTask, loadSettings, search, setStatus, type TaskView } from "./tasks.ts";
+import {
+  addTask,
+  brief,
+  detail,
+  dismissNote,
+  editTask,
+  loadSettings,
+  search,
+  setStatus,
+  type TaskView,
+} from "./tasks.ts";
 import { userByKey, workspace } from "./users.ts";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -70,9 +80,15 @@ const TOOLS = [
     },
   })),
   {
+    name: "dismiss_note",
+    description: "Hide an info, announcement or learning note (IDs I-, F-, L-), or a promise from someone else (W-).",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
     name: "request_refresh",
-    description: "Start a refresh, or return the one already running.",
-    inputSchema: { type: "object", properties: {} },
+    description:
+      "Start a refresh, or return the one already running. backfill_days reads further back first (0 to 90).",
+    inputSchema: { type: "object", properties: { backfill_days: { type: "integer", minimum: 0, maximum: 90 } } },
   },
   {
     name: "get_refresh_status",
@@ -113,6 +129,7 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
         top: b.top.map(compact),
         tiers: Object.fromEntries(Object.entries(b.tiers).map(([k, v]) => [k, v.map(compact)])),
         waiting_on_others: b.waiting_on_others,
+        notes: b.notes,
       };
     }
     case "search_tasks": {
@@ -134,8 +151,14 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
       const action = name.replace("_task", "") as "complete" | "drop" | "reopen";
       return { task: compact(await setStatus(ws, id, args.revision, action, "bot", args.outcome)) };
     }
+    case "dismiss_note": {
+      if (!/^[FLWI]-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a note ID such as I-001.");
+      await dismissNote(ws, id, "bot");
+      return { ok: true, id };
+    }
     case "request_refresh": {
-      const { run } = await requestRun(env, user, "bot");
+      const days = typeof args.backfill_days === "number" ? args.backfill_days : 0;
+      const { run } = await requestRun(env, user, "bot", false, days);
       return { run };
     }
     case "get_refresh_status": {

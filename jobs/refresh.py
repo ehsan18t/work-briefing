@@ -23,7 +23,8 @@ from typing import Any, Callable, Iterator
 
 from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
-JOB_VERSION = 1
+JOB_VERSION = 2
+MAX_BACKFILL_DAYS = 90
 LEASE_MINUTES = 20
 HEARTBEAT_SECONDS = 60
 SOURCES = ("gmail", "calendar", "chat", "drive", "github", "jira")
@@ -193,6 +194,7 @@ class Job:
         self.local = workdir / "workspace.db"
         self.base = workdir / "base.db"
         self.ai_done = True
+        self.initial_days = 0
 
     def guard(self) -> tuple[str, list[Any]]:
         return (
@@ -235,7 +237,26 @@ class Job:
         rows = self.db.execute("SELECT data_json FROM settings WHERE id = 1")
         if not rows:
             raise Stop("failed", "Save your settings on the website before the first refresh.", "settings_missing")
-        return build_config(json.loads(rows[0]["data_json"]), self.work)
+        from jobs.settings import validate
+
+        settings = validate(json.loads(rows[0]["data_json"]))
+        self.initial_days = int(settings["collector"]["initial_backfill_days"])
+        return build_config(settings, self.work)
+
+    def backfill_days(self) -> int:
+        """Days to read back: asked for on the website or GitHub, or the first-run setting."""
+        rows = self.db.execute("SELECT backfill_days FROM runs WHERE id = ?", (self.run_id,))
+        days = int(rows[0]["backfill_days"] or 0) if rows else 0
+        if not days and env("BRIEFING_BACKFILL_DAYS").isdigit():
+            days = int(env("BRIEFING_BACKFILL_DAYS"))
+        if not days:
+            done = self.db.execute(
+                "SELECT 1 FROM runs WHERE state IN ('succeeded', 'partial') AND id <> ? LIMIT 1", (self.run_id,)
+            )
+            days = 0 if done else self.initial_days
+        days = max(0, min(days, MAX_BACKFILL_DAYS))
+        self.db.execute("UPDATE runs SET backfill_days = ? WHERE id = ? AND claim_gen = ?", (days, self.run_id, self.gen))
+        return days
 
     def connect_google(self, config: dict[str, Any]) -> None:
         from jobs.broker import Broker
@@ -335,9 +356,14 @@ class Job:
         if usage:
             (self.work / "llm_usage.json").write_text(usage, encoding="utf-8")
 
-        self.stage("sync")
+        days = self.backfill_days()
+        since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+        self.counts["backfill_days"] = days
+        self.stage("backfill" if days else "sync")
+        if days:
+            self.log.event(run=self.run_id, stage="backfill", items=days)
         with self.log.engine():
-            fresh = app.run_all_syncs(wdb, config)
+            fresh = app.run_all_syncs(wdb, config, since_dt=since)
             sync_structured(wdb, config, fresh)
         self.read_source_status(wdb, config)
         self.checkpoint("sync")

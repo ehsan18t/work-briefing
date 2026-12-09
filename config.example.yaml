@@ -102,11 +102,13 @@ chat:
   include_dms: true
   include_group_chats: true
   # Strict allowlist for named Spaces: ONLY spaces listed below are scanned.
-  # Run `python app.py list-spaces` to copy-paste your exact Space names into these 4 roles:
+  # Run `python app.py list-spaces` to copy-paste your exact Space names into these 5 roles:
   channels:
     work: ["Your Team Space"]
     general: ["General"]
     announcement: ["Announcements"]
+    # Knowledge to keep up with, never a task unless you are named
+    info: []
     learning: ["Learning"]
   user_name_overrides: {}
   thread_context_messages: 3

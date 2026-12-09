@@ -42,6 +42,8 @@ Press **Refresh now** on the Today page. The status shows *Waiting for GitHub*, 
 
 - **Every morning**, the website starts a refresh after your morning hour (Settings → Profile).
 - **From GitHub**, Actions → refresh → Run workflow also works. Leave the run ID empty.
+- **The first refresh reads back** 30 days by default (Settings → Sources → First refresh; 0 turns it off). Later refreshes read only what is new.
+- **To read back again**, use Settings → Connections → **Backfill now** with a number of days (up to 90), or the `backfill_days` field in GitHub's Run workflow form. A large backfill can use up the day's model quota; the rest is processed by later refreshes.
 - A scheduled backstop every six hours picks up a refresh the website queued but could not start. It never starts a new one.
 
 ## Debug logs

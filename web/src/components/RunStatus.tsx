@@ -25,7 +25,7 @@ export function useLatestRun() {
     last.current = latest?.state;
   }, [latest, qc]);
   const refresh = useMutation({
-    mutationFn: (debug: boolean) => api.refresh(debug),
+    mutationFn: (o: { debug?: boolean; backfillDays?: number }) => api.refresh(o.debug ?? false, o.backfillDays ?? 0),
     onSuccess: (d) => {
       qc.invalidateQueries({ queryKey: ["runs"] });
       if (!d.created) notifications.show({ message: "A refresh is already running." });
@@ -46,6 +46,7 @@ export function RunStatus() {
             <Badge color={RUN_COLOR[latest.state] ?? "gray"} variant="light">
               {RUN_LABEL[latest.state] ?? latest.state}
               {latest.debug ? " · debug" : ""}
+              {latest.backfill_days ? ` · ${latest.backfill_days}-day backfill` : ""}
             </Badge>
             <Text size="xs" c="dimmed">
               {active ? `since ${when(latest.created_at)}` : when(latest.finished_at || latest.created_at)}
@@ -62,7 +63,7 @@ export function RunStatus() {
           variant="light"
           leftSection={<IconRefresh size={16} />}
           loading={refresh.isPending || active}
-          onClick={() => refresh.mutate(false)}
+          onClick={() => refresh.mutate({})}
         >
           Refresh now
         </Button>

@@ -482,7 +482,7 @@ def cmd_close(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB)
 def cmd_reset_tasks(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
     chat_cfg = config.get("chat", {})
     channels = chat_cfg.get("channels") or {}
-    allowed_cnt = sum(len(channels.get(r) or []) for r in ("work", "general", "announcement", "learning"))
+    allowed_cnt = sum(len(channels.get(r) or []) for r in ("work", "general", "announcement", "info", "learning"))
 
     print("[reset-tasks] This will:")
     print("  1. Create a full SQLite backup in backups/")

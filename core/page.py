@@ -17,7 +17,7 @@ from core.structured import is_deadline_event, is_marker_event
 WAITING_SHOWN = 4
 TITLED_TICKETS, TICKET_TITLE_CHARS = 2, 80
 LABELS = {"reply": "REPLY", "review": "REVIEW", "rsvp": "RSVP", "qa": "QA", "task": "TASK"}
-_LINE_RE = re.compile(r"^\s*- \[([ xX])\] (.*) · ([TFLW]-\d+)\s*$")
+_LINE_RE = re.compile(r"^\s*- \[([ xX])\] (.*) · ([TFLWI]-\d+)\s*$")
 _BODY_RE = re.compile(
     r"^(?:(?:⇈ Highest|↑ High) · )?(?:\[[^\]]*\]\([^)]*\) · )?\*\*((?:\\.|[^\\])+?)\*\*(?: · (.*))?$"
 )
@@ -282,7 +282,7 @@ def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[
             "SELECT * FROM notes WHERE closed_at IS NULL AND (type = 'waiting' OR first_seen >= ?) "
             "ORDER BY first_seen DESC, id", (cutoff,)
         ).fetchall()]
-    by_type = {k: [n for n in notes if n["type"] == k] for k in ("waiting", "announcement", "learning")}
+    by_type = {k: [n for n in notes if n["type"] == k] for k in ("waiting", "announcement", "info", "learning")}
 
     def note_line(n: dict[str, Any]) -> None:
         bits = [f"**{esc(n['title'])}**", esc(n["who"])]
@@ -314,7 +314,7 @@ def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[
         fold("Later", len(ranked["later"]))
         _tier(page, db, ranked["later"], None, cfg, today, urls, about)
         page.add("</details>", "")
-    for kind, name in (("announcement", "Worth knowing"), ("learning", "Learning")):
+    for kind, name in (("announcement", "Worth knowing"), ("info", "Info"), ("learning", "Learning")):
         if by_type[kind]:
             fold(name, len(by_type[kind]))
             for n in by_type[kind]:
@@ -413,7 +413,7 @@ def read_feedback(
     changes: list[tuple[str, str, str]] = []
     warnings: list[str] = []
     # An ID anywhere keeps its line from counting as deleted, even when the line is malformed.
-    mentioned = set(re.findall(r"\b[TFLW]-\d{3,}\b", text))
+    mentioned = set(re.findall(r"\b[TFLWI]-\d{3,}\b", text))
     present = _page_items(text, lines)
     for item_id, (ticked, body) in present.items():
         shown = lines[item_id]

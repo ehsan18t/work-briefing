@@ -387,8 +387,8 @@ def check(
                 problem = f"{entry['id']} is tracked by code and cannot be resolved here."
             elif section == "resolved" and entry.get("outcome") not in ("done", "cancelled"):
                 problem = "outcome must be 'done' or 'cancelled'."
-            elif section == "fyi" and entry.get("type") not in ("announcement", "learning"):
-                problem = "type must be 'announcement' or 'learning'."
+            elif section == "fyi" and entry.get("type") not in ("announcement", "info", "learning"):
+                problem = "type must be 'announcement', 'info' or 'learning'."
             elif section == "waiting_on_others" and not (entry.get("who") and entry.get("what")):
                 problem = "who and what are required."
             elif section == "new_tasks" and entry["kind"] != "task" and _asked_by_me(db, names, entry["sources"]):
@@ -724,7 +724,7 @@ def apply(
             report.notes += 1
 
         for entry in good["fyi"]:
-            prefix = "L" if entry["type"] == "learning" else "F"
+            prefix = {"learning": "L", "info": "I"}.get(entry["type"], "F")
             url = str(entry.get("url") or "")
             link = url if url.startswith(("https://", "http://")) else note_links[entry["sources"][0]]
             note(prefix, entry["type"], str(entry["title"]).strip(), entry, "", link)

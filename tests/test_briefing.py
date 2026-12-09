@@ -510,6 +510,13 @@ class Replies(Base):
             ids = [r["id"] for r in c.execute("SELECT id FROM notes ORDER BY id")]
         self.assertEqual(ids, ["L-001", "W-001"])
 
+    def test_info_is_kept_as_a_note_not_a_task(self):
+        self.apply(fyi=[{"type": "info", "title": "Staging now resets nightly", "url": "", "evidence": ["c1", "c2"]}])
+        with self.db.connect() as c:
+            rows = [dict(r) for r in c.execute("SELECT id, type FROM notes")]
+        self.assertEqual(rows, [{"id": "I-001", "type": "info"}])
+        self.assertEqual(self.db.get_tasks(), [])
+
     def test_bad_note_url_is_not_linked(self):
         self.apply(fyi=[{"type": "learning", "title": "x", "url": "javascript:1", "evidence": ["c1", "c2"]}])
         with self.db.connect() as c:

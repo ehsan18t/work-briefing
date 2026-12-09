@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "defaults": {
     "user": {
       "name": "",
@@ -11,6 +11,9 @@
     "projects": [],
     "storage": {
       "completed_history_days": 30
+    },
+    "collector": {
+      "initial_backfill_days": 30
     },
     "llm": {
       "profile": "testing",
@@ -71,6 +74,7 @@
         "work": [],
         "general": [],
         "announcement": [],
+        "info": [],
         "learning": []
       },
       "user_name_overrides": {},
@@ -114,6 +118,7 @@
         "shorthand": { "type": "string", "max": 20 }
       }
     },
+    "collector.initial_backfill_days": { "type": "integer", "min": 0, "max": 90 },
     "storage.completed_history_days": { "type": "integer", "min": 1, "max": 365 },
     "llm.profile": { "type": "string", "min": 1, "max": 40 },
     "llm.max_validation_retries": { "type": "integer", "min": 0, "max": 5 },
@@ -143,6 +148,7 @@
     "chat.channels.work": { "type": "strings", "max": 100, "itemMax": 200 },
     "chat.channels.general": { "type": "strings", "max": 100, "itemMax": 200 },
     "chat.channels.announcement": { "type": "strings", "max": 100, "itemMax": 200 },
+    "chat.channels.info": { "type": "strings", "max": 100, "itemMax": 200 },
     "chat.channels.learning": { "type": "strings", "max": 100, "itemMax": 200 },
     "chat.user_name_overrides": { "type": "stringMap", "max": 200, "itemMax": 120 },
     "chat.thread_context_messages": { "type": "integer", "min": 0, "max": 20 },

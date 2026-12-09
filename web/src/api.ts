@@ -55,7 +55,9 @@ export const api = {
   databaseToken: () => call<{ url: string; token: string }>("POST", "/api/keys/database", {}),
   runs: () => call<{ runs: RunView[] }>("GET", "/api/runs"),
   run: (id: string) => call<{ run: RunView }>("GET", `/api/runs/${id}`),
-  refresh: (debug = false) => call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug }),
+  refresh: (debug = false, backfill_days = 0) =>
+    call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
+  dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
   logout: () => call<Record<string, never>>("POST", "/auth/logout", {}),
 };
 

@@ -1,5 +1,6 @@
 import {
   Accordion,
+  ActionIcon,
   Alert,
   Anchor,
   Badge,
@@ -11,14 +12,15 @@ import {
   Text,
   TextInput,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
-import { IconPlus } from "@tabler/icons-react";
+import { IconPlus, IconX } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import type { Tier } from "../../../shared/types";
+import type { Brief, NoteType, Tier } from "../../../shared/types";
 import { api } from "../api";
 import { RunStatus } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
@@ -212,8 +214,76 @@ export function TodayPage() {
               ))}
             </Stack>
           )}
+          <Notes notes={b.notes} />
         </>
       )}
     </Stack>
+  );
+}
+
+const NOTE_SECTIONS: { type: NoteType; title: string; help: string }[] = [
+  { type: "info", title: "Info", help: "Worth keeping up with. Not tasks: act on them if you need to, then dismiss." },
+  { type: "announcement", title: "Worth knowing", help: "Recent decisions and changes." },
+  { type: "learning", title: "Learning", help: "Shared articles, videos and tools." },
+];
+
+function Notes({ notes }: { notes: Brief["notes"] }) {
+  const qc = useQueryClient();
+  const dismiss = useMutation({
+    mutationFn: (id: string) => api.dismissNote(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
+    onError: (err: Error) => notifications.show({ color: "red", title: "Not dismissed", message: err.message }),
+  });
+  return (
+    <>
+      {NOTE_SECTIONS.map(({ type, title, help }) =>
+        notes[type].length ? (
+          <Stack gap="xs" key={type}>
+            <div>
+              <Group gap="xs">
+                <Title order={4}>{title}</Title>
+                <Badge size="sm" variant="light" color="gray">
+                  {notes[type].length}
+                </Badge>
+              </Group>
+              <Text size="xs" c="dimmed">
+                {help}
+              </Text>
+            </div>
+            {notes[type].map((n) => (
+              <Paper key={n.id} withBorder p="sm">
+                <Group justify="space-between" wrap="nowrap" gap="xs">
+                  <Text size="sm" style={{ minWidth: 0 }}>
+                    {n.title}
+                    <Text span size="xs" c="dimmed">
+                      {" "}
+                      · {day(n.first_seen)} · {n.id}
+                    </Text>
+                  </Text>
+                  <Group gap={4} wrap="nowrap">
+                    {n.link && (
+                      <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer">
+                        {type === "learning" ? "open" : "source"}
+                      </Anchor>
+                    )}
+                    <Tooltip label="Dismiss">
+                      <ActionIcon
+                        variant="subtle"
+                        color="gray"
+                        aria-label={`Dismiss ${n.id}`}
+                        loading={dismiss.isPending && dismiss.variables === n.id}
+                        onClick={() => dismiss.mutate(n.id)}
+                      >
+                        <IconX size={16} />
+                      </ActionIcon>
+                    </Tooltip>
+                  </Group>
+                </Group>
+              </Paper>
+            ))}
+          </Stack>
+        ) : null,
+      )}
+    </>
   );
 }

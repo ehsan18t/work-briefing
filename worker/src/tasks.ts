@@ -1,6 +1,6 @@
 // Task operations shared by the website and MCP. Every call is scoped to one workspace database.
 
-import type { Brief, Evidence, TaskView } from "../../shared/types.ts";
+import { type Brief, type Evidence, NOTE_TYPES, type TaskView } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { compareSort, dayIn, type Ranked, type RankTask, rankWithPlan, TIERS, type Tier } from "./ranking.ts";
@@ -95,7 +95,8 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
   const tz = settings.user.timezone;
   const today = dayIn(at, tz);
   const marks = ACTIVE.map(() => "?").join(", ");
-  const [active, closed, notes] = await ws.many([
+  const fyiCutoff = new Date(at - settings.ranking.fyi_days * 86_400_000).toISOString();
+  const [active, closed, notes, fyi] = await ws.many([
     { sql: `SELECT * FROM tasks WHERE status IN (${marks})`, args: ACTIVE },
     {
       sql: "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?",
@@ -103,6 +104,12 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
     },
     {
       sql: "SELECT id, title, who, due, link FROM notes WHERE closed_at IS NULL AND type = 'waiting' ORDER BY first_seen DESC LIMIT 20",
+    },
+    {
+      sql: `SELECT id, type, title, link, first_seen FROM notes WHERE closed_at IS NULL
+            AND (type = 'info' OR (type IN ('announcement', 'learning') AND first_seen >= ?))
+            ORDER BY first_seen DESC LIMIT 100`,
+      args: [fyiCutoff],
     },
   ]);
   const tiers = Object.fromEntries(TIERS.map((t) => [t, [] as { v: TaskView; r: Ranked }[]])) as Record<
@@ -135,7 +142,24 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
       due: n.due === null ? null : str(n.due),
       link: str(n.link),
     })),
+    notes: Object.fromEntries(
+      NOTE_TYPES.map((type) => [
+        type,
+        (fyi ?? [])
+          .filter((n) => str(n.type) === type)
+          .map((n) => ({ id: str(n.id), type, title: str(n.title), link: str(n.link), first_seen: str(n.first_seen) })),
+      ]),
+    ) as Brief["notes"],
   };
+}
+
+/** Hides an info, announcement or learning note, or a promise from someone else. */
+export async function dismissNote(ws: Db, id: string, actor: Actor): Promise<void> {
+  const res = await ws.tx([
+    { sql: "UPDATE notes SET closed_at = ? WHERE id = ? AND closed_at IS NULL RETURNING id", args: [now(), id] },
+  ]);
+  if (!res[0]?.length) throw new HttpError(404, "not_found", `Note ${id} was not found or is already dismissed.`);
+  void actor;
 }
 
 export async function search(

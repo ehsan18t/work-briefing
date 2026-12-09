@@ -11,6 +11,11 @@ on:
         required: false
         default: ""
         type: string
+      backfill_days:
+        description: "Read this many days back before processing (0 = only what is new)."
+        required: false
+        default: "0"
+        type: string
       debug:
         description: "Print debug logs for this run only. The log is public: use a test account."
         required: false
@@ -43,6 +48,7 @@ jobs:
       - run: python -m jobs.refresh
         env:
           BRIEFING_RUN_ID: ${{ inputs.run_id }}
+          BRIEFING_BACKFILL_DAYS: ${{ inputs.backfill_days }}
           BRIEFING_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
           BRIEFING_API_URL: ${{ secrets.BRIEFING_API_URL }}
           BRIEFING_JOB_KEY: ${{ secrets.BRIEFING_JOB_KEY }}

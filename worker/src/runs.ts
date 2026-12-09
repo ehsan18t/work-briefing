@@ -92,6 +92,7 @@ function runView(r: Row): RunView {
     claimed_at: str(r.claimed_at),
     finished_at: str(r.finished_at),
     log_url: str(r.gh_run_url),
+    backfill_days: num(r.backfill_days),
     sources: parse(r.sources_json, {}),
     counts: parse(r.counts_json, {}),
   };
@@ -128,6 +129,7 @@ export async function requestRun(
   user: User,
   trigger: "web" | "bot" | "schedule",
   debug = false,
+  backfillDays = 0,
 ): Promise<{ run: RunView; created: boolean }> {
   const ws = workspace(env, user);
   await expire(ws);
@@ -135,9 +137,9 @@ export async function requestRun(
   const id = crypto.randomUUID();
   // Insert only when no run is active, in one statement, so two requests cannot both start one.
   await ws.run(
-    `INSERT INTO runs(id, trigger, state, debug, created_at)
-     SELECT ?, ?, 'queued', ?, ? WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks}))`,
-    [id, trigger, debug ? 1 : 0, now(), ...ACTIVE],
+    `INSERT INTO runs(id, trigger, state, debug, created_at, backfill_days)
+     SELECT ?, ?, 'queued', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks}))`,
+    [id, trigger, debug ? 1 : 0, now(), Math.max(0, Math.min(Math.trunc(backfillDays), 90)), ...ACTIVE],
   );
   const active = await ws.one(`SELECT * FROM runs WHERE state IN (${marks}) ORDER BY created_at LIMIT 1`, ACTIVE);
   if (!active) throw new HttpError(500, "internal", "The run could not be queued.");

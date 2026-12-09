@@ -10,7 +10,7 @@ from googleapiclient.errors import HttpError
 from connectors.rate_limit import QuotaPacer, execute_with_retry
 from core.db import WorkspaceDB, utc_now_iso
 
-CHANNEL_ROLE_ORDER = ("work", "announcement", "learning", "general")
+CHANNEL_ROLE_ORDER = ("work", "announcement", "info", "learning", "general")
 
 
 def _to_rfc3339_z(dt: datetime) -> str:
@@ -37,7 +37,7 @@ def resolve_chat_role(
     """
     Resolves a Google Chat Space / DM / Group Chat to its configured role:
       - 'dm' / 'group' (controlled by include_dms / include_group_chats)
-      - 'work' / 'general' / 'announcement' / 'learning' (strict allowlist for Spaces)
+      - 'work' / 'general' / 'announcement' / 'info' / 'learning' (strict allowlist for Spaces)
       - None if the Space is NOT in the allowlist (skip scanning)
     Works on both live Chat API space dicts and stored SQLite `container` labels.
     """
@@ -218,7 +218,7 @@ def sync_chat(
 ) -> dict[str, int]:
     """
     Syncs DMs, Group Chats, and ONLY allowlisted Spaces (tagged with their role:
-    work | general | announcement | learning).
+    work | general | announcement | info | learning).
     """
     chat_cfg = config.get("chat", {})
     if not chat_cfg.get("enabled", True):

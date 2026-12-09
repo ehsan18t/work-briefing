@@ -15,8 +15,8 @@ INPUT
 
 WHAT COUNTS
 - A task is something a person asked of ME, assigned to me, or that I promised ("I'll send it"). A request to everyone counts only if it clearly includes me and names one of my projects or all projects.
-- `dm`, `group` and `work` channels: extract genuine asks and promises. `general` and `announcement`: only when I, one of my projects or "all projects" is named. `learning`: never a task unless someone names me.
-- Vulnerability, CVE and security broadcasts are NEVER tasks unless a person names me or one of my projects. Ignore them under `vulnerability`.
+- `dm`, `group` and `work` channels: extract genuine asks and promises. `general` and `announcement`: only when I, one of my projects or "all projects" is named. `info` and `learning`: never a task unless someone names me.
+- Vulnerability, CVE and security broadcasts are NEVER tasks unless a person names me or one of my projects. Keep one about a tool, library or system my projects use as `fyi` type `info`; ignore the rest under `vulnerability`.
 - Do NOT create tasks for things code tracks: calendar invites, Jira assignment notifications for tickets assigned to me, or GitHub review requests. Ignore those under `tracked_by_code`. A person asking me in words for something more IS a task.
 - Work that belongs to other people, chit-chat and thanks: ignore.
 
@@ -33,7 +33,7 @@ new_tasks — one entry per distinct ask
 updates — follow-ups on a task in `open_tasks` (reminder, new deadline, someone now waiting). Needs `id` and `evidence`; add only fields that changed. A general announcement that does not name that work is not an update to it: if it asks something of everyone including me, it is its own task. An ask that matches an open task is ALWAYS an update, never a new task, even in other words or another channel.
 resolved — a task whose messages prove it is finished (`done`) or no longer needed (`cancelled`). Needs `id`, `outcome`, `reason`, `evidence`. My own message saying it is done counts. Never resolve rows tracked by code. Doubt means no resolution.
 reopened — a task in `recently_closed` for which new messages ask for more work.
-fyi — decisions, announcements and changes I should know. `type`: `announcement` or `learning` (article, video or tool shared for work: include `url`. Jokes, games and memes are chatter). One short title each.
+fyi — decisions, announcements and changes I should know. `type`: `announcement` (a decision or change), `info` (knowledge to keep up to date with that may need action later: status updates, advisories, policies, release notes, how something now works; messages in `info` channels are usually this) or `learning` (article, video or tool shared for work: include `url`. Jokes, games and memes are chatter). One short title each.
 waiting_on_others — something a person promised ME personally or that I need to continue my own work. Not work teammates do for the team or for someone else. `who`, `what`, `due`, `evidence`.
 ignored — every remaining alias, under exactly one reason: `chatter`, `not_mine`, `automated`, `handled`, `vulnerability`, `tracked_by_code`.
 
@@ -99,7 +99,7 @@ _SECTIONS = {
     ),
     "reopened": _list_of({"id": _STR, "evidence": _STRS}, ["id", "evidence"]),
     "fyi": _list_of(
-        {"type": {"type": "string", "enum": ["announcement", "learning"]}, "title": _STR, "url": _STR, "evidence": _STRS},
+        {"type": {"type": "string", "enum": ["announcement", "info", "learning"]}, "title": _STR, "url": _STR, "evidence": _STRS},
         ["type", "title", "evidence"],
     ),
     "waiting_on_others": _list_of(

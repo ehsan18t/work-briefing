@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from datetime import datetime, timezone
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -291,7 +292,7 @@ class JobRun(unittest.TestCase):
         return self.remote.execute("SELECT * FROM runs WHERE id = ?", (self.run_id,))[0]
 
     def test_quiet_mode_prints_no_source_text_even_on_a_crash(self):
-        def sync(db: Any, config: Any) -> set[str]:
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
             print(f"[sync] gmail... {SENTINEL}")
             raise RuntimeError(f"provider said {SENTINEL}")
 
@@ -302,7 +303,7 @@ class JobRun(unittest.TestCase):
         self.assertEqual(self.run_row()["state"], "failed")
 
     def test_debug_mode_prints_engine_output_and_is_marked(self):
-        def sync(db: Any, config: Any) -> set[str]:
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
             print(f"[sync] {SENTINEL}")
             return set()
 
@@ -311,7 +312,7 @@ class JobRun(unittest.TestCase):
         self.assertEqual(self.run_row()["debug"], 1)
 
     def test_run_saves_tasks_and_reports_sources(self):
-        def sync(db: Any, config: Any) -> set[str]:
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
             with db.connect() as conn:
                 conn.execute(
                     "INSERT INTO tasks (id, title, created_at, updated_at) VALUES (?, ?, 'x', 'x')",
@@ -331,16 +332,49 @@ class JobRun(unittest.TestCase):
         self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Found by the run")
         self.assertNotIn("Found by the run", out)
 
+    def backfill_seen(self) -> list[Any]:
+        seen: list[Any] = []
+
+        def sync(db: Any, config: Any, since_dt: Any = None) -> set[str]:
+            seen.append(since_dt)
+            return set()
+
+        self.run_job(sync)
+        return seen
+
+    def test_first_run_reads_back_the_initial_backfill_days(self):
+        seen = self.backfill_seen()
+        self.assertIsNotNone(seen[0])
+        days = (datetime.now(timezone.utc) - seen[0]).days
+        self.assertIn(days, (29, 30))
+        self.assertEqual(self.run_row()["backfill_days"], 30)
+
+    def test_later_runs_read_only_what_is_new(self):
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'succeeded', 'x')")
+        self.assertEqual(self.backfill_seen(), [None])
+
+    def test_a_requested_backfill_is_used(self):
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'succeeded', 'x')")
+        self.remote.execute("UPDATE runs SET backfill_days = 7 WHERE id = ?", (self.run_id,))
+        seen = self.backfill_seen()
+        self.assertIn((datetime.now(timezone.utc) - seen[0]).days, (6, 7))
+
+    def test_initial_backfill_can_be_turned_off(self):
+        data = json.loads(self.remote.execute("SELECT data_json FROM settings")[0]["data_json"])
+        data["collector"]["initial_backfill_days"] = 0
+        self.remote.execute("UPDATE settings SET data_json = ?", (json.dumps(data),))
+        self.assertEqual(self.backfill_seen(), [None])
+
     def test_outdated_fork_writes_nothing_else(self):
         self.remote.execute("UPDATE meta SET value = '99' WHERE key = 'min_job_version'")
-        code, out = self.run_job(lambda db, config: set())
+        code, out = self.run_job(lambda db, config, **_: set())
         self.assertEqual(code, 1)
         self.assertEqual(self.run_row()["state"], "needs_update")
         self.assertEqual(self.remote.execute("SELECT count(*) AS n FROM tasks")[0]["n"], 0)
 
     def test_missing_settings_fail_with_a_clear_problem(self):
         self.remote.execute("DELETE FROM settings")
-        code, _ = self.run_job(lambda db, config: set())
+        code, _ = self.run_job(lambda db, config, **_: set())
         self.assertEqual(code, 1)
         self.assertIn("settings", self.run_row()["problem"].lower())
 
@@ -352,3 +386,18 @@ if __name__ == "__main__":
 def tearDownModule() -> None:
     for conn in OPEN:
         conn.close()
+
+
+class InfoRole(unittest.TestCase):
+    def test_info_spaces_resolve_to_the_info_role(self):
+        from connectors.chat import resolve_chat_role
+
+        cfg = {"channels": {"work": ["Team"], "info": ["Platform status"]}}
+        self.assertEqual(resolve_chat_role(cfg, space_type="SPACE", display_name="Platform status"), "info")
+        self.assertEqual(resolve_chat_role(cfg, space_type="SPACE", display_name="Team"), "work")
+        self.assertIsNone(resolve_chat_role(cfg, space_type="SPACE", display_name="Random"))
+
+    def test_info_channels_round_trip_through_settings(self):
+        s = validate({"chat": {"channels": {"info": ["Platform status"]}}})
+        self.assertEqual(build_config(s, "/tmp/w")["chat"]["channels"]["info"], ["Platform status"])
+        self.assertEqual(s["chat"]["channels"]["work"], [])

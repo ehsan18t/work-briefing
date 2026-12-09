@@ -39,6 +39,13 @@ import { useLatestRun } from "../components/RunStatus";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
 
 const route = getRouteApi("/settings");
+const ROLE_HELP: Record<string, string> = {
+  work: "Your team's spaces: asks and promises become tasks",
+  general: "Tasks only when you or your projects are named",
+  announcement: "Decisions and changes; tasks only when you or your projects are named",
+  info: "Knowledge to keep up with, such as status, advisories and release notes. Never a task unless you are named.",
+  learning: "Articles, videos and tools shared for work",
+};
 const TIMEZONES = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : ["UTC"];
 
 function Section({ title, children, description }: { title: string; description?: string; children: ReactNode }) {
@@ -243,6 +250,18 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
 
       <Tabs.Panel value="sources">
         <Stack>
+          <Section
+            title="First refresh"
+            description="How far back the first refresh reads. Use Backfill under Connections to read back again later."
+          >
+            <NumberInput
+              label="Read back (days)"
+              description="0 reads only what is new. Up to 90."
+              min={0}
+              max={90}
+              {...form.getInputProps("collector.initial_backfill_days")}
+            />
+          </Section>
           <Section title="Gmail">
             <Switch label="Read Gmail" {...form.getInputProps("gmail.enabled", { type: "checkbox" })} />
             <TextInput
@@ -280,10 +299,11 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               <Switch label="Group chats" {...form.getInputProps("chat.include_group_chats", { type: "checkbox" })} />
             </Group>
             <PickerButton state={spaces} label="List my spaces" />
-            {(["work", "general", "announcement", "learning"] as const).map((role) => (
+            {(["work", "general", "announcement", "info", "learning"] as const).map((role) => (
               <TagsInput
                 key={role}
                 label={`${role[0]?.toUpperCase()}${role.slice(1)} spaces`}
+                description={ROLE_HELP[role]}
                 data={(spaces.data?.options ?? []).map((o) => o.value)}
                 {...form.getInputProps(`chat.channels.${role}`)}
               />
@@ -521,6 +541,7 @@ function Connections() {
   const [repo, setRepo] = useState("");
   const [token, setToken] = useState("");
   const [debugOpen, setDebugOpen] = useState(false);
+  const [backfill, setBackfill] = useState(30);
   const onError = (err: Error) =>
     notifications.show({ color: "red", title: "Failed", message: err.message, autoClose: 10_000 });
   const done = () => qc.invalidateQueries({ queryKey: ["me"] });
@@ -722,11 +743,32 @@ function Connections() {
       </Section>
 
       <Section title="Runs" description="Recent refreshes and how each source went.">
-        <Group>
-          <Button variant="default" size="xs" onClick={() => setDebugOpen(true)}>
+        <Group align="flex-end">
+          <NumberInput
+            label="Backfill"
+            description="Read this many days back, then process"
+            min={1}
+            max={90}
+            w={200}
+            value={backfill}
+            onChange={(v) => setBackfill(typeof v === "number" ? v : 30)}
+          />
+          <Button
+            variant="light"
+            size="sm"
+            loading={refresh.isPending}
+            onClick={() => refresh.mutate({ backfillDays: backfill })}
+          >
+            Backfill now
+          </Button>
+          <Button variant="default" size="sm" onClick={() => setDebugOpen(true)}>
             Run once with debug logs
           </Button>
         </Group>
+        <Text size="xs" c="dimmed">
+          A backfill reads every source from that day on. Model quota caps how much is processed per day; the rest waits
+          for the next refresh.
+        </Text>
         <Modal opened={debugOpen} onClose={() => setDebugOpen(false)} title="Run once with debug logs">
           <Stack>
             <Alert color="red">
@@ -736,7 +778,7 @@ function Connections() {
             <Button
               color="red"
               onClick={() => {
-                refresh.mutate(true);
+                refresh.mutate({ debug: true });
                 setDebugOpen(false);
               }}
             >

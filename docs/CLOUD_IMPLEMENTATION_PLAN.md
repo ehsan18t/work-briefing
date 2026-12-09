@@ -258,7 +258,7 @@ Derive the user only from a verified session, an MCP key, or a job key. Never ac
 | `projects`: name, shorthand | **Projects** list | Feeds repository and Jira project mapping. |
 | `gmail`: enabled, exclude query, ignored senders, max body characters, units per minute | **Sources → Gmail** | |
 | `calendar`: enabled, calendar IDs, lookback and lookahead days | **Sources → Calendar** | Calendar picker listed live by the Worker with the user's Google grant. |
-| `chat`: enabled, DMs, group chats, the four channel roles, name overrides, thread context | **Sources → Chat** | Space picker listed live by the Worker. This replaces `app.py list-spaces`. |
+| `chat`: enabled, DMs, group chats, the five channel roles (work, general, announcement, info, learning), name overrides, thread context | **Sources → Chat** | Space picker listed live by the Worker. This replaces `app.py list-spaces`. |
 | `drive_transcripts`: enabled, calendar attachments, folder IDs, title and exclude keywords, minimum characters | **Sources → Meeting notes** | Folder picker listed live by the Worker. |
 | `github`: enabled, username, lookback, review checks, repositories with project | **Sources → GitHub** | The token lives in the runner, so the website cannot list repositories live. Each run saves the repositories the token can see as **discovered options**, which become a picker. Typed entries are validated on the next run. |
 | `jira`: enabled, site URL, email, project keys, handed-off statuses, lookback | **Sources → Jira** | Projects and statuses become discovered options in the same way. |
@@ -510,6 +510,12 @@ A run moves from queued to dispatched, running, and a terminal state. Claims are
 - **Secret names.** GitHub reserves the `GITHUB_` prefix, so the data token is `BRIEFING_GITHUB_TOKEN`, passed to the job as `GITHUB_TOKEN`.
 - **Backstop schedule.** `refresh.yml` runs every six hours but only claims a run the website queued and could not dispatch. It never starts a new one, so it spends no Gemini quota.
 - **Owner's dispatch token.** For now the owner's runner uses the owner's `gh` login token (classic, `repo` and `workflow`), as the owner approved. Replace it with a fine-grained token: Settings → Connections → Runner repository.
+
+**Added after the first build.**
+
+- **Pre-fill (backfill).** `collector.initial_backfill_days` (default 30, up to 90, 0 = off) makes a user's first refresh read that far back, as `app.py backfill` does locally. **Backfill now** on the website, `backfill_days` on the bot's `request_refresh`, and the workflow's `backfill_days` input do the same on demand. The run records the days it used.
+- **Info category.** A fifth chat role, `info`, and a fyi note type, `info` (IDs `I-001`): knowledge to keep up with, such as status updates, advisories, policies and release notes, that may need action later but is never a task unless someone names the user. Security advisories about tools the user's projects use become info notes instead of being ignored. Info notes stay on the Today page until dismissed; announcements and learning notes show for `ranking.fyi_days`. Notes can be dismissed on the website or with the bot's `dismiss_note`.
+- **Job version 2.** Migration `0003_backfill.sql` raises `min_job_version` to 2, because older jobs reject the new settings. Forks see "Update your fork" until they sync.
 
 **Needs the owner.**
 

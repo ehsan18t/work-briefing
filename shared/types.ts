@@ -8,7 +8,7 @@ export type Settings = Omit<Defaults, "projects" | "github" | "chat"> & {
   projects: { name: string; shorthand: string }[];
   github: Omit<Defaults["github"], "repos"> & { repos: { repo: string; project: string }[] };
   chat: Omit<Defaults["chat"], "channels" | "user_name_overrides"> & {
-    channels: Record<"work" | "general" | "announcement" | "learning", string[]>;
+    channels: Record<"work" | "general" | "announcement" | "info" | "learning", string[]>;
     user_name_overrides: Record<string, string>;
   };
 };
@@ -62,7 +62,13 @@ export type Brief = {
   tiers: Record<Tier, TaskView[]>;
   counts: { open: number; overdue: number; closed_today: number };
   waiting_on_others: { id: string; title: string; who: string; due: string | null; link: string }[];
+  /** Kept as knowledge, not tasks. Info stays until dismissed; the others for ranking.fyi_days. */
+  notes: Record<NoteType, NoteView[]>;
 };
+
+export const NOTE_TYPES = ["info", "announcement", "learning"] as const;
+export type NoteType = (typeof NOTE_TYPES)[number];
+export type NoteView = { id: string; type: NoteType; title: string; link: string; first_seen: string };
 
 export type Evidence = {
   source: string;
@@ -94,6 +100,7 @@ export type RunView = {
   claimed_at: string;
   finished_at: string;
   log_url: string;
+  backfill_days: number;
   sources: Record<string, SourceState>;
   counts: Record<string, number>;
 };

@@ -5,11 +5,12 @@ import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
 import { connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
-import { addTask, brief, detail, editTask, loadSettings, search, setStatus } from "./tasks.ts";
+import { addTask, brief, detail, dismissNote, editTask, loadSettings, search, setStatus } from "./tasks.ts";
 import { control, mintDatabaseToken, now, rotateKey, type User, userByKey, userBySession, workspace } from "./users.ts";
 
 const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
 const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
+const NOTE = /^\/api\/notes\/([FLWI]-\d{1,6})\/dismiss$/;
 
 async function sessionUser(req: Request, env: Env): Promise<User> {
   const user = await userBySession(env, cookies(req).get(SESSION_COOKIE) ?? "");
@@ -92,6 +93,12 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     }
   }
 
+  const n = NOTE.exec(path);
+  if (n?.[1] && method === "POST") {
+    await dismissNote(ws, n[1], "web");
+    return json({ ok: true });
+  }
+
   if (path === "/api/settings" && method === "GET") {
     const s = await loadSettings(ws);
     return json({ settings: s.settings, version: s.version, updated_at: s.updated_at, defaults: DEFAULTS });
@@ -165,8 +172,11 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
 
   if (path === "/api/runs" && method === "GET") return json({ runs: await latestRuns(ws, 10) });
   if (path === "/api/runs" && method === "POST") {
-    const b = await body<{ debug?: unknown }>(req);
-    const { run, created } = await requestRun(env, user, "web", b.debug === true);
+    const b = await body<{ debug?: unknown; backfill_days?: unknown }>(req);
+    const days = b.backfill_days ?? 0;
+    if (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > 90)
+      throw new HttpError(422, "invalid", "backfill_days must be a whole number from 0 to 90.");
+    const { run, created } = await requestRun(env, user, "web", b.debug === true, days);
     return json({ run, created }, 202);
   }
   const r = RUN.exec(path);
