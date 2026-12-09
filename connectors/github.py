@@ -278,7 +278,9 @@ def sync_github(
                             if reviewed != "none":
                                 prior_review = reviewed
                     except Exception as exc:
-                        print(f"       [github] ERROR reading reviews of {repo_full}#{num}: {exc}")
+                        pr_date = updated_at[:10] if updated_at else ""
+                        tag = f"[{pr_date}] {repo_full}#{num}" if pr_date else f"{repo_full}#{num}"
+                        print(f"       [github] ERROR reading reviews of {tag}: {exc}")
                         stats["complete"] = False
 
                 # Only a new request may reopen a review I closed, never a rename or a new reviewer.
@@ -287,7 +289,9 @@ def sync_github(
                     try:
                         request_at = _my_request_time(repo_full, num, username, token, pacer) or request_at
                     except Exception as exc:
-                        print(f"       [github] ERROR reading the timeline of {repo_full}#{num}: {exc}")
+                        pr_date = updated_at[:10] if updated_at else ""
+                        tag = f"[{pr_date}] {repo_full}#{num}" if pr_date else f"{repo_full}#{num}"
+                        print(f"       [github] ERROR reading the timeline of {tag}: {exc}")
 
                 payload: dict[str, Any] = {
                     "repo": repo_full,

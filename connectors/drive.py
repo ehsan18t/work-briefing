@@ -8,6 +8,7 @@ from typing import Any
 from googleapiclient.errors import HttpError
 
 from connectors.rate_limit import QuotaPacer, execute_with_retry
+from core import localtime
 from core.db import WorkspaceDB
 
 DOC_MIME = "application/vnd.google-apps.document"
@@ -271,6 +272,41 @@ def _export_doc_as_markdown(
     return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
 
 
+def _format_when(value: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    if len(raw) == 10:
+        return raw
+    try:
+        return localtime.local_minute(raw)
+    except ValueError:
+        return raw[:10]
+
+
+def _describe_doc(
+    doc_id: str,
+    title: str = "",
+    *,
+    cal_info: dict[str, str] | None = None,
+    modified_time: str = "",
+) -> str:
+    info = cal_info or {}
+    doc_title = (title or info.get("doc_title") or "").strip()
+    event_title = (info.get("event_title") or "").strip()
+    when = _format_when(info.get("event_start") or modified_time)
+
+    name = doc_title or event_title or doc_id
+    parts: list[str] = []
+    if when:
+        parts.append(f"[{when}]")
+    parts.append(f'"{name}"')
+    if event_title and event_title.lower() not in name.lower():
+        parts.append(f'from event "{event_title}"')
+    parts.append(f"({doc_id})")
+    return " ".join(parts)
+
+
 def sync_drive_transcripts(
     drive_service: Any,
     docs_service: Any | None,
@@ -352,10 +388,15 @@ def sync_drive_transcripts(
         )
 
     if cfg.get("include_calendar_attachments", True) and calendar_doc_meta:
-        for doc_id, cal_info in calendar_doc_meta.items():
+        ordered_docs = sorted(
+            calendar_doc_meta.items(),
+            key=lambda kv: kv[1].get("event_start", ""),
+            reverse=True,
+        )
+        for doc_id, cal_info in ordered_docs:
             if doc_id in candidates:
                 continue
-            label = cal_info.get("doc_title") or cal_info.get("event_title") or doc_id
+            desc = _describe_doc(doc_id, cal_info=cal_info)
             try:
                 meta = execute_with_retry(
                     lambda did=doc_id: drive_service.files()
@@ -379,11 +420,11 @@ def sync_drive_transcripts(
                 status = getattr(exc.resp, "status", None)
                 if status in (403, 404):
                     inaccessible_notices.append(
-                        f'"{label}" ({doc_id}): not shared with your account or deleted (HTTP {status})'
+                        f"{desc}: not shared with your account or deleted (HTTP {status})"
                     )
                 else:
                     read_failed = True
-                    print(f"       [drive] ERROR checking Calendar Doc '{label}' ({doc_id}): {exc}")
+                    print(f"       [drive] ERROR checking Calendar Doc {desc}: {exc}")
 
     stats: dict[str, Any] = {
         "inserted": 0, "updated": 0, "unchanged": 0,
@@ -394,6 +435,8 @@ def sync_drive_transcripts(
     for file_id, meta in candidates.items():
         title = meta.get("name", "Untitled Doc")
         modified_time = meta.get("modifiedTime", "")
+        cal_info = (calendar_doc_meta or {}).get(file_id)
+        desc = _describe_doc(file_id, title, cal_info=cal_info, modified_time=modified_time)
 
         if is_excluded_title(title, excluded_titles):
             continue
@@ -408,11 +451,11 @@ def sync_drive_transcripts(
         except HttpError as exc:
             status = getattr(exc.resp, "status", None)
             if status in (403, 404):
-                inaccessible_notices.append(f'"{title}" ({file_id}): export blocked (HTTP {status})')
+                inaccessible_notices.append(f"{desc}: export blocked (HTTP {status})")
                 stats["inaccessible"] += 1
             else:
                 read_failed = True
-                print(f"       [drive] ERROR exporting '{title}' ({file_id}): {exc}")
+                print(f"       [drive] ERROR exporting {desc}: {exc}")
             continue
 
         save_transcript_markdown_file(
@@ -437,7 +480,7 @@ def sync_drive_transcripts(
         stats[res] += 1
         if initial_status == "auto_skipped":
             stats["auto_skipped"] += 1
-            auto_skipped_notices.append(f'"{title}" ({file_id}) -> {reason}')
+            auto_skipped_notices.append(f"skipped {desc}: {reason}")
 
     # Advancing past a failed read would lose its document for good.
     if update_watermark and not read_failed:

@@ -172,7 +172,7 @@ def sync_calendar(
                             {
                                 "event_title": title,
                                 "doc_title": doc_title,
-                                "event_start": start_str[:10],
+                                "event_start": start_str,
                             },
                         )
 

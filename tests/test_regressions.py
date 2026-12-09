@@ -675,6 +675,33 @@ class IngestionAndPromptFixes(Base):
         with self.db.connect() as conn:
             self.assertIsNotNone(conn.execute("SELECT closed_at FROM notes WHERE id = 'W-001'").fetchone()[0])
 
+    def test_drive_log_description_includes_event_date_and_name(self):
+        from connectors.drive import _describe_doc
+
+        localtime.set_timezone("UTC")
+        desc = _describe_doc(
+            "doc123",
+            cal_info={
+                "doc_title": "Notes by Gemini",
+                "event_title": "Sprint Standup",
+                "event_start": "2026-12-08T10:30:00Z",
+            },
+        )
+        self.assertEqual(desc, '[2026-12-08 10:30] "Notes by Gemini" from event "Sprint Standup" (doc123)')
+
+        same = _describe_doc(
+            "doc456",
+            cal_info={
+                "doc_title": "Notes - Sprint Standup",
+                "event_title": "Sprint Standup",
+                "event_start": "2026-12-08",
+            },
+        )
+        self.assertEqual(same, '[2026-12-08] "Notes - Sprint Standup" (doc456)')
+
+        drive_only = _describe_doc("doc789", "Design Review", modified_time="2026-12-07T14:05:00Z")
+        self.assertEqual(drive_only, '[2026-12-07 14:05] "Design Review" (doc789)')
+
 
 del Base
 

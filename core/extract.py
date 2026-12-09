@@ -256,7 +256,10 @@ def fit_chunk(
         elif about_tokens:
             about_tokens = 0
         else:
-            print("       [chunk] One item alone exceeds the input budget, sending it anyway.")
+            g = clusters[0][0]
+            item_day = g.items[0].timestamp[:10] if g.items else ""
+            desc = f"[{item_day}] {g.header}" if item_day else g.header
+            print(f"       [chunk] Warning: one item alone exceeds the input budget, sending it anyway: {desc}")
             break
     with db.connect() as conn:
         conn.execute(
