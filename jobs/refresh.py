@@ -350,7 +350,7 @@ class Job:
             self.log.event(run=self.run_id, stage="sync", source=name, state=info["state"])
 
     def save_discovered(self, config: dict[str, Any]) -> None:
-        from jobs.discover import KINDS, discover
+        from jobs.discover import KINDS, Listing, discover
 
         enabled = self.discover_sources or {
             source: bool((config.get(source) or {}).get("enabled")) for source in KINDS
@@ -366,17 +366,21 @@ class Job:
         for source, kinds in KINDS.items():
             if not enabled.get(source, False):
                 stmts += [("DELETE FROM discovered_options WHERE kind = ?", [k]) for k in kinds]
-        for kind, values in found.items():
+        for kind, entry in found.items():
+            values, complete = (entry.items, entry.complete) if isinstance(entry, Listing) else (entry, True)
+            capped = not complete or len(values) > 500
             for value, label in values[:500]:
                 stmts.append((
                     "INSERT INTO discovered_options(kind, value, label, found_at, run_id) VALUES (?, ?, ?, ?, ?) "
                     "ON CONFLICT(kind, value) DO UPDATE SET label = excluded.label, found_at = excluded.found_at, run_id = excluded.run_id",
                     [kind, value, label[:200], now, self.run_id],
                 ))
-            # A complete listing replaces the old one: entries it no longer contains are gone.
-            stmts.append(("DELETE FROM discovered_options WHERE kind = ? AND run_id <> ?", [kind, self.run_id]))
-        for i in range(0, len(stmts), 100):
-            self.db.transaction(stmts[i:i + 100])
+            # Only a complete listing replaces the old one: a capped listing keeps earlier entries.
+            if not capped:
+                stmts.append(("DELETE FROM discovered_options WHERE kind = ? AND run_id <> ?", [kind, self.run_id]))
+        if stmts:
+            cond, args = self.guard()
+            self.db.transaction(stmts, cond, args)
         self.log.event(run=self.run_id, stage="discover", items=len(stmts))
 
     def run(self) -> str:

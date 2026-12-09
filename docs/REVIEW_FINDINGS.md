@@ -30,7 +30,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | [V-16](#v-16) | P2 | Tasks | A stale complete or reopen returns 422 instead of 409 | Open |
 | [V-17](#v-17) | P2 | Tasks | Impossible dates such as 2026-02-31 are accepted | Open |
 | [V-18](#v-18) | P2 | Settings | Invalid saved settings load as defaults and can be saved over | Open |
-| [V-29](#v-29) | P2 (low impact) | Discovery | Discovery writes ignore the run's claim; a capped list deletes entries | Open |
+| [V-29](#v-29) | P2 (low impact) | Discovery | Discovery writes ignore the run's claim; a capped list deletes entries | Fixed |
 | [V-37](#v-37) | P3 | Sign-in | A stale Settings tab can connect Google to another signed-in account | Open |
 | [V-38](#v-38) | P3 | Web security | Static pages lack security headers; links are not checked | Open |
 | [V-14](#v-14) | P3 | Reliability | One network error fails a source; a failed dispatch shows an error | Open |
@@ -391,3 +391,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | 2026-12-09 | IMP-01 | this commit | Check for conflicting task and note IDs before writing in `admin.cmd_import`; rerunning the same import stays allowed. |
 | 2026-12-09 | V-08 | this commit | Clamp local `next_task_seq` in `snapshot.download` to at least the highest downloaded `T-` number plus one. |
 | 2026-12-09 | V-10 | this commit | Record discovery eligibility before empty-repos disables GitHub sync (keeping Jira pinned to `JIRA_SITE`) so GitHub can list repositories for the picker. |
+| 2026-12-09 | V-29 | this commit | Guard `save_discovered` transactions with the run's claim guard, return `Listing(items, complete)` from `jobs.discover`, and skip deleting older options when capped. |

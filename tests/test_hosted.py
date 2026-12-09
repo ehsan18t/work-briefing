@@ -735,6 +735,9 @@ class Discovery(unittest.TestCase):
     def setUp(self):
         self.remote = workspace(Path(tempfile.mkdtemp()))
         self.remote.execute(
+            "INSERT INTO runs(id, trigger, state, created_at, claim_gen) VALUES ('r1', 'web', 'running', 'x', 1)"
+        )
+        self.remote.execute(
             "INSERT INTO discovered_options(kind, value, label, found_at, run_id) VALUES ('github_repo', 'old/repo', '', 'x', 'r0'), "
             "('jira_project', 'OLD', '', 'x', 'r0')"
         )
@@ -749,7 +752,9 @@ class Discovery(unittest.TestCase):
         return {"github": {"enabled": github}, "jira": {"enabled": jira}}
 
     def test_a_complete_listing_replaces_the_old_one(self):
-        got = self.save(self.config(True, True), {"github_repo": [("new/repo", "")]})
+        from jobs.discover import Listing
+
+        got = self.save(self.config(True, True), {"github_repo": Listing([("new/repo", "")], True)})
         self.assertIn(("github_repo", "new/repo"), got)
         self.assertNotIn(("github_repo", "old/repo"), got)
         self.assertIn(("jira_project", "OLD"), got)  # Jira's listing failed: kept.
@@ -782,12 +787,33 @@ class Discovery(unittest.TestCase):
             self.assertFalse(config["github"]["enabled"])
             self.assertEqual(job.sources["github"]["state"], "not_configured")
             self.assertEqual(job.sources["jira"]["state"], "blocked")
-            with mock.patch.object(discover, "github_repos", return_value=[("acme/web", "Main app")]), \
+            with mock.patch.object(discover, "github_repos", return_value=discover.Listing([("acme/web", "Main app")], True)), \
                     mock.patch.object(discover, "jira_options", side_effect=AssertionError("blocked jira called")):
                 job.save_discovered(config)
         got = {(r["kind"], r["value"]) for r in self.remote.execute("SELECT kind, value FROM discovered_options")}
         self.assertIn(("github_repo", "acme/web"), got)
         self.assertNotIn(("jira_project", "OLD"), got)
+
+    def test_expired_claim_writes_no_discovered_options(self):
+        from jobs.discover import Listing
+
+        self.remote.execute("UPDATE runs SET state = 'failed', claim_gen = 2 WHERE id = 'r1'")
+        with self.assertRaises(GuardFailed):
+            self.save(self.config(True, False), {"github_repo": Listing([("new/repo", "")], True)})
+        got = {(r["kind"], r["value"]) for r in self.remote.execute("SELECT kind, value FROM discovered_options")}
+        self.assertEqual(got, {("github_repo", "old/repo"), ("jira_project", "OLD")})
+
+    def test_capped_listing_keeps_older_entries(self):
+        from jobs import discover
+
+        full_page = [{"full_name": f"acme/r{i}", "description": ""} for i in range(100)]
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "gh"}), \
+                mock.patch.object(discover, "_get", return_value=full_page):
+            listing = discover.github_repos()
+        self.assertFalse(listing.complete)
+        got = self.save(self.config(True, True), {"github_repo": discover.Listing([("new/repo", "")], False)})
+        self.assertIn(("github_repo", "new/repo"), got)
+        self.assertIn(("github_repo", "old/repo"), got)
 
 
 class AdminImport(unittest.TestCase):
