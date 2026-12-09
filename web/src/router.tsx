@@ -30,9 +30,11 @@ import {
   createRouter,
   Link,
   Outlet,
+  useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
 import { ApiError, api, bindAccount } from "./api";
+import { TaskDrawer } from "./components/TaskDrawer";
 import { ThemeSwitcher, ThemeToggleIcon } from "./components/ThemeToggle";
 import { RunPage } from "./pages/Run";
 import { SettingsPage } from "./pages/Settings";
@@ -87,6 +89,8 @@ function SignIn() {
 function Shell() {
   const [opened, { toggle, close }] = useDisclosure();
   const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { id: openTaskId } = rootRoute.useSearch();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   if (me.data) bindAccount(me.data.user.email);
@@ -184,21 +188,40 @@ function Shell() {
       <AppShell.Main className="wb-main">
         <Outlet />
       </AppShell.Main>
+      {openTaskId && (
+        <TaskDrawer
+          id={openTaskId}
+          onClose={() =>
+            navigate({
+              to: ".",
+              search: (prev) => {
+                const { id: _id, ...rest } = prev;
+                return rest;
+              },
+              replace: true,
+              resetScroll: false,
+            })
+          }
+        />
+      )}
     </AppShell>
   );
 }
 
-const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({ component: Shell });
+const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  validateSearch: (s: Record<string, unknown>): { id?: string } =>
+    typeof s.id === "string" && /^[TFLW]-\d+$/.test(s.id) ? { id: s.id } : {},
+  component: Shell,
+});
 
 const todayRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: TodayPage });
 
 const tasksRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tasks",
-  validateSearch: (s: Record<string, unknown>): { q?: string; status?: "active" | "closed" | "all"; id?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { q?: string; status?: "active" | "closed" | "all" } => ({
     ...(typeof s.q === "string" && s.q ? { q: s.q } : {}),
     ...(s.status === "closed" || s.status === "all" || s.status === "active" ? { status: s.status } : {}),
-    ...(typeof s.id === "string" && /^[TFLW]-\d+$/.test(s.id) ? { id: s.id } : {}),
   }),
   component: TasksPage,
 });

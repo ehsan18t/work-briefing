@@ -96,6 +96,13 @@ export function TaskRow({
   const originTag = !task.source_id ? ORIGIN_LABEL[task.origin] : "";
   const accent = rowAccent(task, closed);
 
+  const openDetails = () =>
+    navigate({
+      to: ".",
+      search: (prev) => ({ ...prev, id: task.id }),
+      resetScroll: false,
+    });
+
   return (
     <Paper
       px="sm"
@@ -120,7 +127,7 @@ export function TaskRow({
               component="button"
               className="wb-row-title"
               td={closed ? "line-through" : undefined}
-              onClick={() => navigate({ to: "/tasks", search: { id: task.id } })}
+              onClick={openDetails}
             >
               {task.title}
             </Anchor>
@@ -303,7 +310,7 @@ export function TaskRow({
               </ActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
-              <Menu.Item onClick={() => navigate({ to: "/tasks", search: { id: task.id } })}>Open details</Menu.Item>
+              <Menu.Item onClick={openDetails}>Open details</Menu.Item>
               {closed ? (
                 <Menu.Item onClick={() => status.mutate({ task, action: "reopen" })}>Reopen</Menu.Item>
               ) : (
