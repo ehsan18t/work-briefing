@@ -28,7 +28,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | [V-13](#v-13) | P2 | AI | A model outage retries every transcript; a chunk-size error fails the run | Fixed |
 | [V-15](#v-15) | P2 | Bot | Two simultaneous adds with the same `op_id`: one fails | Fixed |
 | [V-16](#v-16) | P2 | Tasks | A stale complete or reopen returns 422 instead of 409 | Fixed |
-| [V-17](#v-17) | P2 | Tasks | Impossible dates such as 2026-02-31 are accepted | Open |
+| [V-17](#v-17) | P2 | Tasks | Impossible dates such as 2026-02-31 are accepted | Fixed |
 | [V-18](#v-18) | P2 | Settings | Invalid saved settings load as defaults and can be saved over | Open |
 | [V-29](#v-29) | P2 (low impact) | Discovery | Discovery writes ignore the run's claim; a capped list deletes entries | Fixed |
 | [V-37](#v-37) | P3 | Sign-in | A stale Settings tab can connect Google to another signed-in account | Open |
@@ -399,3 +399,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | 2026-12-09 | V-03 | this commit | Require canonical IANA timezone names (`UTC`, `GMT`, or `Area/Location`) in `worker/src/settings.ts` to match Python `ZoneInfo`, with shared tests in both suites. |
 | 2026-12-09 | V-15 | this commit | Re-query `operations` by `op_id` on `DbError` inside `addTask` so concurrent retries return the existing task instead of failing with 500. |
 | 2026-12-09 | V-16 | this commit | Validate `revision` and return 409 with the latest task in `setStatus` before checking whether the task is already open or closed. |
+| 2026-12-09 | V-17 | this commit | Verify parsed UTC ISO date round-trips to the input string in `checkDate` (and date-only search bounds) so rolled-over dates like `2026-02-31` are rejected with 422. |

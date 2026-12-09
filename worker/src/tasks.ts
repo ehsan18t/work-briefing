@@ -200,7 +200,11 @@ function filters(opts: SearchOpts): { where: string[]; args: (string | number)[]
   ] as const) {
     const v = opts[key];
     if (v === undefined || v === "") continue;
-    if (!ISO_TIME.test(v) || Number.isNaN(Date.parse(v))) {
+    if (
+      !ISO_TIME.test(v) ||
+      Number.isNaN(Date.parse(v)) ||
+      (DATE.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) !== v)
+    ) {
       throw new HttpError(400, "bad_date", `${key} must be a date (YYYY-MM-DD) or an ISO time.`);
     }
     where.push(`${ACTIVITY} ${op} ?`);
@@ -385,8 +389,11 @@ export async function detail(ws: Db, settings: Settings, id: string) {
 
 function checkDate(v: unknown, field: string): string | null {
   if (v === null) return null;
-  if (typeof v !== "string" || !DATE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`)))
+  if (typeof v !== "string" || !DATE.test(v))
     throw new HttpError(422, "invalid", `${field} must be a date as YYYY-MM-DD, or null.`);
+  const parsed = new Date(`${v}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== v)
+    throw new HttpError(422, "invalid", `${field} must be a valid calendar date (YYYY-MM-DD), or null.`);
   return v;
 }
 

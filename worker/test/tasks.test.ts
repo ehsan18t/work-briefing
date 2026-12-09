@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import { HttpError } from "../src/http.ts";
 import { migrations } from "../src/migrations.gen.ts";
-import { addTask, setStatus } from "../src/tasks.ts";
+import { addTask, editTask, setStatus } from "../src/tasks.ts";
 
 // In-memory SQLite workspace implementing the same Db.tx guard semantics as Turso Hrana.
 function workspace(): { db: Db; sql: DatabaseSync } {
@@ -118,4 +118,40 @@ test("stale complete and reopen return 409 with the latest task", async () => {
     assert.equal(task.status, "open");
     return true;
   });
+});
+
+test("impossible calendar dates are rejected on add and edit", async () => {
+  const { db } = workspace();
+  for (const bad of ["2026-02-31", "2026-04-31", "2026-02-29", "2026-13-01"]) {
+    await assert.rejects(
+      addTask(db, { title: "Bad due", due_date: bad }, "web"),
+      (err: unknown) => err instanceof HttpError && err.status === 422,
+      `add due_date ${bad}`,
+    );
+    await assert.rejects(
+      addTask(db, { title: "Bad plan", planned_date: bad }, "web"),
+      (err: unknown) => err instanceof HttpError && err.status === 422,
+      `add planned_date ${bad}`,
+    );
+  }
+
+  const leap = await addTask(db, { title: "Leap day", due_date: "2024-02-29", planned_date: "2024-02-29" }, "web");
+  assert.equal(leap.due_date, "2024-02-29");
+  assert.equal(leap.planned_date, "2024-02-29");
+
+  for (const bad of ["2026-02-31", "2026-04-31", "2026-02-29", "2026-13-01"]) {
+    await assert.rejects(
+      editTask(db, leap.id, { revision: leap.revision, due_date: bad }, "web"),
+      (err: unknown) => err instanceof HttpError && err.status === 422,
+      `edit due_date ${bad}`,
+    );
+    await assert.rejects(
+      editTask(db, leap.id, { revision: leap.revision, planned_date: bad }, "web"),
+      (err: unknown) => err instanceof HttpError && err.status === 422,
+      `edit planned_date ${bad}`,
+    );
+  }
+
+  const edited = await editTask(db, leap.id, { revision: leap.revision, due_date: "2024-02-29" }, "web");
+  assert.equal(edited.due_date, "2024-02-29");
 });
