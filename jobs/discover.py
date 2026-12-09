@@ -1,0 +1,69 @@
+"""Options only the runner can list, because the tokens live in its secrets.
+
+Each run saves the GitHub repositories and Jira projects and statuses its tokens can see.
+The website offers them as pickers.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import urllib.request
+from typing import Any
+
+MAX_PAGES = 5
+
+
+def _get(url: str, headers: dict[str, str]) -> Any:
+    req = urllib.request.Request(url, headers={**headers, "User-Agent": "work-briefing-job"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def github_repos() -> list[tuple[str, str]]:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return []
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    out: list[tuple[str, str]] = []
+    for page in range(1, MAX_PAGES + 1):
+        rows = _get(f"https://api.github.com/user/repos?per_page=100&sort=pushed&page={page}", headers)
+        out += [(r["full_name"], r.get("description") or "") for r in rows]
+        if len(rows) < 100:
+            break
+    return out
+
+
+def jira_options(config: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
+    jira = config.get("jira") or {}
+    token = os.environ.get("JIRA_API_TOKEN", "").strip()
+    base = str(jira.get("base_url") or "").rstrip("/")
+    email = str(jira.get("email") or (config.get("user") or {}).get("email") or "")
+    if not (token and base and email):
+        return {}
+    auth = base64.b64encode(f"{email}:{token}".encode()).decode()
+    headers = {"Authorization": f"Basic {auth}", "Accept": "application/json"}
+    projects: list[tuple[str, str]] = []
+    start = 0
+    for _ in range(MAX_PAGES):
+        data = _get(f"{base}/rest/api/3/project/search?maxResults=100&startAt={start}", headers)
+        projects += [(p["key"], p.get("name", "")) for p in data.get("values", [])]
+        if data.get("isLast", True):
+            break
+        start += 100
+    statuses = sorted({s["name"] for s in _get(f"{base}/rest/api/3/status", headers) if s.get("name")})
+    return {"jira_project": projects, "jira_status": [(s, "") for s in statuses]}
+
+
+def discover(config: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
+    """Never raises: a listing failure must not fail the run."""
+    found: dict[str, list[tuple[str, str]]] = {}
+    try:
+        found["github_repo"] = github_repos()
+    except Exception:
+        pass
+    try:
+        found |= jira_options(config)
+    except Exception:
+        pass
+    return found

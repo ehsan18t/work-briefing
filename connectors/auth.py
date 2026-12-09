@@ -13,8 +13,11 @@ def get_credentials(config: dict[str, Any]) -> Credentials:
     """
     Loads OAuth2 credentials from token.json, refreshes automatically when expired,
     and triggers a browser login only on first run or when config scopes change.
+    The hosted job passes `auth.broker` instead, a callable returning broker credentials.
     """
     auth_cfg = config["auth"]
+    if callable(auth_cfg.get("broker")):
+        return auth_cfg["broker"]()
     creds_path = Path(auth_cfg["credentials_file"])
     token_path = Path(auth_cfg["token_file"])
     scopes: list[str] = list(auth_cfg["scopes"])

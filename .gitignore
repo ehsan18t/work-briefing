@@ -18,3 +18,5 @@ config.yaml
 # Wrangler local state
 .wrangler/
 node_modules/
+worker/src/migrations.gen.ts
+dist/

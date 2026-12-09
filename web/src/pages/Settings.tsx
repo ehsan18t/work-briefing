@@ -1,0 +1,839 @@
+import {
+  ActionIcon,
+  Alert,
+  Anchor,
+  Autocomplete,
+  Badge,
+  Button,
+  Code,
+  CopyButton,
+  Divider,
+  Group,
+  JsonInput,
+  Loader,
+  Modal,
+  MultiSelect,
+  NumberInput,
+  Paper,
+  PasswordInput,
+  Select,
+  Stack,
+  Switch,
+  Table,
+  Tabs,
+  TagsInput,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+} from "@mantine/core";
+import { useForm } from "@mantine/form";
+import { notifications } from "@mantine/notifications";
+import { IconPlus, IconTrash } from "@tabler/icons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useState } from "react";
+import type { Option, Settings } from "../../../shared/types";
+import { ApiError, api } from "../api";
+import { useLatestRun } from "../components/RunStatus";
+import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
+
+const route = getRouteApi("/settings");
+const TIMEZONES = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : ["UTC"];
+
+function Section({ title, children, description }: { title: string; description?: string; children: ReactNode }) {
+  return (
+    <Paper withBorder p="md">
+      <Stack gap="sm">
+        <div>
+          <Title order={4}>{title}</Title>
+          {description && (
+            <Text size="sm" c="dimmed">
+              {description}
+            </Text>
+          )}
+        </div>
+        {children}
+      </Stack>
+    </Paper>
+  );
+}
+
+/** Options listed live from Google with the user's grant, loaded on demand. */
+function useGoogleOptions(kind: string) {
+  const [q, setQ] = useState("");
+  const query = useQuery({
+    queryKey: ["google-options", kind, q],
+    queryFn: () => api.googleOptions(kind, q),
+    enabled: false,
+    retry: false,
+  });
+  return { ...query, setQ, load: () => query.refetch() };
+}
+
+function PickerButton({ state, label }: { state: ReturnType<typeof useGoogleOptions>; label: string }) {
+  return (
+    <Group gap="xs">
+      <Button size="xs" variant="light" loading={state.isFetching} onClick={() => state.load()}>
+        {label}
+      </Button>
+      {state.error && (
+        <Text size="xs" c="red">
+          {state.error.message}
+        </Text>
+      )}
+      {state.data && (
+        <Text size="xs" c="dimmed">
+          {state.data.options.length} found
+        </Text>
+      )}
+    </Group>
+  );
+}
+
+function values(list: string[], options: Option[] | undefined): { value: string; label: string }[] {
+  const seen = new Map<string, string>();
+  for (const o of options ?? []) seen.set(o.value, o.label);
+  for (const v of list) if (!seen.has(v)) seen.set(v, v);
+  return [...seen].map(([value, label]) => ({ value, label }));
+}
+
+function overridesText(map: Record<string, string>): string {
+  return Object.entries(map)
+    .map(([k, v]) => `${k} = ${v}`)
+    .join("\n");
+}
+
+function parseOverrides(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const i = line.indexOf("=");
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+
+function SettingsForm({ initial, version: initialVersion }: { initial: Settings; version: number }) {
+  const qc = useQueryClient();
+  const form = useForm<Settings>({ initialValues: initial });
+  const [version, setVersion] = useState(initialVersion);
+  const [models, setModels] = useState(
+    JSON.stringify({ profiles: initial.llm.profiles, models: initial.llm.models }, null, 2),
+  );
+  const [overrides, setOverrides] = useState(overridesText(initial.chat.user_name_overrides));
+  const discovered = useQuery({ queryKey: ["discovered"], queryFn: api.discovered });
+  const spaces = useGoogleOptions("spaces");
+  const calendars = useGoogleOptions("calendars");
+  const folders = useGoogleOptions("folders");
+  const opts = discovered.data?.options ?? {};
+  const v = form.getValues();
+
+  const save = useMutation({
+    mutationFn: () => {
+      let llm: { profiles: Settings["llm"]["profiles"]; models: Settings["llm"]["models"] };
+      try {
+        llm = JSON.parse(models);
+      } catch {
+        throw new Error("Model settings are not valid JSON.");
+      }
+      const values = form.getValues();
+      const next: Settings = {
+        ...values,
+        llm: { ...values.llm, profiles: llm.profiles, models: llm.models },
+        chat: { ...values.chat, user_name_overrides: parseOverrides(overrides) },
+      };
+      return api.saveSettings(next, version);
+    },
+    onSuccess: (d) => {
+      setVersion(d.version);
+      form.setValues(d.settings);
+      form.resetDirty(d.settings);
+      notifications.show({ color: "green", message: "Settings saved. They apply from the next refresh." });
+      qc.invalidateQueries({ queryKey: ["me"] });
+      qc.invalidateQueries({ queryKey: ["brief"] });
+    },
+    onError: (err: Error) => {
+      if (err instanceof ApiError && err.status === 409) {
+        notifications.show({
+          color: "yellow",
+          title: "Changed in another tab",
+          message: "Reload the page to see them.",
+        });
+        return;
+      }
+      notifications.show({ color: "red", title: "Not saved", message: err.message, autoClose: 10_000 });
+    },
+  });
+
+  const projectKeys = v.projects.map((p) => p.shorthand || p.name).filter(Boolean);
+  const saveBar = (
+    <Group justify="flex-end">
+      <Button onClick={() => save.mutate()} loading={save.isPending}>
+        Save settings
+      </Button>
+    </Group>
+  );
+
+  return (
+    <>
+      <Tabs.Panel value="profile">
+        <Stack>
+          <Section title="Profile" description="Used to tell requests to you apart from everyone else's.">
+            <TextInput label="Name" {...form.getInputProps("user.name")} />
+            <TagsInput
+              label="Other names people use for you"
+              description="Press Enter after each one"
+              {...form.getInputProps("user.aliases")}
+            />
+            <TextInput
+              label="Work email"
+              description="Matches mail addressed to you; also the Jira login email by default"
+              {...form.getInputProps("user.email")}
+            />
+            <Group grow>
+              <Select label="Timezone" searchable data={TIMEZONES} {...form.getInputProps("user.timezone")} />
+              <NumberInput
+                label="Morning refresh hour"
+                description="Local hour for the daily refresh"
+                min={0}
+                max={23}
+                {...form.getInputProps("user.morning_hour")}
+              />
+            </Group>
+          </Section>
+          {saveBar}
+        </Stack>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="projects">
+        <Stack>
+          <Section
+            title="Projects"
+            description="Matched anywhere by full name or shorthand. Repositories and Jira map to these."
+          >
+            {v.projects.map((_, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their position
+              <Group key={i} align="flex-end">
+                <TextInput label="Name" style={{ flex: 2 }} {...form.getInputProps(`projects.${i}.name`)} />
+                <TextInput label="Shorthand" style={{ flex: 1 }} {...form.getInputProps(`projects.${i}.shorthand`)} />
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  mb={4}
+                  onClick={() => form.removeListItem("projects", i)}
+                  aria-label="Remove"
+                >
+                  <IconTrash size={18} />
+                </ActionIcon>
+              </Group>
+            ))}
+            <Button
+              variant="light"
+              size="xs"
+              leftSection={<IconPlus size={14} />}
+              onClick={() => form.insertListItem("projects", { name: "", shorthand: "" })}
+              w="fit-content"
+            >
+              Add project
+            </Button>
+          </Section>
+          {saveBar}
+        </Stack>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="sources">
+        <Stack>
+          <Section title="Gmail">
+            <Switch label="Read Gmail" {...form.getInputProps("gmail.enabled", { type: "checkbox" })} />
+            <TextInput
+              label="Exclude query"
+              description="Gmail search syntax"
+              {...form.getInputProps("gmail.exclude_query")}
+            />
+            <TagsInput label="Ignored senders" {...form.getInputProps("gmail.ignored_senders")} />
+            <Group grow>
+              <NumberInput label="Max body characters" {...form.getInputProps("gmail.max_body_chars")} />
+              <NumberInput label="Quota units per minute" {...form.getInputProps("gmail.max_units_per_minute")} />
+            </Group>
+          </Section>
+          <Section title="Calendar">
+            <Switch label="Read Calendar" {...form.getInputProps("calendar.enabled", { type: "checkbox" })} />
+            <PickerButton state={calendars} label="List my calendars" />
+            <MultiSelect
+              label="Calendars"
+              searchable
+              data={values(v.calendar.calendar_ids, calendars.data?.options)}
+              {...form.getInputProps("calendar.calendar_ids")}
+            />
+            <Group grow>
+              <NumberInput label="Look back (days)" {...form.getInputProps("calendar.lookback_days")} />
+              <NumberInput label="Look ahead (days)" {...form.getInputProps("calendar.lookahead_days")} />
+            </Group>
+          </Section>
+          <Section
+            title="Chat"
+            description="Only the named spaces you list are read, plus direct messages and group chats if on."
+          >
+            <Switch label="Read Google Chat" {...form.getInputProps("chat.enabled", { type: "checkbox" })} />
+            <Group>
+              <Switch label="Direct messages" {...form.getInputProps("chat.include_dms", { type: "checkbox" })} />
+              <Switch label="Group chats" {...form.getInputProps("chat.include_group_chats", { type: "checkbox" })} />
+            </Group>
+            <PickerButton state={spaces} label="List my spaces" />
+            {(["work", "general", "announcement", "learning"] as const).map((role) => (
+              <TagsInput
+                key={role}
+                label={`${role[0]?.toUpperCase()}${role.slice(1)} spaces`}
+                data={(spaces.data?.options ?? []).map((o) => o.value)}
+                {...form.getInputProps(`chat.channels.${role}`)}
+              />
+            ))}
+            <Textarea
+              label="Name overrides"
+              description="One per line: email or user ID = display name"
+              autosize
+              minRows={2}
+              value={overrides}
+              onChange={(e) => setOverrides(e.currentTarget.value)}
+            />
+            <NumberInput label="Thread context messages" {...form.getInputProps("chat.thread_context_messages")} />
+          </Section>
+          <Section title="Meeting notes" description="Google Docs transcripts and Gemini notes from Drive.">
+            <Switch
+              label="Read meeting notes"
+              {...form.getInputProps("drive_transcripts.enabled", { type: "checkbox" })}
+            />
+            <Switch
+              label="Docs attached to calendar events"
+              {...form.getInputProps("drive_transcripts.include_calendar_attachments", { type: "checkbox" })}
+            />
+            <Group align="flex-end">
+              <TextInput
+                placeholder="Folder name contains…"
+                onChange={(e) => folders.setQ(e.currentTarget.value)}
+                style={{ flex: 1 }}
+              />
+              <PickerButton state={folders} label="Search folders" />
+            </Group>
+            <MultiSelect
+              label="Folders"
+              searchable
+              data={values(v.drive_transcripts.folder_ids, folders.data?.options)}
+              {...form.getInputProps("drive_transcripts.folder_ids")}
+            />
+            <TagsInput label="Title keywords" {...form.getInputProps("drive_transcripts.title_keywords")} />
+            <TagsInput
+              label="Exclude title keywords"
+              {...form.getInputProps("drive_transcripts.exclude_title_keywords")}
+            />
+            <NumberInput
+              label="Minimum characters"
+              {...form.getInputProps("drive_transcripts.min_substantive_chars")}
+            />
+          </Section>
+          <Section
+            title="GitHub"
+            description="The token lives in your runner repository's secrets. Each refresh lists the repositories it can see here."
+          >
+            <Switch label="Read GitHub" {...form.getInputProps("github.enabled", { type: "checkbox" })} />
+            <Group grow>
+              <TextInput label="Your GitHub username" {...form.getInputProps("github.username")} />
+              <NumberInput label="Look back (days)" {...form.getInputProps("github.lookback_days")} />
+            </Group>
+            <Switch
+              label="Check reviews on open PRs"
+              {...form.getInputProps("github.check_open_pr_reviews", { type: "checkbox" })}
+            />
+            {v.github.repos.map((_, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their position
+              <Group key={i} align="flex-end">
+                <Autocomplete
+                  label="Repository"
+                  placeholder="owner/repo"
+                  style={{ flex: 2 }}
+                  data={(opts.github_repo ?? []).map((o) => o.value)}
+                  {...form.getInputProps(`github.repos.${i}.repo`)}
+                />
+                <Select
+                  label="Project"
+                  clearable
+                  style={{ flex: 1 }}
+                  data={projectKeys}
+                  value={v.github.repos[i]?.project || null}
+                  onChange={(p) => form.setFieldValue(`github.repos.${i}.project`, p ?? "")}
+                />
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  mb={4}
+                  onClick={() => form.removeListItem("github.repos", i)}
+                  aria-label="Remove"
+                >
+                  <IconTrash size={18} />
+                </ActionIcon>
+              </Group>
+            ))}
+            <Button
+              variant="light"
+              size="xs"
+              w="fit-content"
+              leftSection={<IconPlus size={14} />}
+              onClick={() => form.insertListItem("github.repos", { repo: "", project: "" })}
+            >
+              Add repository
+            </Button>
+          </Section>
+          <Section title="Jira" description="The API token lives in your runner repository's secrets.">
+            <Switch label="Read Jira" {...form.getInputProps("jira.enabled", { type: "checkbox" })} />
+            <TextInput
+              label="Site"
+              placeholder="https://your-site.atlassian.net"
+              {...form.getInputProps("jira.base_url")}
+            />
+            <TextInput
+              label="Login email"
+              description="Empty uses your work email"
+              {...form.getInputProps("jira.email")}
+            />
+            <TagsInput
+              label="Project keys"
+              description="Empty uses your projects' shorthands"
+              data={(opts.jira_project ?? []).map((o) => o.value)}
+              {...form.getInputProps("jira.project_keys")}
+            />
+            <TagsInput
+              label="Handed-off statuses"
+              data={(opts.jira_status ?? []).map((o) => o.value)}
+              {...form.getInputProps("jira.handed_off_statuses")}
+            />
+            <NumberInput label="Look back (days)" {...form.getInputProps("jira.lookback_days")} />
+          </Section>
+          {saveBar}
+        </Stack>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="model">
+        <Stack>
+          <Section
+            title="Model"
+            description="Gemini only. The key is GEMINI_API_KEY in your runner repository's secrets."
+          >
+            <Group grow>
+              <Select
+                label="Profile"
+                data={Object.keys(form.getValues().llm.profiles)}
+                {...form.getInputProps("llm.profile")}
+              />
+              <NumberInput
+                label="Retries for invalid replies"
+                min={0}
+                max={5}
+                {...form.getInputProps("llm.max_validation_retries")}
+              />
+            </Group>
+            <JsonInput
+              label="Advanced: profiles and models"
+              description="Limits exactly as AI Studio shows them. Input plus output tokens must stay under 80% of tpm."
+              autosize
+              minRows={10}
+              maxRows={30}
+              formatOnBlur
+              value={models}
+              onChange={setModels}
+            />
+          </Section>
+          {saveBar}
+        </Stack>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="brief">
+        <Stack>
+          <Section title="Brief">
+            <NumberInput
+              label="Closed-task history (days)"
+              description="How long completed tasks stay visible to the AI"
+              {...form.getInputProps("storage.completed_history_days")}
+            />
+          </Section>
+          <Section title="Ranking" description="Tier sizes and day thresholds.">
+            <Group grow>
+              <NumberInput label="Now: most shown" {...form.getInputProps("ranking.now_max")} />
+              <NumberInput label="Today: most shown" {...form.getInputProps("ranking.today_max")} />
+            </Group>
+            <Group grow>
+              <NumberInput label="Due soon (days)" {...form.getInputProps("ranking.due_soon_days")} />
+              <NumberInput label="This week (days)" {...form.getInputProps("ranking.week_days")} />
+            </Group>
+            <Group grow>
+              <NumberInput label="Overdue becomes stale (days)" {...form.getInputProps("ranking.overdue_stale_days")} />
+              <NumberInput label="Quiet becomes stale (days)" {...form.getInputProps("ranking.quiet_days")} />
+            </Group>
+            <Group grow>
+              <NumberInput label="RSVP soon (days)" {...form.getInputProps("ranking.rsvp_days")} />
+              <NumberInput label="FYI kept (days)" {...form.getInputProps("ranking.fyi_days")} />
+              <NumberInput label="Group reviews from" {...form.getInputProps("ranking.group_reviews_from")} />
+            </Group>
+          </Section>
+          {saveBar}
+        </Stack>
+      </Tabs.Panel>
+    </>
+  );
+}
+
+function Reveal({
+  title,
+  value,
+  onClose,
+  extra,
+}: {
+  title: string;
+  value: string;
+  extra?: ReactNode;
+  onClose: () => void;
+}) {
+  return (
+    <Modal opened onClose={onClose} title={title} size="lg">
+      <Stack>
+        <Alert color="yellow">Shown once. Copy it into your runner repository's secrets or your bot now.</Alert>
+        {extra}
+        <Code block style={{ wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
+          {value}
+        </Code>
+        <CopyButton value={value}>
+          {({ copied, copy }) => (
+            <Button onClick={copy} color={copied ? "green" : "indigo"}>
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          )}
+        </CopyButton>
+      </Stack>
+    </Modal>
+  );
+}
+
+function Connections() {
+  const qc = useQueryClient();
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const runs = useQuery({ queryKey: ["runs"], queryFn: api.runs });
+  const { refresh } = useLatestRun();
+  const [reveal, setReveal] = useState<{ title: string; value: string; extra?: ReactNode } | null>(null);
+  const [repo, setRepo] = useState("");
+  const [token, setToken] = useState("");
+  const [debugOpen, setDebugOpen] = useState(false);
+  const onError = (err: Error) =>
+    notifications.show({ color: "red", title: "Failed", message: err.message, autoClose: 10_000 });
+  const done = () => qc.invalidateQueries({ queryKey: ["me"] });
+
+  const saveRunner = useMutation({
+    mutationFn: () => api.saveRunner(repo, token),
+    onSuccess: () => {
+      setToken("");
+      notifications.show({ color: "green", message: "Runner repository connected." });
+      done();
+    },
+    onError,
+  });
+  const removeRunner = useMutation({ mutationFn: api.removeRunner, onSuccess: done, onError });
+  const disconnect = useMutation({ mutationFn: api.disconnectGoogle, onSuccess: done, onError });
+  const jobKey = useMutation({
+    mutationFn: () => api.rotateKey("job"),
+    onSuccess: (d) => {
+      setReveal({ title: "BRIEFING_JOB_KEY", value: d.key });
+      done();
+    },
+    onError,
+  });
+  const botKey = useMutation({
+    mutationFn: () => api.rotateKey("bot"),
+    onSuccess: (d) => {
+      setReveal({
+        title: "Bot key",
+        value: d.key,
+        extra: (
+          <Text size="sm">
+            MCP URL: <Code>{me.data?.mcp_url}</Code>. Send the key as <Code>Authorization: Bearer &lt;key&gt;</Code>.
+          </Text>
+        ),
+      });
+      done();
+    },
+    onError,
+  });
+  const dbToken = useMutation({
+    mutationFn: api.databaseToken,
+    onSuccess: (d) => {
+      setReveal({
+        title: "TURSO_AUTH_TOKEN",
+        value: d.token,
+        extra: (
+          <Text size="sm">
+            TURSO_DATABASE_URL: <Code>{d.url}</Code>
+          </Text>
+        ),
+      });
+      done();
+    },
+    onError,
+  });
+
+  useEffect(() => {
+    if (me.data?.runner && !repo) setRepo(me.data.runner.repo);
+  }, [me.data, repo]);
+
+  if (!me.data) return <Loader />;
+  const m = me.data;
+  const setup = `https://github.com/${m.upstream}/blob/main/docs/RUNNER_SETUP.md`;
+  return (
+    <Stack>
+      {reveal && <Reveal {...reveal} onClose={() => setReveal(null)} />}
+      <Section
+        title="Google"
+        description="Read-only access to the sources you turned on. The website keeps the grant; refreshes get short-lived tokens."
+      >
+        <Group>
+          <Badge color={m.google.status === "connected" ? "green" : "orange"} variant="light">
+            {m.google.status.replace("_", " ")}
+          </Badge>
+          {m.google.email && <Text size="sm">{m.google.email}</Text>}
+        </Group>
+        <Group>
+          <Button component="a" href="/auth/google/start?mode=connect">
+            {m.google.status === "connected" ? "Reconnect Google" : "Connect Google"}
+          </Button>
+          {m.google.status !== "disconnected" && (
+            <Button variant="subtle" color="red" loading={disconnect.isPending} onClick={() => disconnect.mutate()}>
+              Disconnect
+            </Button>
+          )}
+        </Group>
+        <Text size="xs" c="dimmed">
+          Turn sources on or off under Sources first: the connection asks only for the scopes they need.
+        </Text>
+      </Section>
+
+      <Section
+        title="Runner repository"
+        description="Your copy of the project on GitHub, whose Actions run your refreshes."
+      >
+        <Anchor href={setup} target="_blank" rel="noreferrer" size="sm">
+          Setup guide
+        </Anchor>
+        {m.runner && (
+          <Group>
+            <Badge color={m.runner.status === "ok" ? "green" : "orange"} variant="light">
+              {m.runner.status === "ok" ? "connected" : "reconnect"}
+            </Badge>
+            <Anchor href={`https://github.com/${m.runner.repo}/actions`} target="_blank" rel="noreferrer" size="sm">
+              {m.runner.repo}
+            </Anchor>
+            {m.runner.token_expires && (
+              <Text size="xs" c="dimmed">
+                token expires {m.runner.token_expires}
+              </Text>
+            )}
+          </Group>
+        )}
+        <Group align="flex-end" wrap="wrap">
+          <TextInput
+            label="Repository"
+            placeholder="you/work-briefing"
+            value={repo}
+            onChange={(e) => setRepo(e.currentTarget.value)}
+          />
+          <PasswordInput
+            label="Dispatch token"
+            description="Fine-grained: this repository only, Actions read and write"
+            value={token}
+            onChange={(e) => setToken(e.currentTarget.value)}
+            style={{ flex: 1, minWidth: 240 }}
+          />
+          <Button loading={saveRunner.isPending} disabled={!repo || !token} onClick={() => saveRunner.mutate()}>
+            {m.runner ? "Replace" : "Connect"}
+          </Button>
+          {m.runner && (
+            <Button variant="subtle" color="red" onClick={() => removeRunner.mutate()}>
+              Remove
+            </Button>
+          )}
+        </Group>
+      </Section>
+
+      <Section
+        title="Runner secrets"
+        description="Add these to the runner repository: Settings → Secrets and variables → Actions."
+      >
+        <Table>
+          <Table.Tbody>
+            <Table.Tr>
+              <Table.Td>
+                <Code>BRIEFING_API_URL</Code>
+              </Table.Td>
+              <Table.Td>
+                <Code>{m.app_url}</Code>
+              </Table.Td>
+              <Table.Td />
+            </Table.Tr>
+            <Table.Tr>
+              <Table.Td>
+                <Code>BRIEFING_JOB_KEY</Code>
+              </Table.Td>
+              <Table.Td>{m.keys.job_key_at ? `created ${when(m.keys.job_key_at)}` : "not created"}</Table.Td>
+              <Table.Td>
+                <Button size="xs" variant="light" loading={jobKey.isPending} onClick={() => jobKey.mutate()}>
+                  {m.keys.job_key_at ? "Rotate" : "Create"}
+                </Button>
+              </Table.Td>
+            </Table.Tr>
+            <Table.Tr>
+              <Table.Td>
+                <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
+              </Table.Td>
+              <Table.Td>{m.keys.db_token_at ? `last revealed ${when(m.keys.db_token_at)}` : "not revealed"}</Table.Td>
+              <Table.Td>
+                <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate()}>
+                  Reveal
+                </Button>
+              </Table.Td>
+            </Table.Tr>
+            <Table.Tr>
+              <Table.Td>
+                <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>GEMINI_API_KEY</Code>
+              </Table.Td>
+              <Table.Td colSpan={2}>Your own; see the setup guide.</Table.Td>
+            </Table.Tr>
+          </Table.Tbody>
+        </Table>
+      </Section>
+
+      <Section title="Bot (MCP)" description="One URL for any MCP client that can send a bearer header.">
+        <Text size="sm">
+          URL: <Code>{m.mcp_url}</Code>
+        </Text>
+        <Group>
+          <Text size="sm">{m.keys.bot_key_at ? `Key created ${when(m.keys.bot_key_at)}` : "No key yet"}</Text>
+          <Button size="xs" variant="light" loading={botKey.isPending} onClick={() => botKey.mutate()}>
+            {m.keys.bot_key_at ? "Rotate key" : "Create key"}
+          </Button>
+        </Group>
+        <Text size="xs" c="dimmed">
+          Rotating stops the old key on its next request.
+        </Text>
+      </Section>
+
+      <Section title="Runs" description="Recent refreshes and how each source went.">
+        <Group>
+          <Button variant="default" size="xs" onClick={() => setDebugOpen(true)}>
+            Run once with debug logs
+          </Button>
+        </Group>
+        <Modal opened={debugOpen} onClose={() => setDebugOpen(false)} title="Run once with debug logs">
+          <Stack>
+            <Alert color="red">
+              The run's GitHub Actions log is public. Debug mode prints titles, provider errors and tracebacks from your
+              data. Use it with a test account.
+            </Alert>
+            <Button
+              color="red"
+              onClick={() => {
+                refresh.mutate(true);
+                setDebugOpen(false);
+              }}
+            >
+              Start a debug run
+            </Button>
+          </Stack>
+        </Modal>
+        {runs.data?.runs.length ? (
+          <Table.ScrollContainer minWidth={560}>
+            <Table>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Started</Table.Th>
+                  <Table.Th>State</Table.Th>
+                  <Table.Th>Sources</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {runs.data.runs.map((r) => (
+                  <Table.Tr key={r.id}>
+                    <Table.Td>
+                      <Text size="sm">{when(r.created_at)}</Text>
+                      <Text size="xs" c="dimmed">
+                        {r.trigger}
+                        {r.debug ? " · debug" : ""}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Badge color={RUN_COLOR[r.state] ?? "gray"} variant="light">
+                        {RUN_LABEL[r.state] ?? r.state}
+                      </Badge>
+                      {r.log_url && (
+                        <Anchor ml="xs" size="xs" href={r.log_url} target="_blank" rel="noreferrer">
+                          log
+                        </Anchor>
+                      )}
+                      {r.problem && (
+                        <Text size="xs" c="dimmed">
+                          {r.problem}
+                        </Text>
+                      )}
+                    </Table.Td>
+                    <Table.Td>
+                      <Group gap={4}>
+                        {Object.entries(r.sources).map(([name, s]) => (
+                          <Badge
+                            key={name}
+                            size="xs"
+                            variant="light"
+                            color={SOURCE_STATE[s.state]?.color ?? "red"}
+                            title={s.detail}
+                          >
+                            {SOURCE_LABEL[name] ?? name}
+                          </Badge>
+                        ))}
+                      </Group>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        ) : (
+          <Text size="sm" c="dimmed">
+            No runs yet.
+          </Text>
+        )}
+      </Section>
+    </Stack>
+  );
+}
+
+export function SettingsPage() {
+  const search = route.useSearch();
+  const navigate = useNavigate();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Number.POSITIVE_INFINITY });
+  const tab = search.tab ?? "profile";
+  return (
+    <Stack maw={900}>
+      <Title order={2}>Settings</Title>
+      <Tabs value={tab} onChange={(t) => navigate({ to: "/settings", search: { tab: t ?? "profile" } })} keepMounted>
+        <Tabs.List mb="md">
+          <Tabs.Tab value="profile">Profile</Tabs.Tab>
+          <Tabs.Tab value="projects">Projects</Tabs.Tab>
+          <Tabs.Tab value="sources">Sources</Tabs.Tab>
+          <Tabs.Tab value="model">Model</Tabs.Tab>
+          <Tabs.Tab value="brief">Brief</Tabs.Tab>
+          <Tabs.Tab value="connections">Connections</Tabs.Tab>
+        </Tabs.List>
+        {settings.isPending && <Loader />}
+        {settings.error && <Alert color="red">{settings.error.message}</Alert>}
+        {settings.data && <SettingsForm initial={settings.data.settings} version={settings.data.version} />}
+        <Tabs.Panel value="connections">
+          <Connections />
+        </Tabs.Panel>
+      </Tabs>
+      <Divider />
+    </Stack>
+  );
+}

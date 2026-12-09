@@ -1,0 +1,354 @@
+"""Hosted job: settings parity, snapshot write-back, claims, guards and quiet logs.
+
+A local SQLite file stands in for Turso, behind the same interface as jobs.hrana.Hrana.
+"""
+from __future__ import annotations
+
+import copy
+import io
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+import uuid
+from contextlib import closing, redirect_stderr, redirect_stdout
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import yaml
+
+from jobs import migrate, refresh, snapshot
+from jobs.hrana import FAIL_UNLESS, DatabaseError, GuardFailed
+from jobs.settings import DEFAULTS, SettingsError, build_config, import_config, validate
+
+ROOT = Path(__file__).resolve().parent.parent
+OPEN: list[sqlite3.Connection] = []
+SENTINEL = "SENTINEL-7d1c-secret-title"
+
+
+class FakeHrana:
+    """jobs.hrana.Hrana on a local SQLite file."""
+
+    def __init__(self, path: Path):
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.lock = threading.Lock()
+
+    def _run(self, sql: str, args: Any = ()) -> list[dict[str, Any]]:
+        cur = self.conn.execute(sql, tuple(args))
+        return [dict(r) for r in cur.fetchall()] if cur.description else []
+
+    def execute(self, sql: str, args: Any = ()) -> list[dict[str, Any]]:
+        with self.lock:
+            try:
+                return self._run(sql, args)
+            except sqlite3.Error as exc:
+                raise DatabaseError(str(exc)) from exc
+
+    def many(self, stmts: Any) -> list[list[dict[str, Any]]]:
+        return [self.execute(s, a) for s, a in stmts]
+
+    def transaction(self, stmts: Any, guard: str | None = None, guard_args: Any = ()) -> list[list[dict[str, Any]]]:
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                if guard:
+                    try:
+                        self._run(FAIL_UNLESS.format(cond=guard), guard_args)
+                    except sqlite3.Error as exc:
+                        raise GuardFailed("guard") from exc
+                out = [self._run(s, a) for s, a in stmts]
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+            self.conn.execute("COMMIT")
+            return out
+
+
+def workspace(tmp: Path) -> FakeHrana:
+    db = FakeHrana(tmp / "remote.db")
+    OPEN.append(db.conn)
+    migrate.apply(db, "workspace")
+    return db
+
+
+def add_task(db: Any, task_id: str, title: str, **extra: Any) -> None:
+    row = {
+        "id": task_id, "title": title, "created_at": "2026-12-01T00:00:00+00:00",
+        "updated_at": "2026-12-01T00:00:00+00:00", **extra,
+    }
+    cols = list(row)
+    db.execute(f"INSERT INTO tasks ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})", [row[c] for c in cols])
+
+
+class Settings(unittest.TestCase):
+    def test_example_config_builds_the_same_config(self):
+        raw = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))
+        built = build_config(import_config(raw), "/tmp/w")
+        for section in ("user", "projects", "ranking", "gmail", "calendar", "chat", "drive_transcripts"):
+            self.assertEqual(built[section], raw[section], section)
+        self.assertEqual(built["llm"]["profile"], raw["llm"]["profile"])
+        for name, spec in raw["llm"]["models"].items():
+            self.assertEqual(built["llm"]["models"][name], spec)
+        for section in ("github", "jira"):
+            expect = {**raw[section]}
+            if section == "github":
+                expect["repos"] = [r if isinstance(r, dict) else {"repo": r, "project": ""} for r in expect["repos"]]
+            self.assertEqual(built[section], expect, section)
+
+    def test_defaults_are_valid(self):
+        self.assertEqual(validate({}), DEFAULTS)
+
+    def test_invalid_values_are_rejected(self):
+        bad = [
+            {"user": {"timezone": "Mars/Base"}},
+            {"user": {"nickname": "x"}},
+            {"ranking": {"now_max": 0}},
+            {"github": {"repos": [{"repo": "not a repo", "project": ""}]}},
+            {"llm": {"profile": "missing"}},
+            {"gmail": {"enabled": "yes"}},
+        ]
+        models = copy.deepcopy(DEFAULTS["llm"]["models"])
+        models["flash-lite"]["chunk"]["input_tokens"] = 900000
+        bad.append({"llm": {"models": models}})
+        for case in bad:
+            with self.subTest(case=case), self.assertRaises(SettingsError):
+                validate(case)
+
+    def test_scopes_follow_enabled_google_sources(self):
+        s = validate({"gmail": {**DEFAULTS["gmail"], "enabled": False}})
+        scopes = build_config(s, "/tmp/w")["auth"]["scopes"]
+        self.assertNotIn("https://www.googleapis.com/auth/gmail.readonly", scopes)
+        self.assertIn("https://www.googleapis.com/auth/calendar.readonly", scopes)
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.remote = workspace(self.tmp)
+        add_task(self.remote, "T-001", "Review the plan")
+        add_task(self.remote, "T-002", "Send the report")
+        self.remote.execute("UPDATE sync_state SET value = '3' WHERE key = 'next_task_seq'")
+        self.local, self.base = self.tmp / "local.db", self.tmp / "base.db"
+        snapshot.download(self.remote, self.local)
+        snapshot.copy(self.local, self.base)
+
+    def local_exec(self, sql: str, args: Any = ()) -> None:
+        with closing(sqlite3.connect(self.local)) as conn:
+            conn.execute(sql, args)
+            conn.commit()
+
+    def remote_task(self, task_id: str) -> dict[str, Any]:
+        return self.remote.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))[0]
+
+    def test_download_keeps_hosted_columns(self):
+        with closing(sqlite3.connect(self.local)) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+        self.assertTrue({"planned_date", "revision", "kind"} <= cols)
+
+    def test_unchanged_copy_writes_nothing(self):
+        self.assertEqual(snapshot.write_back(self.remote, self.base, self.local).changes, 0)
+
+    def test_website_edit_during_run_survives(self):
+        # The website plans T-001 for Friday while the run changes its deadline.
+        self.remote.execute("UPDATE tasks SET planned_date = '2026-12-11', revision = 5 WHERE id = 'T-001'")
+        self.local_exec("UPDATE tasks SET due_date = '2026-12-14' WHERE id = 'T-001'")
+        snapshot.write_back(self.remote, self.base, self.local)
+        t = self.remote_task("T-001")
+        self.assertEqual((t["planned_date"], t["due_date"], t["revision"]), ("2026-12-11", "2026-12-14", 5))
+
+    def test_same_column_conflict_keeps_the_website_value(self):
+        self.remote.execute("UPDATE tasks SET status = 'completed', closed_by = 'me' WHERE id = 'T-002'")
+        self.local_exec("UPDATE tasks SET status = 'waiting' WHERE id = 'T-002'")
+        result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(self.remote_task("T-002")["status"], "completed")
+        self.assertEqual(result.kept_remote, {"tasks": 1})
+        with closing(sqlite3.connect(self.local)) as conn:
+            self.assertEqual(conn.execute("SELECT status FROM tasks WHERE id = 'T-002'").fetchone()[0], "completed")
+
+    def test_task_added_on_the_website_during_run_keeps_its_id(self):
+        add_task(self.remote, "T-003", "Added on the website")
+        self.remote.execute("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        self.local_exec(
+            "INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'Found by the run', 'x', 'x')"
+        )
+        self.local_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(result.renumbered, [("T-003", "T-004")])
+        self.assertEqual(self.remote_task("T-003")["title"], "Added on the website")
+        self.assertEqual(self.remote_task("T-004")["title"], "Found by the run")
+        seq = self.remote.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'")[0]["value"]
+        self.assertEqual(seq, "5")
+
+    def test_sequence_never_moves_backwards(self):
+        self.remote.execute("UPDATE sync_state SET value = '9' WHERE key = 'next_task_seq'")
+        self.local_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(self.remote.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'")[0]["value"], "9")
+
+    def test_lost_claim_writes_nothing(self):
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at, claim_gen) VALUES ('r', 'web', 'running', 'x', 2)")
+        self.local_exec("UPDATE tasks SET title = 'Changed' WHERE id = 'T-001'")
+        with self.assertRaises(GuardFailed):
+            snapshot.write_back(
+                self.remote, self.base, self.local,
+                guard="(SELECT claim_gen FROM runs WHERE id = ?) = ?", guard_args=["r", 1],
+            )
+        self.assertEqual(self.remote_task("T-001")["title"], "Review the plan")
+
+    def test_delete_is_skipped_when_the_website_changed_the_row(self):
+        self.remote.execute("UPDATE tasks SET notes = 'mine' WHERE id = 'T-001'")
+        self.local_exec("DELETE FROM tasks WHERE id = 'T-001'")
+        snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(self.remote_task("T-001")["notes"], "mine")
+
+    def test_large_writes_are_chunked(self):
+        with closing(sqlite3.connect(self.local)) as conn:
+            conn.executemany(
+                "INSERT INTO raw_items (source_key, source_type, item_timestamp, modified_token, payload_json, fetched_at) "
+                "VALUES (?, 'gmail', 'x', 'x', ?, 'x')",
+                [(f"gmail:{i}", json.dumps({"body": "y" * 50})) for i in range(450)],
+            )
+            conn.commit()
+        result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(result.written["raw_items"], 450)
+        self.assertEqual(self.remote.execute("SELECT count(*) AS n FROM raw_items")[0]["n"], 450)
+
+
+class Claims(unittest.TestCase):
+    def setUp(self):
+        self.remote = workspace(Path(tempfile.mkdtemp()))
+
+    def queue(self) -> str:
+        run_id = str(uuid.uuid4())
+        self.remote.execute(
+            "INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', '2026-12-09T00:00:00+00:00')",
+            (run_id,),
+        )
+        return run_id
+
+    def test_a_run_is_claimed_once(self):
+        run_id = self.queue()
+        self.assertEqual(refresh.claim(self.remote, run_id, False), (run_id, 1))
+        self.assertIsNone(refresh.claim(self.remote, run_id, False))
+
+    def test_manual_run_from_github_creates_one_run(self):
+        claimed = refresh.claim(self.remote, "", False)
+        self.assertIsNotNone(claimed)
+        self.assertIsNone(refresh.claim(self.remote, "", False))
+        self.assertEqual(self.remote.execute("SELECT count(*) AS n FROM runs")[0]["n"], 1)
+
+    def test_manual_run_takes_over_a_queued_run(self):
+        run_id = self.queue()
+        self.assertEqual(refresh.claim(self.remote, "", False), (run_id, 1))
+
+    def test_backstop_schedule_starts_nothing_new(self):
+        self.assertIsNone(refresh.claim(self.remote, "", False, only_queued=True))
+        run_id = self.queue()
+        self.assertEqual(refresh.claim(self.remote, "", False, only_queued=True), (run_id, 1))
+
+    def test_stale_lease_is_resumed(self):
+        run_id = self.queue()
+        refresh.claim(self.remote, run_id, False)
+        self.remote.execute("UPDATE runs SET heartbeat_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (run_id,))
+        self.assertEqual(refresh.claim(self.remote, run_id, False), (run_id, 2))
+
+
+class JobRun(unittest.TestCase):
+    """The whole job with the providers replaced, checking logs and final states."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.remote = workspace(self.tmp)
+        settings = validate({
+            "user": {**DEFAULTS["user"], "name": "Test User", "email": "test@example.com"},
+            "github": {**DEFAULTS["github"], "repos": [{"repo": "acme/api", "project": ""}]},
+        })
+        self.remote.execute(
+            "INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, 'x')", (json.dumps(settings),)
+        )
+        self.run_id = str(uuid.uuid4())
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', 'x')", (self.run_id,))
+        self.env = {
+            "TURSO_DATABASE_URL": "https://example.turso.io", "TURSO_AUTH_TOKEN": "t",
+            "BRIEFING_RUN_ID": self.run_id, "GITHUB_TOKEN": "", "JIRA_API_TOKEN": "", "GEMINI_API_KEY": "",
+        }
+
+    def run_job(self, sync: Any, debug: bool = False) -> tuple[int, str]:
+        out = io.StringIO()
+        env = {**self.env, "BRIEFING_DEBUG": "true" if debug else "false", "GITHUB_TOKEN": "gh"}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(refresh, "Hrana", lambda url, token: self.remote), \
+                mock.patch("app.run_all_syncs", sync), \
+                mock.patch("jobs.discover.discover", lambda config: {}), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = refresh.main()
+        return code, out.getvalue()
+
+    def run_row(self) -> dict[str, Any]:
+        return self.remote.execute("SELECT * FROM runs WHERE id = ?", (self.run_id,))[0]
+
+    def test_quiet_mode_prints_no_source_text_even_on_a_crash(self):
+        def sync(db: Any, config: Any) -> set[str]:
+            print(f"[sync] gmail... {SENTINEL}")
+            raise RuntimeError(f"provider said {SENTINEL}")
+
+        code, out = self.run_job(sync)
+        self.assertEqual(code, 1)
+        self.assertNotIn(SENTINEL, out)
+        self.assertIn("category=RuntimeError", out)
+        self.assertEqual(self.run_row()["state"], "failed")
+
+    def test_debug_mode_prints_engine_output_and_is_marked(self):
+        def sync(db: Any, config: Any) -> set[str]:
+            print(f"[sync] {SENTINEL}")
+            return set()
+
+        _, out = self.run_job(sync, debug=True)
+        self.assertIn(SENTINEL, out)
+        self.assertEqual(self.run_row()["debug"], 1)
+
+    def test_run_saves_tasks_and_reports_sources(self):
+        def sync(db: Any, config: Any) -> set[str]:
+            with db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO tasks (id, title, created_at, updated_at) VALUES (?, ?, 'x', 'x')",
+                    (db.allocate_task_id(conn), "Found by the run"),
+                )
+            db.set_sync_value("source_ok:github", "2026-12-09T00:00:00+00:00")
+            return {"github"}
+
+        code, out = self.run_job(sync)
+        self.assertEqual(code, 0)
+        row = self.run_row()
+        self.assertEqual(row["state"], "partial")  # Google is not connected and AI has no key.
+        sources = json.loads(row["sources_json"])
+        self.assertEqual(sources["github"]["state"], "ok")
+        self.assertEqual(sources["gmail"]["state"], "needs_connection")
+        self.assertEqual(sources["ai"]["state"], "not_configured")
+        self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Found by the run")
+        self.assertNotIn("Found by the run", out)
+
+    def test_outdated_fork_writes_nothing_else(self):
+        self.remote.execute("UPDATE meta SET value = '99' WHERE key = 'min_job_version'")
+        code, out = self.run_job(lambda db, config: set())
+        self.assertEqual(code, 1)
+        self.assertEqual(self.run_row()["state"], "needs_update")
+        self.assertEqual(self.remote.execute("SELECT count(*) AS n FROM tasks")[0]["n"], 0)
+
+    def test_missing_settings_fail_with_a_clear_problem(self):
+        self.remote.execute("DELETE FROM settings")
+        code, _ = self.run_job(lambda db, config: set())
+        self.assertEqual(code, 1)
+        self.assertIn("settings", self.run_row()["problem"].lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+def tearDownModule() -> None:
+    for conn in OPEN:
+        conn.close()

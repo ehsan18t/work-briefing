@@ -1,0 +1,466 @@
+"""The hosted refresh job: `python -m jobs.refresh`, run by .github/workflows/refresh.yml.
+
+Secrets come from the runner repository's environment, settings from the user's workspace
+database. Actions logs in a public repository are public, so by default this prints only
+allowlisted fields. BRIEFING_DEBUG=true prints the engine's own output for that run only.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
+
+JOB_VERSION = 1
+LEASE_MINUTES = 20
+HEARTBEAT_SECONDS = 60
+SOURCES = ("gmail", "calendar", "chat", "drive", "github", "jira")
+GOOGLE = ("gmail", "calendar", "chat", "drive")
+_SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+FIELDS = ("run", "stage", "source", "state", "seconds", "items", "written", "pending", "category", "version")
+
+
+class Stop(Exception):
+    """Ends the run with a state and a message for the website."""
+
+    def __init__(self, state: str, problem: str, category: str):
+        super().__init__(problem)
+        self.state, self.problem, self.category = state, problem, category
+
+
+class Log:
+    def __init__(self, debug: bool, out: Any = None):
+        self.debug = debug
+        self.out = out or sys.stdout
+
+    def event(self, **fields: Any) -> None:
+        parts = []
+        for key in FIELDS:
+            if key not in fields:
+                continue
+            value = fields[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                value = str(value)
+                if not _SAFE.match(value):
+                    value = "?"
+            elif isinstance(value, float):
+                value = f"{value:.1f}"
+            parts.append(f"{key}={value}")
+        print("[job] " + " ".join(parts), file=self.out, flush=True)
+
+    @contextlib.contextmanager
+    def engine(self) -> Iterator[None]:
+        """The engine prints titles and errors. Quiet mode swallows all of it, tracebacks included."""
+        if self.debug:
+            yield
+            return
+        sink = io.StringIO()
+        logging.disable(logging.CRITICAL)
+        try:
+            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                yield
+        finally:
+            logging.disable(logging.NOTSET)
+
+
+def category(exc: BaseException) -> str:
+    from core.models import ConfigError, DailyLimitReached
+    from jobs.broker import BrokerError
+    from jobs.settings import SettingsError
+
+    if isinstance(exc, Stop):
+        return exc.category
+    for kind, name in (
+        (GuardFailed, "claim_lost"), (DatabaseError, "database"), (BrokerError, "google_broker"),
+        (SettingsError, "settings"), (ConfigError, "settings"), (DailyLimitReached, "model_quota"),
+    ):
+        if isinstance(exc, kind):
+            return name
+    return type(exc).__name__
+
+
+def first_line(exc: BaseException) -> str:
+    text = str(exc).strip().splitlines()
+    return (text[0] if text else type(exc).__name__)[:300]
+
+
+def env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def stale_before() -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=LEASE_MINUTES)).replace(microsecond=0).isoformat()
+
+
+def gh_links() -> tuple[str | None, str | None]:
+    run_id = env("GITHUB_RUN_ID")
+    if not run_id:
+        return None, None
+    base = env("GITHUB_SERVER_URL") or "https://github.com"
+    return run_id, f"{base}/{env('GITHUB_REPOSITORY')}/actions/runs/{run_id}"
+
+
+def claim(db: Hrana, run_id: str, debug: bool, only_queued: bool = False) -> tuple[str, int] | None:
+    """Claims the requested run, or the user's active run, or a new one. None: nothing to do.
+
+    The scheduled backstop passes only_queued: it picks up a run the website could not
+    dispatch, and never starts a new one.
+    """
+    gh_id, gh_url = gh_links()
+    now = utc_now()
+    if not run_id:
+        active = db.execute(
+            "SELECT id, state, heartbeat_at FROM runs WHERE state IN ('queued', 'dispatched', 'running') "
+            "ORDER BY created_at LIMIT 1"
+        )
+        if active and active[0]["state"] == "running" and (active[0]["heartbeat_at"] or "") >= stale_before():
+            return None
+        if active:
+            run_id = active[0]["id"]
+        elif only_queued:
+            return None
+        else:
+            run_id = str(uuid.uuid4())
+            trigger = "schedule" if env("GITHUB_EVENT_NAME") == "schedule" else "github"
+            db.execute(
+                "INSERT INTO runs(id, trigger, state, debug, created_at) VALUES (?, ?, 'queued', ?, ?)",
+                (run_id, trigger, int(debug), now),
+            )
+    rows = db.execute(
+        "UPDATE runs SET state = 'running', claim_gen = claim_gen + 1, claimed_at = ?, heartbeat_at = ?, "
+        "stage = 'starting', job_version = ?, debug = ?, problem = '', "
+        "gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) "
+        "WHERE id = ? AND (state IN ('queued', 'dispatched') OR (state = 'running' AND heartbeat_at < ?)) "
+        "RETURNING claim_gen",
+        (now, now, JOB_VERSION, int(debug), gh_id, gh_url, run_id, stale_before()),
+    )
+    return (run_id, int(rows[0]["claim_gen"])) if rows else None
+
+
+class Heartbeat:
+    def __init__(self, db: Hrana, run_id: str, gen: int):
+        self.db, self.run_id, self.gen = db, run_id, gen
+        self.stage = "starting"
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def stmt(self) -> tuple[str, list[Any]]:
+        return (
+            "UPDATE runs SET heartbeat_at = ?, stage = ? WHERE id = ? AND claim_gen = ?",
+            [utc_now(), self.stage, self.run_id, self.gen],
+        )
+
+    def _loop(self) -> None:
+        while not self._stop.wait(HEARTBEAT_SECONDS):
+            with contextlib.suppress(Exception):
+                self.db.execute(*self.stmt())
+
+    def __enter__(self) -> "Heartbeat":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self._stop.set()
+
+
+def finish(db: Hrana, run_id: str, gen: int, state: str, problem: str, sources: dict[str, Any], counts: dict[str, Any]) -> None:
+    db.execute(
+        "UPDATE runs SET state = ?, problem = ?, finished_at = ?, stage = 'done', sources_json = ?, counts_json = ? "
+        "WHERE id = ? AND claim_gen = ?",
+        (state, problem[:300], utc_now(), json.dumps(sources), json.dumps(counts), run_id, gen),
+    )
+
+
+class Job:
+    def __init__(self, db: Hrana, run_id: str, gen: int, log: Log, workdir: Path):
+        self.db, self.run_id, self.gen, self.log, self.work = db, run_id, gen, log, workdir
+        self.sources: dict[str, dict[str, str]] = {}
+        self.counts: dict[str, int] = {"written": 0, "kept_remote": 0}
+        self.google_gen = 0
+        self.beat = Heartbeat(db, run_id, gen)
+        self.local = workdir / "workspace.db"
+        self.base = workdir / "base.db"
+        self.ai_done = True
+
+    def guard(self) -> tuple[str, list[Any]]:
+        return (
+            "(SELECT claim_gen FROM runs WHERE id = ?) = ? AND (SELECT generation FROM google_connection WHERE id = 1) = ?",
+            [self.run_id, self.gen, self.google_gen],
+        )
+
+    def checkpoint(self, stage: str) -> None:
+        from jobs.snapshot import write_back
+
+        usage = self.work / "llm_usage.json"
+        if usage.exists():
+            import sqlite3
+            from contextlib import closing
+
+            with closing(sqlite3.connect(self.local)) as conn:
+                conn.execute(
+                    "INSERT INTO sync_state(key, value) VALUES ('llm_usage_json', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (usage.read_text(encoding="utf-8"),),
+                )
+                conn.commit()
+        cond, args = self.guard()
+        self.beat.stage = stage
+        started = time.monotonic()
+        result = write_back(self.db, self.base, self.local, guard=cond, guard_args=args, heartbeat=self.beat.stmt())
+        self.counts["written"] += result.changes
+        self.counts["kept_remote"] += sum(result.kept_remote.values())
+        self.log.event(run=self.run_id, stage=f"{stage}-saved", written=result.changes, seconds=time.monotonic() - started)
+
+    def stage(self, name: str) -> None:
+        self.beat.stage = name
+        self.log.event(run=self.run_id, stage=name)
+        with contextlib.suppress(Exception):
+            self.db.execute(*self.beat.stmt())
+
+    def load_settings(self) -> dict[str, Any]:
+        from jobs.settings import build_config
+
+        rows = self.db.execute("SELECT data_json FROM settings WHERE id = 1")
+        if not rows:
+            raise Stop("failed", "Save your settings on the website before the first refresh.", "settings_missing")
+        return build_config(json.loads(rows[0]["data_json"]), self.work)
+
+    def connect_google(self, config: dict[str, Any]) -> None:
+        from jobs.broker import Broker
+
+        row = self.db.execute("SELECT status, generation FROM google_connection WHERE id = 1")
+        status = row[0]["status"] if row else "disconnected"
+        self.google_gen = int(row[0]["generation"]) if row else 0
+        api, key = env("BRIEFING_API_URL"), env("BRIEFING_JOB_KEY")
+        problem = ""
+        if status != "connected":
+            problem = "Connect Google on the website." if status == "disconnected" else "Reconnect Google on the website."
+        elif not (api and key):
+            problem = "Add BRIEFING_API_URL and BRIEFING_JOB_KEY to the runner repository's secrets."
+        if problem:
+            for name in GOOGLE:
+                section = config["drive_transcripts" if name == "drive" else name]
+                if section.get("enabled"):
+                    section["enabled"] = False
+                    self.sources[name] = {"state": "needs_connection", "detail": problem}
+            return
+        broker = Broker(api, key)
+        cache: list[Any] = []
+
+        def credentials() -> Any:
+            if not cache:
+                cache.append(broker.credentials())
+            return cache[0]
+
+        config["auth"]["broker"] = credentials
+
+    def mark_unconfigured(self, config: dict[str, Any]) -> None:
+        for name, secret, shown in (("github", "GITHUB_TOKEN", "BRIEFING_GITHUB_TOKEN"), ("jira", "JIRA_API_TOKEN", "JIRA_API_TOKEN")):
+            if config[name].get("enabled") and not env(secret):
+                config[name]["enabled"] = False
+                self.sources[name] = {"state": "not_configured", "detail": f"Add {shown} to the runner repository's secrets."}
+        if config["jira"].get("enabled") and not config["jira"].get("base_url"):
+            config["jira"]["enabled"] = False
+            self.sources["jira"] = {"state": "not_configured", "detail": "Set the Jira site on the website."}
+        if config["github"].get("enabled") and not config["github"].get("repos"):
+            config["github"]["enabled"] = False
+            self.sources["github"] = {"state": "not_configured", "detail": "Choose repositories on the website."}
+
+    def read_source_status(self, db: Any, config: dict[str, Any]) -> None:
+        for name in SOURCES:
+            if name in self.sources:
+                continue
+            section = config["drive_transcripts" if name == "drive" else name]
+            if not section.get("enabled"):
+                self.sources[name] = {"state": "off", "detail": ""}
+                continue
+            error = db.get_sync_value(f"source_error:{name}") or ""
+            if error:
+                state = "needs_reconnection" if any(w in error.lower() for w in ("401", "403", "invalid_grant", "reconnect", "refused")) else "failed"
+                self.sources[name] = {"state": state, "detail": error[:200]}
+            else:
+                self.sources[name] = {"state": "ok", "detail": db.get_sync_value(f"source_ok:{name}") or ""}
+        for name, info in self.sources.items():
+            self.log.event(run=self.run_id, stage="sync", source=name, state=info["state"])
+
+    def save_discovered(self, config: dict[str, Any]) -> None:
+        from jobs.discover import discover
+
+        found = discover(config)
+        stmts = []
+        now = utc_now()
+        for kind, values in found.items():
+            for value, label in values[:500]:
+                stmts.append((
+                    "INSERT INTO discovered_options(kind, value, label, found_at, run_id) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(kind, value) DO UPDATE SET label = excluded.label, found_at = excluded.found_at, run_id = excluded.run_id",
+                    [kind, value, label[:200], now, self.run_id],
+                ))
+        for i in range(0, len(stmts), 100):
+            self.db.transaction(stmts[i:i + 100])
+        self.log.event(run=self.run_id, stage="discover", items=len(stmts))
+
+    def run(self) -> str:
+        import app
+        from core import localtime
+        from core.db import WorkspaceDB
+        from core.structured import sync_structured
+        from jobs.snapshot import copy, download
+
+        self.stage("settings")
+        config = self.load_settings()
+        localtime.set_timezone(str(config["user"].get("timezone") or ""))
+        self.mark_unconfigured(config)
+        self.connect_google(config)
+
+        self.stage("download")
+        started = time.monotonic()
+        counts = download(self.db, self.local)
+        copy(self.local, self.base)
+        self.log.event(run=self.run_id, stage="download", items=sum(counts.values()), seconds=time.monotonic() - started)
+        wdb = WorkspaceDB(self.local, self.work / "backups")
+        usage = wdb.get_sync_value("llm_usage_json")
+        if usage:
+            (self.work / "llm_usage.json").write_text(usage, encoding="utf-8")
+
+        self.stage("sync")
+        with self.log.engine():
+            fresh = app.run_all_syncs(wdb, config)
+            sync_structured(wdb, config, fresh)
+        self.read_source_status(wdb, config)
+        self.checkpoint("sync")
+        self.save_discovered(config)
+
+        if not env("GEMINI_API_KEY"):
+            self.sources["ai"] = {"state": "not_configured", "detail": "Add GEMINI_API_KEY to the runner repository's secrets."}
+            self.ai_done = False
+        else:
+            self.stage("ai")
+            self.extract(wdb, config, fresh)
+        failed = [n for n, s in self.sources.items() if s["state"] not in ("ok", "off")]
+        return "partial" if failed or not self.ai_done else "succeeded"
+
+    def extract(self, wdb: Any, config: dict[str, Any], fresh: set[str]) -> None:
+        import app
+        from core.extract import PatchError, fit_chunk, get_batch
+        from core.groups import build_groups, next_chunk, plan_chunks
+        from core.llm import LLMClient
+        from core.models import DailyLimitReached, load_profile
+        from core.structured import sync_structured
+
+        specs = load_profile(config)
+        retries = int(config["llm"].get("max_validation_retries", 2))
+        counter = app.make_counter(config)
+        chunks_done = 0
+        try:
+            with self.log.engine():
+                pending = wdb.get_pending_transcripts()
+                spec = specs["briefing"]
+                planned = plan_chunks(build_groups(wdb), app.chunk_budget(wdb, config, spec), spec.chunk_output)
+                app.preflight(specs, counter, len(pending), len(planned) + 1 + (1 if pending else 0), retries)
+                clients = {s.name: LLMClient(s, counter) for s in specs.values()}
+                app.extract_pending_transcripts(pending, config, wdb, clients[specs["transcript"].name], retries)
+            self.log.event(run=self.run_id, stage="transcripts", items=len(pending))
+            self.checkpoint("transcripts")
+            client = clients[spec.name]
+            tried: set[str] = set()
+            while True:
+                with self.log.engine():
+                    groups = build_groups(wdb, exclude=tried)
+                    chunk = next_chunk(groups, app.chunk_budget(wdb, config, spec), spec.chunk_output)
+                    if chunk is None:
+                        break
+                    batch_id, prompt = fit_chunk(wdb, config, chunk, limit=spec.chunk_input, count_tokens=client.count_tokens)
+                    tried |= set(get_batch(wdb, batch_id).values())
+                    try:
+                        app.process_chunk(prompt, config, wdb, client, retries)
+                    except PatchError:
+                        pass
+                chunks_done += 1
+                self.log.event(run=self.run_id, stage="chunk", items=chunks_done)
+                self.checkpoint("chunk")
+            with self.log.engine():
+                sync_structured(wdb, config, fresh)
+                if tried:
+                    app.review_open(config, wdb, client)
+            self.checkpoint("review")
+        except DailyLimitReached:
+            self.ai_done = False
+            self.sources["ai"] = {"state": "quota", "detail": "Model quota used up; the rest waits for the next run."}
+            self.checkpoint("quota")
+            return
+        left = wdb.get_status_summary()["unprocessed_raw"]
+        self.counts["pending_ai"] = sum(left.values())
+        self.sources["ai"] = {"state": "ok", "detail": f"{chunks_done} chunk(s)"}
+
+
+def check_version(db: Hrana) -> int:
+    rows = db.execute("SELECT value FROM meta WHERE key = 'min_job_version'")
+    return int(rows[0]["value"]) if rows else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    debug = env("BRIEFING_DEBUG").lower() == "true"
+    log = Log(debug)
+    started = time.monotonic()
+    url, token = env("TURSO_DATABASE_URL"), env("TURSO_AUTH_TOKEN")
+    if not (url and token):
+        log.event(stage="start", state="failed", category="database_secrets_missing")
+        return 1
+    db = Hrana(url, token)
+    run_id = env("BRIEFING_RUN_ID")
+    if run_id and not re.fullmatch(r"[0-9a-f-]{36}", run_id):
+        log.event(stage="start", state="failed", category="bad_run_id")
+        return 1
+    try:
+        required = check_version(db)
+        claimed = claim(db, run_id, debug, only_queued=env("GITHUB_EVENT_NAME") == "schedule")
+    except Exception as exc:
+        log.event(stage="claim", state="failed", category=category(exc))
+        return 1
+    if claimed is None:
+        log.event(stage="claim", state="nothing_to_do")
+        return 0
+    run_id, gen = claimed
+    log.event(run=run_id, stage="claim", state="running", version=JOB_VERSION)
+    if required > JOB_VERSION:
+        finish(db, run_id, gen, "needs_update", "Update your fork (Sync fork on GitHub), then refresh again.", {}, {})
+        log.event(run=run_id, stage="version", state="needs_update", category="outdated_fork")
+        return 1
+    with tempfile.TemporaryDirectory(prefix="briefing-") as tmp:
+        job = Job(db, run_id, gen, log, Path(tmp))
+        with job.beat:
+            try:
+                state = job.run()
+                problem = ""
+            except Exception as exc:
+                state = exc.state if isinstance(exc, Stop) else "failed"
+                problem = exc.problem if isinstance(exc, Stop) else first_line(exc)
+                log.event(run=run_id, stage=job.beat.stage, state=state, category=category(exc))
+                if debug:
+                    import traceback
+
+                    traceback.print_exc()
+        try:
+            finish(db, run_id, gen, state, problem, job.sources, job.counts)
+        except Exception as exc:
+            log.event(run=run_id, stage="finish", state="failed", category=category(exc))
+            return 1
+    log.event(run=run_id, stage="done", state=state, seconds=time.monotonic() - started, written=job.counts["written"])
+    return 0 if state in ("succeeded", "partial") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

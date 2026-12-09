@@ -6,7 +6,7 @@ user:
   # Other ways people address you in messages
   aliases: ["Your", "@Your Name"]
   email: "you@example.com"
-  # IANA timezone, e.g. "Europe/London" or "Asia/Dhaka"
+  # IANA timezone, e.g. "Europe/London" or "Asia/Tokyo"
   timezone: "UTC"
 
 # Projects you are involved in (matched anywhere by full name OR shorthand)

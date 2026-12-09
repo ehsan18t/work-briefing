@@ -1,0 +1,178 @@
+// /api/*: the website's API. The user always comes from the session, a bot key or a job key.
+import { SESSION_COOKIE } from "./auth.ts";
+import { num, str } from "./db.ts";
+import { accessToken, connection, disconnect, options } from "./google.ts";
+import { bearer, body, cookies, HttpError, json } from "./http.ts";
+import { connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
+import { DEFAULTS, SettingsError, validate } from "./settings.ts";
+import { addTask, brief, detail, editTask, loadSettings, search, setStatus } from "./tasks.ts";
+import { control, mintDatabaseToken, now, rotateKey, type User, userByKey, userBySession, workspace } from "./users.ts";
+
+const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
+const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
+
+async function sessionUser(req: Request, env: Env): Promise<User> {
+  const user = await userBySession(env, cookies(req).get(SESSION_COOKIE) ?? "");
+  if (!user) throw new HttpError(401, "signed_out", "Sign in to continue.");
+  // Cross-site pages cannot set this header without a CORS preflight, which is never allowed.
+  if (req.method !== "GET" && req.headers.get("X-Requested-With") !== "briefing")
+    throw new HttpError(403, "csrf", "Missing request header.");
+  return user;
+}
+
+export async function me(env: Env, user: User) {
+  const ws = workspace(env, user);
+  const [google, run, settings, runs] = await Promise.all([
+    connection(ws),
+    runner(env, user),
+    loadSettings(ws),
+    latestRuns(ws, 1),
+  ]);
+  return {
+    user: { email: user.email, name: user.name },
+    keys: { job_key_at: user.job_key_at, bot_key_at: user.bot_key_at, db_token_at: user.db_token_at },
+    google: { status: google.status, email: google.email, scopes: google.scopes, connected_at: google.connected_at },
+    runner: run,
+    settings_saved: settings.version > 0,
+    timezone: settings.settings.user.timezone,
+    last_run: runs[0] ?? null,
+    upstream: env.UPSTREAM_REPO,
+    app_url: env.APP_URL,
+    mcp_url: `${env.APP_URL}/mcp`,
+  };
+}
+
+export async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
+  const path = url.pathname;
+  const method = req.method;
+
+  if (path === "/api/health") return json({ ok: true, service: "work-briefing" });
+
+  if (path === "/api/job/google-token" && method === "POST") {
+    const user = await userByKey(env, "job", bearer(req));
+    if (!user) throw new HttpError(401, "bad_key", "Job key refused.");
+    return json(await accessToken(env, workspace(env, user), user));
+  }
+
+  const user = await sessionUser(req, env);
+  const ws = workspace(env, user);
+
+  if (path === "/api/me" && method === "GET") return json(await me(env, user));
+
+  if (path === "/api/brief" && method === "GET") {
+    const { settings } = await loadSettings(ws);
+    return json(await brief(ws, settings));
+  }
+
+  if (path === "/api/tasks" && method === "GET") {
+    const { settings } = await loadSettings(ws);
+    const status = url.searchParams.get("status");
+    return json({
+      tasks: await search(ws, settings, {
+        q: url.searchParams.get("q") ?? "",
+        status: status === "closed" || status === "all" ? status : "active",
+      }),
+    });
+  }
+  if (path === "/api/tasks" && method === "POST") {
+    return json({ task: await addTask(ws, await body(req), "web") }, 201);
+  }
+  const t = TASK.exec(path);
+  if (t?.[1]) {
+    const id = t[1];
+    if (!t[2] && method === "GET") {
+      const { settings } = await loadSettings(ws);
+      return json(await detail(ws, settings, id));
+    }
+    if (!t[2] && method === "PATCH") return json({ task: await editTask(ws, id, await body(req), "web") });
+    if (t[2] && method === "POST") {
+      const b = await body<{ revision?: unknown; outcome?: unknown }>(req);
+      const action = t[2] as "complete" | "drop" | "reopen";
+      return json({ task: await setStatus(ws, id, b.revision, action, "web", b.outcome) });
+    }
+  }
+
+  if (path === "/api/settings" && method === "GET") {
+    const s = await loadSettings(ws);
+    return json({ settings: s.settings, version: s.version, updated_at: s.updated_at, defaults: DEFAULTS });
+  }
+  if (path === "/api/settings" && method === "PUT") {
+    const b = await body<{ settings?: unknown; version?: unknown }>(req);
+    let clean: ReturnType<typeof validate>;
+    try {
+      clean = validate(b.settings);
+    } catch (err) {
+      if (err instanceof SettingsError) throw new HttpError(422, "invalid", err.message);
+      throw err;
+    }
+    const version = typeof b.version === "number" ? b.version : -1;
+    const at = now();
+    const res = await ws.all(
+      `INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET version = version + 1, data_json = excluded.data_json, updated_at = excluded.updated_at
+       WHERE settings.version = ?
+       RETURNING version`,
+      [JSON.stringify(clean), at, version],
+    );
+    if (!res.length) {
+      const s = await loadSettings(ws);
+      throw new HttpError(409, "conflict", "Settings changed in another tab. Here are the saved values.", {
+        settings: s.settings,
+        version: s.version,
+      });
+    }
+    return json({ settings: clean, version: num(res[0]?.version), updated_at: at });
+  }
+
+  if (path === "/api/options" && method === "GET") {
+    const rows = await ws.all("SELECT kind, value, label, found_at FROM discovered_options ORDER BY kind, value");
+    const out: Record<string, { value: string; label: string; found_at: string }[]> = {};
+    for (const r of rows) {
+      const list = out[str(r.kind)] ?? [];
+      list.push({ value: str(r.value), label: str(r.label), found_at: str(r.found_at) });
+      out[str(r.kind)] = list;
+    }
+    return json({ options: out });
+  }
+
+  if (path === "/api/google/options" && method === "GET") {
+    return json({
+      options: await options(env, ws, user, url.searchParams.get("kind") ?? "", url.searchParams.get("q") ?? ""),
+    });
+  }
+  if (path === "/api/google/disconnect" && method === "POST") {
+    await disconnect(env, ws, user);
+    return json({ ok: true });
+  }
+
+  if (path === "/api/runner" && method === "GET") return json({ runner: await runner(env, user) });
+  if (path === "/api/runner" && method === "PUT") {
+    const b = await body<{ repo?: unknown; token?: unknown }>(req);
+    return json({ runner: await connectRunner(env, user, String(b.repo ?? "").trim(), String(b.token ?? "").trim()) });
+  }
+  if (path === "/api/runner" && method === "DELETE") {
+    await removeRunner(env, user);
+    return json({ ok: true });
+  }
+
+  if (path === "/api/keys/job" && method === "POST") return json({ key: await rotateKey(env, user, "job") });
+  if (path === "/api/keys/bot" && method === "POST") return json({ key: await rotateKey(env, user, "bot") });
+  if (path === "/api/keys/database" && method === "POST") {
+    const token = await mintDatabaseToken(env, user);
+    await control(env).run("UPDATE users SET db_token_at = ? WHERE id = ?", [now(), user.id]);
+    return json({ url: user.db_url.replace(/^https:\/\//, "libsql://"), token });
+  }
+
+  if (path === "/api/runs" && method === "GET") return json({ runs: await latestRuns(ws, 10) });
+  if (path === "/api/runs" && method === "POST") {
+    const b = await body<{ debug?: unknown }>(req);
+    const { run, created } = await requestRun(env, user, "web", b.debug === true);
+    return json({ run, created }, 202);
+  }
+  const r = RUN.exec(path);
+  if (r?.[1] && method === "GET") return json({ run: await getRun(ws, r[1]) });
+
+  throw new HttpError(404, "not_found", "Not found.");
+}
+
+export { DEFAULTS };

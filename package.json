@@ -1,0 +1,46 @@
+{
+  "name": "work-briefing",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "gen": "node scripts/gen-migrations.mjs",
+    "dev:web": "vite --config web/vite.config.ts",
+    "dev:worker": "npm run gen && wrangler dev",
+    "check": "biome check --error-on-warnings",
+    "fix": "biome check --error-on-warnings --write",
+    "typecheck": "npm run gen && tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "typecheck:full": "tsc -p tsconfig.json --skipLibCheck false --exactOptionalPropertyTypes false --lib ES2024,ES2025.Collection,DOM,DOM.Iterable",
+    "test": "npm run gen && node --test \"worker/test/*.test.ts\"",
+    "build": "npm run gen && vite build --config web/vite.config.ts && wrangler deploy --dry-run --outdir .wrangler/bundle",
+    "deploy": "npm run gen && vite build --config web/vite.config.ts && wrangler deploy",
+    "cf-types": "wrangler types worker/worker-configuration.d.ts --env-file worker/secrets.example.env",
+    "prepare": "lefthook install"
+  },
+  "dependencies": {
+    "@mantine/core": "9.9.0",
+    "@mantine/dates": "9.9.0",
+    "@mantine/form": "9.9.0",
+    "@mantine/hooks": "9.9.0",
+    "@mantine/notifications": "9.9.0",
+    "@tabler/icons-react": "3.56.0",
+    "@tanstack/react-query": "5.108.7",
+    "@tanstack/react-router": "1.171.0",
+    "dayjs": "1.11.23",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "lefthook": "2.3.2",
+    "typescript": "7.1.1-rc",
+    "vite": "8.4.2",
+    "wrangler": "4.172.1"
+  }
+}

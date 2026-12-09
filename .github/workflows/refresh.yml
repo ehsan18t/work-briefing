@@ -1,0 +1,53 @@
+# Runs one user's refresh. The website starts it with a run ID; running it by hand also works.
+# Actions logs in a public repository are public: the job prints only allowlisted fields
+# unless `debug` is true for that one run.
+name: refresh
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID from the website. Leave empty to start a refresh."
+        required: false
+        default: ""
+        type: string
+      debug:
+        description: "Print debug logs for this run only. The log is public: use a test account."
+        required: false
+        default: false
+        type: boolean
+  # Backstop: picks up a refresh the website queued but could not dispatch. Starts nothing new.
+  schedule:
+    - cron: "23 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m jobs.refresh
+        env:
+          BRIEFING_RUN_ID: ${{ inputs.run_id }}
+          BRIEFING_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
+          BRIEFING_API_URL: ${{ secrets.BRIEFING_API_URL }}
+          BRIEFING_JOB_KEY: ${{ secrets.BRIEFING_JOB_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.BRIEFING_GITHUB_TOKEN }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

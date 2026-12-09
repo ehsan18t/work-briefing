@@ -1,0 +1,222 @@
+// Refresh runs: request, dispatch to the user's runner repository, status, and the cron schedule.
+
+import type { Runner, RunView } from "../../shared/types.ts";
+import { open, seal } from "./crypto.ts";
+import { type Db, num, type Row, str } from "./db.ts";
+import { HttpError } from "./http.ts";
+import { dayIn, hourIn } from "./ranking.ts";
+import { loadSettings } from "./tasks.ts";
+import { control, now, toUser, type User, workspace } from "./users.ts";
+
+export type { Runner, RunView };
+
+const GH = "https://api.github.com";
+const WORKFLOW = "refresh.yml";
+const LEASE_MS = 20 * 60_000;
+const START_TIMEOUT_MS = 30 * 60_000;
+const ACTIVE = ["queued", "dispatched", "running"];
+
+function gh(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "work-briefing",
+  };
+}
+
+export async function runner(env: Env, user: User): Promise<Runner | null> {
+  const row = await control(env).one("SELECT * FROM runners WHERE user_id = ?", [user.id]);
+  return row
+    ? {
+        repo: str(row.repo),
+        status: str(row.status),
+        checked_at: str(row.checked_at),
+        token_expires: str(row.token_expires),
+        default_branch: str(row.default_branch),
+      }
+    : null;
+}
+
+/** Tests the dispatch token by reading the repository and its refresh workflow, then stores it sealed. */
+export async function connectRunner(env: Env, user: User, repo: string, token: string): Promise<Runner> {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new HttpError(422, "invalid", "Use owner/repo.");
+  if (!token || token.length > 400) throw new HttpError(422, "invalid", "Paste the dispatch token.");
+  const repoRes = await fetch(`${GH}/repos/${repo}`, { headers: gh(token) });
+  if (!repoRes.ok)
+    throw new HttpError(
+      422,
+      "runner",
+      `GitHub refused the token for ${repo} (HTTP ${repoRes.status}). Check its repository access.`,
+    );
+  const info = (await repoRes.json()) as { default_branch?: string };
+  const wf = await fetch(`${GH}/repos/${repo}/actions/workflows/${WORKFLOW}`, { headers: gh(token) });
+  if (!wf.ok)
+    throw new HttpError(
+      422,
+      "runner",
+      `${repo} has no readable ${WORKFLOW} (HTTP ${wf.status}). Fork the project, or sync your fork, and give the token Actions access.`,
+    );
+  const expires = repoRes.headers.get("github-authentication-token-expiration") ?? "";
+  const sealed = await seal(env.APP_KEY, `dispatch:${user.id}`, token);
+  await control(env).run(
+    `INSERT INTO runners(user_id, repo, token_enc, token_expires, status, checked_at, default_branch) VALUES (?, ?, ?, ?, 'ok', ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET repo = excluded.repo, token_enc = excluded.token_enc, token_expires = excluded.token_expires,
+       status = 'ok', checked_at = excluded.checked_at, default_branch = excluded.default_branch`,
+    [user.id, repo, sealed, expires, now(), info.default_branch ?? "main"],
+  );
+  return (await runner(env, user)) as Runner;
+}
+
+export async function removeRunner(env: Env, user: User): Promise<void> {
+  await control(env).run("DELETE FROM runners WHERE user_id = ?", [user.id]);
+}
+
+function runView(r: Row): RunView {
+  const parse = <T>(v: unknown, d: T): T => {
+    try {
+      return JSON.parse(str(v as string) || "null") ?? d;
+    } catch {
+      return d;
+    }
+  };
+  return {
+    id: str(r.id),
+    trigger: str(r.trigger),
+    state: str(r.state),
+    debug: num(r.debug) === 1,
+    stage: str(r.stage),
+    problem: str(r.problem),
+    created_at: str(r.created_at),
+    dispatched_at: str(r.dispatched_at),
+    claimed_at: str(r.claimed_at),
+    finished_at: str(r.finished_at),
+    log_url: str(r.gh_run_url),
+    sources: parse(r.sources_json, {}),
+    counts: parse(r.counts_json, {}),
+  };
+}
+
+export async function latestRuns(ws: Db, limit = 10): Promise<RunView[]> {
+  return (await ws.all(`SELECT * FROM runs ORDER BY created_at DESC LIMIT ${Math.min(limit, 50)}`)).map(runView);
+}
+
+export async function getRun(ws: Db, id: string): Promise<RunView> {
+  const row = await ws.one("SELECT * FROM runs WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "not_found", "Run not found.");
+  return runView(row);
+}
+
+/** Marks runs that stopped responding, or never started, as failed. */
+async function expire(ws: Db): Promise<void> {
+  const t = Date.now();
+  await ws.many([
+    {
+      sql: "UPDATE runs SET state = 'failed', problem = 'The job stopped responding.', finished_at = ? WHERE state = 'running' AND heartbeat_at < ?",
+      args: [now(), new Date(t - 2 * LEASE_MS).toISOString()],
+    },
+    {
+      sql: "UPDATE runs SET state = 'failed', problem = 'GitHub never started the job. Check the Actions tab of your runner repository.', finished_at = ? WHERE state = 'dispatched' AND dispatched_at < ?",
+      args: [now(), new Date(t - START_TIMEOUT_MS).toISOString()],
+    },
+  ]);
+}
+
+/** Returns the active run, or queues and dispatches a new one. Repeat requests return the same ID. */
+export async function requestRun(
+  env: Env,
+  user: User,
+  trigger: "web" | "bot" | "schedule",
+  debug = false,
+): Promise<{ run: RunView; created: boolean }> {
+  const ws = workspace(env, user);
+  await expire(ws);
+  const marks = ACTIVE.map(() => "?").join(", ");
+  const id = crypto.randomUUID();
+  // Insert only when no run is active, in one statement, so two requests cannot both start one.
+  await ws.run(
+    `INSERT INTO runs(id, trigger, state, debug, created_at)
+     SELECT ?, ?, 'queued', ?, ? WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks}))`,
+    [id, trigger, debug ? 1 : 0, now(), ...ACTIVE],
+  );
+  const active = await ws.one(`SELECT * FROM runs WHERE state IN (${marks}) ORDER BY created_at LIMIT 1`, ACTIVE);
+  if (!active) throw new HttpError(500, "internal", "The run could not be queued.");
+  const created = str(active.id) === id;
+  if (created || str(active.state) === "queued") await dispatch(env, user, ws, str(active.id), num(active.debug) === 1);
+  return { run: await getRun(ws, str(active.id)), created };
+}
+
+export async function dispatch(env: Env, user: User, ws: Db, runId: string, debug: boolean): Promise<void> {
+  const row = await control(env).one("SELECT * FROM runners WHERE user_id = ?", [user.id]);
+  if (!row) {
+    await ws.run("UPDATE runs SET problem = ? WHERE id = ? AND state = 'queued'", [
+      "Connect your runner repository in Settings, or run refresh.yml from GitHub.",
+      runId,
+    ]);
+    return;
+  }
+  const repo = str(row.repo);
+  let token: string;
+  try {
+    token = await open(env.APP_KEY, `dispatch:${user.id}`, str(row.token_enc));
+  } catch {
+    await markRunner(env, user, "reconnect");
+    return;
+  }
+  const res = await fetch(`${GH}/repos/${repo}/actions/workflows/${WORKFLOW}/dispatches`, {
+    method: "POST",
+    headers: { ...gh(token), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ref: str(row.default_branch) || "main",
+      inputs: { run_id: runId, debug: debug ? "true" : "false" },
+      return_run_details: true,
+    }),
+  });
+  if (res.status === 200 || res.status === 204) {
+    let ghId: string | null = null;
+    let url: string | null = null;
+    if (res.status === 200) {
+      const data = (await res.json().catch(() => ({}))) as { workflow_run_id?: number; html_url?: string };
+      ghId = data.workflow_run_id ? String(data.workflow_run_id) : null;
+      url = data.html_url ?? (ghId ? `https://github.com/${repo}/actions/runs/${ghId}` : null);
+    }
+    await ws.run(
+      "UPDATE runs SET state = 'dispatched', dispatched_at = ?, problem = '', gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) WHERE id = ? AND state = 'queued'",
+      [now(), ghId, url, runId],
+    );
+    if (str(row.status) !== "ok") await markRunner(env, user, "ok");
+    return;
+  }
+  const problem =
+    res.status === 401 || res.status === 403 || res.status === 404
+      ? "Reconnect your runner repository: GitHub refused the dispatch token."
+      : `GitHub did not accept the refresh (HTTP ${res.status}). It will be retried.`;
+  await ws.run("UPDATE runs SET problem = ? WHERE id = ? AND state = 'queued'", [problem, runId]);
+  if (res.status === 401 || res.status === 403 || res.status === 404) await markRunner(env, user, "reconnect");
+}
+
+async function markRunner(env: Env, user: User, status: string): Promise<void> {
+  await control(env).run("UPDATE runners SET status = ?, checked_at = ? WHERE user_id = ?", [status, now(), user.id]);
+}
+
+/** Every 15 minutes: retry queued runs, expire stuck ones, and start the morning refresh. */
+export async function scheduled(env: Env): Promise<void> {
+  const users = (await control(env).all("SELECT * FROM users")).map(toUser);
+  for (const user of users) {
+    try {
+      const ws = workspace(env, user);
+      await expire(ws);
+      const queued = await ws.one("SELECT id, debug FROM runs WHERE state = 'queued' ORDER BY created_at LIMIT 1");
+      if (queued) await dispatch(env, user, ws, str(queued.id), num(queued.debug) === 1);
+      const { settings, version } = await loadSettings(ws);
+      if (!version) continue;
+      const tz = settings.user.timezone;
+      const day = dayIn(Date.now(), tz);
+      if (user.last_scheduled_day === day || hourIn(Date.now(), tz) < settings.user.morning_hour) continue;
+      await control(env).run("UPDATE users SET last_scheduled_day = ? WHERE id = ?", [day, user.id]);
+      await requestRun(env, user, "schedule");
+    } catch (err) {
+      console.error("schedule failed for a user", err instanceof Error ? err.name : "unknown");
+    }
+  }
+}

@@ -1,9 +1,0 @@
-{
-  // Placeholder deploy so the site URL exists; the real app replaces src/ in phase 2.
-  "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "work-briefing",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-12-01",
-  "workers_dev": true,
-  "observability": { "enabled": true }
-}

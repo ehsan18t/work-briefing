@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "defaults": {
+    "user": {
+      "name": "",
+      "aliases": [],
+      "email": "",
+      "timezone": "UTC",
+      "morning_hour": 7
+    },
+    "projects": [],
+    "storage": {
+      "completed_history_days": 30
+    },
+    "llm": {
+      "profile": "testing",
+      "max_validation_retries": 2,
+      "profiles": {
+        "testing": { "transcript": "flash-lite", "briefing": "flash-lite" },
+        "real": { "transcript": "flash-lite", "briefing": "hydrogen" }
+      },
+      "models": {
+        "flash-lite": {
+          "id": "gemini-3.5-flash-lite",
+          "thinking": { "transcript": "medium", "briefing": "high" },
+          "limits": { "rpm": 15, "tpm": 250000, "rpd": 500 },
+          "chunk": { "input_tokens": 25000, "output_tokens": 30000 }
+        },
+        "hydrogen": {
+          "id": "gemini-4-hydrogen",
+          "thinking": { "transcript": "high", "briefing": "high" },
+          "limits": { "rpm": 5, "tpm": 250000, "rpd": 20 },
+          "chunk": { "input_tokens": 120000, "output_tokens": 30000 }
+        }
+      }
+    },
+    "ranking": {
+      "now_max": 5,
+      "today_max": 8,
+      "due_soon_days": 1,
+      "week_days": 7,
+      "overdue_stale_days": 14,
+      "quiet_days": 21,
+      "rsvp_days": 2,
+      "fyi_days": 3,
+      "group_reviews_from": 3
+    },
+    "gmail": {
+      "enabled": true,
+      "max_units_per_minute": 4500,
+      "exclude_query": "-category:promotions -category:social -from:noreply -from:no-reply",
+      "ignored_senders": [
+        "calendar-notification@google.com",
+        "drive-shares-dm-noreply@google.com",
+        "comments-noreply@docs.google.com",
+        "no-reply@accounts.google.com"
+      ],
+      "max_body_chars": 3000
+    },
+    "calendar": {
+      "enabled": true,
+      "calendar_ids": ["primary"],
+      "lookback_days": 2,
+      "lookahead_days": 14
+    },
+    "chat": {
+      "enabled": true,
+      "include_dms": true,
+      "include_group_chats": true,
+      "channels": {
+        "work": [],
+        "general": [],
+        "announcement": [],
+        "learning": []
+      },
+      "user_name_overrides": {},
+      "thread_context_messages": 3
+    },
+    "drive_transcripts": {
+      "enabled": true,
+      "include_calendar_attachments": true,
+      "folder_ids": [],
+      "title_keywords": ["Transcript", "Meeting notes", "Notes by Gemini"],
+      "exclude_title_keywords": ["Template", "Guidelines", "Timeline"],
+      "min_substantive_chars": 80
+    },
+    "github": {
+      "enabled": true,
+      "username": "",
+      "lookback_days": 30,
+      "check_open_pr_reviews": true,
+      "repos": []
+    },
+    "jira": {
+      "enabled": true,
+      "base_url": "",
+      "email": "",
+      "project_keys": [],
+      "handed_off_statuses": ["QA"],
+      "lookback_days": 30
+    }
+  },
+  "rules": {
+    "user.name": { "type": "string", "max": 120 },
+    "user.aliases": { "type": "strings", "max": 20, "itemMax": 80 },
+    "user.email": { "type": "string", "max": 254, "format": "email" },
+    "user.timezone": { "type": "string", "min": 1, "max": 64, "format": "timezone" },
+    "user.morning_hour": { "type": "integer", "min": 0, "max": 23 },
+    "projects": {
+      "type": "list",
+      "max": 50,
+      "item": {
+        "name": { "type": "string", "min": 1, "max": 80 },
+        "shorthand": { "type": "string", "max": 20 }
+      }
+    },
+    "storage.completed_history_days": { "type": "integer", "min": 1, "max": 365 },
+    "llm.profile": { "type": "string", "min": 1, "max": 40 },
+    "llm.max_validation_retries": { "type": "integer", "min": 0, "max": 5 },
+    "llm.profiles": { "type": "profiles" },
+    "llm.models": { "type": "models" },
+    "ranking.now_max": { "type": "integer", "min": 1, "max": 50 },
+    "ranking.today_max": { "type": "integer", "min": 1, "max": 50 },
+    "ranking.due_soon_days": { "type": "integer", "min": 0, "max": 30 },
+    "ranking.week_days": { "type": "integer", "min": 1, "max": 60 },
+    "ranking.overdue_stale_days": { "type": "integer", "min": 1, "max": 365 },
+    "ranking.quiet_days": { "type": "integer", "min": 1, "max": 365 },
+    "ranking.rsvp_days": { "type": "integer", "min": 0, "max": 30 },
+    "ranking.fyi_days": { "type": "integer", "min": 0, "max": 60 },
+    "ranking.group_reviews_from": { "type": "integer", "min": 2, "max": 50 },
+    "gmail.enabled": { "type": "boolean" },
+    "gmail.max_units_per_minute": { "type": "integer", "min": 100, "max": 6000 },
+    "gmail.exclude_query": { "type": "string", "max": 500 },
+    "gmail.ignored_senders": { "type": "strings", "max": 200, "itemMax": 254 },
+    "gmail.max_body_chars": { "type": "integer", "min": 200, "max": 20000 },
+    "calendar.enabled": { "type": "boolean" },
+    "calendar.calendar_ids": { "type": "strings", "max": 20, "itemMax": 254 },
+    "calendar.lookback_days": { "type": "integer", "min": 0, "max": 60 },
+    "calendar.lookahead_days": { "type": "integer", "min": 1, "max": 90 },
+    "chat.enabled": { "type": "boolean" },
+    "chat.include_dms": { "type": "boolean" },
+    "chat.include_group_chats": { "type": "boolean" },
+    "chat.channels.work": { "type": "strings", "max": 100, "itemMax": 200 },
+    "chat.channels.general": { "type": "strings", "max": 100, "itemMax": 200 },
+    "chat.channels.announcement": { "type": "strings", "max": 100, "itemMax": 200 },
+    "chat.channels.learning": { "type": "strings", "max": 100, "itemMax": 200 },
+    "chat.user_name_overrides": { "type": "stringMap", "max": 200, "itemMax": 120 },
+    "chat.thread_context_messages": { "type": "integer", "min": 0, "max": 20 },
+    "drive_transcripts.enabled": { "type": "boolean" },
+    "drive_transcripts.include_calendar_attachments": { "type": "boolean" },
+    "drive_transcripts.folder_ids": { "type": "strings", "max": 50, "itemMax": 200 },
+    "drive_transcripts.title_keywords": { "type": "strings", "max": 50, "itemMax": 80 },
+    "drive_transcripts.exclude_title_keywords": { "type": "strings", "max": 50, "itemMax": 80 },
+    "drive_transcripts.min_substantive_chars": { "type": "integer", "min": 0, "max": 10000 },
+    "github.enabled": { "type": "boolean" },
+    "github.username": { "type": "string", "max": 39 },
+    "github.lookback_days": { "type": "integer", "min": 1, "max": 365 },
+    "github.check_open_pr_reviews": { "type": "boolean" },
+    "github.repos": {
+      "type": "list",
+      "max": 100,
+      "item": {
+        "repo": { "type": "string", "min": 3, "max": 140, "format": "repo" },
+        "project": { "type": "string", "max": 20 }
+      }
+    },
+    "jira.enabled": { "type": "boolean" },
+    "jira.base_url": { "type": "string", "max": 200, "format": "https" },
+    "jira.email": { "type": "string", "max": 254, "format": "email" },
+    "jira.project_keys": { "type": "strings", "max": 50, "itemMax": 20 },
+    "jira.handed_off_statuses": { "type": "strings", "max": 20, "itemMax": 60 },
+    "jira.lookback_days": { "type": "integer", "min": 1, "max": 365 }
+  }
+}

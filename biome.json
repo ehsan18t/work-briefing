@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "worker/src/**",
+      "worker/test/**",
+      "web/**",
+      "scripts/**",
+      "*.json",
+      "*.jsonc",
+      "schema/**",
+      "!worker/src/migrations.gen.ts",
+      "!worker/worker-configuration.d.ts",
+      "!**/dist"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "suspicious": { "noExplicitAny": "error", "noDebugger": "error" },
+      "correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" },
+      "style": { "noNonNullAssertion": "error" }
+    }
+  }
+}

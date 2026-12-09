@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "work-briefing",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/mcp/*"]
+  },
+  // Every 15 minutes: start the morning refresh for users whose local morning has passed.
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "vars": {
+    "APP_URL": "https://work-briefing.ahsan-khan.workers.dev",
+    "TURSO_ORG": "ehsankhan",
+    "TURSO_GROUP": "briefing",
+    "CONTROL_DB_URL": "https://wb-control-ehsankhan.aws-ap-south-1.turso.io",
+    "UPSTREAM_REPO": "ehsan18t/work-briefing"
+  }
+  // Secrets (wrangler secret put): TURSO_GROUP_TOKEN, TURSO_PLATFORM_TOKEN, APP_KEY,
+  // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ALLOWED_EMAILS.
+}

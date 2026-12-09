@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "types": ["./worker/worker-configuration.d.ts"],
+    "skipLibCheck": false
+  },
+  "include": ["worker/src/**/*.ts", "worker/worker-configuration.d.ts", "shared/**/*.ts"]
+}
