@@ -631,6 +631,14 @@ class Job:
             unfinished = len(wdb.get_pending_transcripts())
             self.log.event(run=self.run_id, stage="transcripts", items=len(pending), pending=unfinished)
             self.checkpoint("transcripts")
+            if env("BRIEFING_SKIP_BRIEFING").lower() == "true":
+                left = self.pending(wdb)
+                self.ai_done = left == 0
+                self.sources["ai"] = {
+                    "state": "partial" if left else "ok",
+                    "detail": f"Transcripts extracted; {left} item(s) left for manual briefing." if left else "Transcripts extracted; nothing pending.",
+                }
+                return
             client = clients[spec.name]
             tried: set[str] = set()
             while True:

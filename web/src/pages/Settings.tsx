@@ -121,9 +121,16 @@ function jiraHost(url: string): string {
 
 function values(list: string[], options: Option[] | undefined): { value: string; label: string }[] {
   const seen = new Map<string, string>();
-  for (const o of options ?? []) seen.set(o.value, o.label);
+  for (const o of options ?? []) seen.set(o.value, o.label || o.value);
   for (const v of list) if (!seen.has(v)) seen.set(v, v);
   return [...seen].map(([value, label]) => ({ value, label }));
+}
+
+function repoValues(list: string[], options: Option[] | undefined): { value: string; label: string }[] {
+  const seen = new Set<string>();
+  for (const o of options ?? []) seen.add(o.value);
+  for (const v of list) seen.add(v);
+  return [...seen].map((value) => ({ value, label: value }));
 }
 
 function overridesText(map: Record<string, string>): string {
@@ -283,7 +290,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
                       label="GitHub repositories"
                       description="Repositories discovered by your runner token. PRs and review requests map to this project."
                       searchable
-                      data={values(proj.github_repos, opts.github_repo)}
+                      data={repoValues(proj.github_repos, opts.github_repo)}
                       {...form.getInputProps(`projects.${i}.github_repos`)}
                     />
                     <Divider label="Jira Cloud (optional, per-project site)" labelPosition="left" />

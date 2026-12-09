@@ -191,7 +191,7 @@ class MailedReviews(Base):
         tasks = {t["id"]: t for t in self.db.get_tasks()}
         errors = []
         entry = {"a": "c1", "why": "tracked_by_code", "proof": "Org/web#38"}
-        self.assertEqual(extract._check_dismissed(self.db, [entry], {"c1": "x"}, tasks, errors), {"c1"})
+        self.assertEqual(extract._check_dismissed(self.db, [entry], {"c1": "x"}, tasks, errors)[0], {"c1"})
         self.assertEqual(errors, [])
 
 

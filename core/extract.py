@@ -57,6 +57,8 @@ class Names:
 
     def text(self, text: str) -> str:
         def swap(m: re.Match[str]) -> str:
+            if m.group(1) == "users/all":
+                return "@all"
             name = self.users.get(m.group(1), "")
             return "@me" if self.is_me(name) else f"@{name or 'someone'}"
 
@@ -75,8 +77,8 @@ def _task_view(t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-_BROADCAST_RE = re.compile(r"\b(guys|everyone|everybody|team|all of you|folks)\b", re.IGNORECASE)
-_REQUEST_RE = re.compile(r"\b(please|pls|plz|kindly|can you|could you|make sure|need you)\b", re.IGNORECASE)
+_BROADCAST_RE = re.compile(r"(@all\b|\b(?:guys|everyone|everybody|team|all of you|folks)\b)", re.IGNORECASE)
+_REQUEST_RE = re.compile(r"\b(please|pls|plz|kindly|can you|could you|make sure|need you|expected to|must)\b", re.IGNORECASE)
 
 
 def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
@@ -87,11 +89,24 @@ def _needs_answer(group: Group, item: Any, sender: str, text: str) -> bool:
     if "@me" in text:
         return True
     role = group.header.get("channel_role")
-    if role in ("group", "work") and _BROADCAST_RE.search(text) and _REQUEST_RE.search(text):
+    if role in ("group", "work", "announcement") and _BROADCAST_RE.search(text) and _REQUEST_RE.search(text):
         return True
     words = re.sub(r"<?https?://\S+|<customEmojis\S+", " ", text).split()
     # A bare link or a two-word reply in a DM asks nothing.
     return role == "dm" and len(words) >= 4
+
+
+def _dm_partners(db: WorkspaceDB, names: Names) -> dict[str, str]:
+    """Infer the other participant's name for each DIRECT_MESSAGE container from stored messages."""
+    out: dict[str, str] = {}
+    for row in db.get_raw_items("chat"):
+        container = row["container"] or ""
+        if "DIRECT_MESSAGE" not in container or container in out:
+            continue
+        who = names.sender(row["payload"].get("sender") or "")
+        if who and who != "me" and not who.startswith("users/"):
+            out[container] = who
+    return out
 
 
 def calendar_lines(db: WorkspaceDB) -> list[str]:
@@ -115,13 +130,18 @@ def build_prompt(
     blocks = []
     needs: list[str] = []
     chat_cfg = config.get("chat") or {}
+    partners = _dm_partners(db, names)
     for g in groups:
         block: dict[str, Any] = {"type": g.kind, **g.header}
-        if g.kind == "chat" and not block.get("project"):
-            proj = resolve_chat_project(chat_cfg, container_label=str(block.get("space") or ""))
-            if proj:
-                block["project"] = proj
-                block["channel_role"] = "work"
+        if g.kind == "chat":
+            space = str(block.get("space") or "")
+            if not block.get("project"):
+                proj = resolve_chat_project(chat_cfg, container_label=space)
+                if proj:
+                    block["project"] = proj
+                    block["channel_role"] = "work"
+            if block.get("channel_role") == "dm" and space in partners:
+                block["with"] = partners[space]
         context = [
             {**c, "from": names.sender(c["from"]), "text": names.text(c["text"])}
             for c in context_before(db, g, limit)
@@ -151,16 +171,19 @@ def build_prompt(
         block["messages"] = messages
         blocks.append(block)
 
-    texts = [
-        f"{b.get('subject', '')} {m['text']}"
-        for b in blocks for m in [*b["messages"], *b.get("context_readonly", [])]
-    ]
+    # Only scan new messages (not read-only context) so old digests do not bloat `about`.
+    texts = [f"{b.get('subject', '')} {m['text']}" for b in blocks for m in b["messages"]]
     known = about.About(db).block(texts, about_tokens) if about_tokens else []
     user = config.get("user", {})
     history = int(config["storage"].get("completed_history_days", 30))
+    with db.connect() as conn:
+        open_waiting = [
+            {"id": r["id"], "who": r["who"], "what": r["title"], **({"due": r["due"]} if r["due"] else {})}
+            for r in conn.execute("SELECT id, who, title, due FROM notes WHERE type = 'waiting' AND closed_at IS NULL ORDER BY id")
+        ]
     data = {
         "batch_id": batch_id,
-        "today": f"{localtime.today()} ({datetime.fromisoformat(localtime.today()):%A})",
+        "today": localtime.local_weekday_minute(utc_now_iso()),
         "calendar": calendar_lines(db),
         "me": {"name": user.get("name"), "aliases": user.get("aliases", []), "email": user.get("email")},
         "my_projects": [
@@ -172,6 +195,7 @@ def build_prompt(
             for p in (config.get("projects") or [])
         ],
         "open_tasks": [_task_view(t) for t in db.get_active_tasks()],
+        **({"open_waiting": open_waiting} if open_waiting else {}),
         "recently_closed": [
             {"id": t["id"], "title": t["title"], "outcome": t["outcome"]}
             for t in db.get_completed_tasks_window(days=history)
@@ -262,13 +286,41 @@ def _normal(text: str) -> str:
     return re.sub(r"[^\w]+", " ", text.lower()).strip()
 
 
+def _transcript_prose(raw_yaml: str) -> str:
+    """Spoken quotes and text values from extracted YAML, excluding structured keys like `due: '2026-11-24'`."""
+    import yaml
+
+    try:
+        parsed = yaml.safe_load(raw_yaml)
+    except yaml.YAMLError:
+        return raw_yaml
+    if not isinstance(parsed, dict):
+        return raw_yaml
+    parts: list[str] = [str(parsed.get("summary") or "")]
+    for entry in parsed.get("my_action_items") or []:
+        if isinstance(entry, dict):
+            parts.append(str(entry.get("quote") or ""))
+            parts.append(str(entry.get("task") or ""))
+        else:
+            parts.append(str(entry))
+    for entry in parsed.get("waiting_on_others") or []:
+        if isinstance(entry, dict):
+            parts.append(str(entry.get("item") or ""))
+        else:
+            parts.append(str(entry))
+    for key in ("decisions", "open_questions"):
+        for entry in parsed.get(key) or []:
+            parts.append(str(entry))
+    return " ".join(parts)
+
+
 def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str]) -> str:
     names = Names(db, config)
     out = []
     for src in sources:
         if src.startswith("transcript:"):
             row = db.get_transcript_by_id(src.split(":", 1)[1]) or {}
-            out.append(row.get("extracted_yaml") or "")
+            out.append(_transcript_prose(row.get("extracted_yaml") or ""))
         else:
             p = db.get_raw_item_payload(src) or {}
             out.append(" ".join(str(p.get(k) or "") for k in ("text", "subject", "body")))
@@ -356,6 +408,11 @@ def check(
     errors: list[str] = []
     good: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
     tasks = {t["id"]: t for t in db.get_tasks()}
+    with db.connect() as conn:
+        waiting_ids = {
+            r["id"]
+            for r in conn.execute("SELECT id FROM notes WHERE type = 'waiting' AND closed_at IS NULL")
+        }
     used: set[str] = set()
     names = Names(db, config)
     rejected: set[str] = set()
@@ -388,15 +445,20 @@ def check(
                 problem = "title is missing."
             elif section == "new_tasks" and entry.get("kind") not in KINDS:
                 problem = f"kind must be one of {KINDS}."
-            elif section in ("updates", "resolved", "reopened") and (
+            elif section in ("updates", "reopened") and (
                 not isinstance(entry.get("id"), str) or entry["id"] not in tasks
+            ):
+                problem = f"unknown task id '{entry.get('id')}'."
+            elif section == "resolved" and (
+                not isinstance(entry.get("id"), str)
+                or (entry["id"] not in tasks and entry["id"] not in waiting_ids)
             ):
                 problem = f"unknown task id '{entry.get('id')}'."
             elif section == "updates" and tasks[entry["id"]]["status"] in CLOSED_STATUSES:
                 problem = f"{entry['id']} is closed. Use reopened, or new_tasks for a new ask."
             elif section == "reopened" and tasks[entry["id"]]["source_id"]:
                 problem = f"{entry['id']} is tracked by code and cannot be reopened here."
-            elif section == "resolved" and tasks[entry["id"]]["source_id"]:
+            elif section == "resolved" and entry["id"] in tasks and tasks[entry["id"]]["source_id"]:
                 problem = f"{entry['id']} is tracked by code and cannot be resolved here."
             elif section == "resolved" and entry.get("outcome") not in ("done", "cancelled"):
                 problem = "outcome must be 'done' or 'cancelled'."
@@ -454,14 +516,14 @@ def check(
         if unknown:
             errors.append(f"ignored.{reason}: unknown aliases {unknown[:10]}.")
         bulk.update(a for a in listed if a in aliases)
-    dismissed = _check_dismissed(db, data.get("dismissed"), aliases, tasks, errors)
+    dismissed, proof_aliases = _check_dismissed(db, data.get("dismissed"), aliases, tasks, errors)
     blocked = (needs & bulk) - used - dismissed
     for a in sorted(blocked, key=lambda a: (a[0], int(a[1:]))):
         errors.append(
             f"{a} is addressed to me, so it cannot be ignored in bulk. Use it as evidence, "
             "or give it its own entry in dismissed."
         )
-    used |= dismissed | (bulk - blocked)
+    used |= dismissed | proof_aliases | (bulk - blocked)
     missing = sorted(set(aliases) - used - blocked, key=lambda a: (a[0], int(a[1:])))
     if missing:
         errors.append(f"{len(missing)} alias(es) not accounted for: {', '.join(missing)}.")
@@ -475,11 +537,12 @@ DISMISS_REASONS = ("done", "past_event", "superseded", "not_mine", "no_ask", "tr
 
 def _check_dismissed(
     db: WorkspaceDB, entries: Any, aliases: dict[str, str], tasks: dict[str, Any], errors: list[str]
-) -> set[str]:
+) -> tuple[set[str], set[str]]:
     out: set[str] = set()
+    proofs: set[str] = set()
     if not isinstance(entries or [], list):
         errors.append("dismissed must be a list.")
-        return out
+        return out, proofs
     items = {r["source_key"].split(":", 1)[1].lower(): r["payload"] for r in db.get_raw_items("jira", "github")}
     known = set(items)
     # Code opens tasks only for my tickets: someone else's tracks nothing of mine.
@@ -504,7 +567,9 @@ def _check_dismissed(
             errors.append(f"{where} ({e['a']}): 'tracked_by_code' needs the task id, Jira key or PR in proof.")
         else:
             out.add(e["a"])
-    return out
+            if proof in aliases:
+                proofs.add(proof)
+    return out, proofs
 
 
 def _statement_texts(db: WorkspaceDB, aliases: dict[str, str]) -> dict[str, str]:
@@ -655,6 +720,9 @@ def apply(
             t = by_id[tid]
             t["sources"] = list(dict.fromkeys(t["sources"] + entry["sources"]))
             t["last_activity"] = max([t["last_activity"], *(times[s] for s in entry["sources"])])
+            new_title = str(entry.get("title") or "").strip()
+            if new_title and not t["source_id"] and not t.get("user_title"):
+                t["title"] = new_title
             # A date I wrote on the page wins, and an invite's date is its start.
             if entry.get("due") and not t["facts"].get("my_due") and t["kind"] != "rsvp":
                 t["due_date"], t["due_quote"] = entry["due"], entry["due_quote"]
@@ -665,9 +733,9 @@ def apply(
             if entry.get("impact") not in (None, "none"):
                 t["impact"] = entry["impact"]
             conn.execute(
-                "UPDATE tasks SET sources_json = ?, last_activity = ?, due_date = ?, due_quote = ?, "
+                "UPDATE tasks SET title = ?, sources_json = ?, last_activity = ?, due_date = ?, due_quote = ?, "
                 "waiting_on_me = ?, impact = ?, facts_json = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(t["sources"]), t["last_activity"], t["due_date"], t["due_quote"],
+                (t["title"], json.dumps(t["sources"]), t["last_activity"], t["due_date"], t["due_quote"],
                  t["waiting_on_me"], t["impact"], json.dumps(t["facts"]), now, tid),
             )
 
@@ -695,6 +763,13 @@ def apply(
             touch(entry["id"], entry)
             report.updated.append(entry["id"])
         for entry in good["resolved"]:
+            if entry["id"] not in by_id:
+                conn.execute(
+                    "UPDATE notes SET closed_at = ? WHERE id = ? AND type = 'waiting' AND closed_at IS NULL",
+                    (now, entry["id"]),
+                )
+                report.closed.append(f"{entry['id']} (waiting)")
+                continue
             t = by_id[entry["id"]]
             touch(entry["id"], entry)
             if t["status"] in CLOSED_STATUSES:
@@ -732,7 +807,7 @@ def apply(
                 "INSERT INTO notes (id, type, title, who, due, link, sources_json, first_seen) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (db.allocate_note_id(conn, prefix), kind, title, who, entry.get("due"), link,
-                 json.dumps(entry["sources"]), now),
+                 json.dumps(list(dict.fromkeys(entry["sources"]))), now),
             )
             report.notes += 1
 

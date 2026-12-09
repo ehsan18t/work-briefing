@@ -27,7 +27,7 @@
           "id": "gemini-3.5-flash-lite",
           "thinking": { "transcript": "medium", "briefing": "high" },
           "limits": { "rpm": 15, "tpm": 250000, "rpd": 500 },
-          "chunk": { "input_tokens": 25000, "output_tokens": 30000 }
+          "chunk": { "input_tokens": 90000, "output_tokens": 30000 }
         },
         "hydrogen": {
           "id": "gemini-4-hydrogen",

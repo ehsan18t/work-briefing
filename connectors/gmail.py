@@ -20,9 +20,18 @@ COST_THREADS_GET_FULL = 120
 _QUOTE_SPLIT_PATTERNS = [
     re.compile(r"\nOn .{10,120}\s+wrote:\s*\n", flags=re.IGNORECASE | re.DOTALL),
     re.compile(r"\n-{3,}\s*Original Message\s*-{3,}", flags=re.IGNORECASE),
-    re.compile(r"\n-{3,}\s*Forwarded message\s*-{3,}", flags=re.IGNORECASE),
     re.compile(r"\nFrom:\s+.+\nSent:\s+.+\nTo:\s+", flags=re.IGNORECASE),
 ]
+
+_CAL_SUBJECT_RE = re.compile(
+    r"^(Invitation|Updated invitation|Canceled event|Cancelled event|Accepted|Declined|Tentative):\s*",
+    re.IGNORECASE,
+)
+_JIRA_URL_BRACKET_RE = re.compile(r"\s*\[https?://[^\]]+\]")
+_JIRA_UPDATE_RE = re.compile(r"\bmade \d+ updates?\b|\b1 made an update\b", re.IGNORECASE)
+_JIRA_WEEKLY_RE = re.compile(r"here is your weekly update", re.IGNORECASE)
+_GH_GIST_RE = re.compile(r"commented on this gist:|gist\.github\.com/", re.IGNORECASE)
+_GH_WORKFLOW_RE = re.compile(r"^\[([^\]]+)\]\s+Run failed:", re.IGNORECASE)
 
 
 def _decode_b64url(data: str) -> str:
@@ -51,17 +60,19 @@ def _html_to_clean_text(html: str) -> str:
     return cleaned if cleaned else fallback.strip()
 
 
-def _strip_quoted_replies(text: str) -> str:
+def _strip_quoted_replies(text: str, *, is_forward: bool = False) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return ""
     candidate = text
-    for pat in _QUOTE_SPLIT_PATTERNS:
-        m = pat.search(candidate)
-        if m:
-            prefix = candidate[: m.start()].strip()
-            if len(prefix) >= 15:
-                candidate = prefix
+    if not is_forward:
+        for pat in _QUOTE_SPLIT_PATTERNS:
+            m = pat.search(candidate)
+            if m:
+                prefix = candidate[: m.start()].strip()
+                # Require real prose before stripping; ignore divider lines like "________" or bare "FYI".
+                if len(re.sub(r"[^A-Za-z0-9]+", "", prefix)) >= 20:
+                    candidate = prefix
     non_quoted = [
         line for line in candidate.splitlines() if not line.lstrip().startswith(">")
     ]
@@ -69,7 +80,7 @@ def _strip_quoted_replies(text: str) -> str:
     return cleaned if cleaned else text
 
 
-def _extract_body(payload: dict[str, Any]) -> str:
+def _extract_body(payload: dict[str, Any], *, is_forward: bool = False) -> str:
     plain_parts: list[str] = []
     html_parts: list[str] = []
 
@@ -90,7 +101,7 @@ def _extract_body(payload: dict[str, Any]) -> str:
         raw_text = "\n".join(_html_to_clean_text(h) for h in html_parts)
     else:
         return ""
-    return _strip_quoted_replies(raw_text)
+    return _strip_quoted_replies(raw_text, is_forward=is_forward)
 
 
 def _list_attachment_names(payload: dict[str, Any]) -> list[str]:
@@ -111,6 +122,46 @@ def _is_ignored_sender(sender: str, ignored_senders: list[str]) -> bool:
     return any(p.lower() in s for p in ignored_senders if p)
 
 
+def _is_noise_email(
+    sender: str,
+    subject: str,
+    body: str,
+    attachments: list[str],
+    *,
+    skip_calendar: bool,
+    skip_gemini_notes: bool,
+    skip_jira_updates: bool,
+    synced_repos: set[str],
+) -> bool:
+    low_sender = sender.lower()
+    if skip_gemini_notes and "gemini-notes@google.com" in low_sender:
+        return True
+    if skip_calendar and _CAL_SUBJECT_RE.match(subject) and (
+        any(a.lower().endswith(".ics") for a in attachments)
+        or "google calendar" in body.lower()
+        or "view all guest info" in body.lower()
+        or "join with google meet" in body.lower()
+    ):
+        return True
+    if "atlassian.net" in low_sender:
+        if _JIRA_WEEKLY_RE.search(subject):
+            return True
+        if skip_jira_updates and "mentioned you on" not in subject.lower() and _JIRA_UPDATE_RE.search(body):
+            return True
+    if "notifications@github.com" in low_sender:
+        if _GH_GIST_RE.search(body):
+            return True
+        if (m := _GH_WORKFLOW_RE.match(subject)) and m.group(1).strip().lower() not in synced_repos:
+            return True
+    return False
+
+
+def _clean_jira_body(body: str) -> str:
+    cleaned = _JIRA_URL_BRACKET_RE.sub("", body)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
+
+
 def _store_gmail_message(
     msg: dict[str, Any],
     db: WorkspaceDB,
@@ -119,6 +170,10 @@ def _store_gmail_message(
     max_chars: int,
     now: datetime,
     stats: dict[str, int],
+    skip_calendar: bool = False,
+    skip_gemini_notes: bool = False,
+    skip_jira_updates: bool = False,
+    synced_repos: set[str] | None = None,
 ) -> None:
     if "DRAFT" in (msg.get("labelIds") or []):
         stats["skipped"] += 1
@@ -138,12 +193,24 @@ def _store_gmail_message(
         if internal_ms
         else now
     )
-    body = _extract_body(payload_obj) or msg.get("snippet", "")
+    subject = headers.get("subject", "(No Subject)")
+    is_forward = bool(re.match(r"^\s*fwd?\s*:", subject, re.IGNORECASE))
+    body = _extract_body(payload_obj, is_forward=is_forward) or msg.get("snippet", "")
+    attachments = _list_attachment_names(payload_obj)
+    if _is_noise_email(
+        sender, subject, body, attachments,
+        skip_calendar=skip_calendar,
+        skip_gemini_notes=skip_gemini_notes,
+        skip_jira_updates=skip_jira_updates,
+        synced_repos=synced_repos or set(),
+    ):
+        stats["skipped"] += 1
+        return
+    if "atlassian.net" in sender.lower():
+        body = _clean_jira_body(body)
     if len(body) > max_chars:
         body = body[:max_chars].rstrip() + "\n[... truncated]"
 
-    subject = headers.get("subject", "(No Subject)")
-    attachments = _list_attachment_names(payload_obj)
     mod_hash = hashlib.sha256(f"{msg_id}|{subject}|{body}".encode("utf-8")).hexdigest()[:16]
 
     item_payload: dict[str, Any] = {
@@ -206,6 +273,18 @@ def sync_gmail(
         min_interval_sec=0.15,
         label="gmail",
     )
+
+    skip_calendar = bool((config.get("calendar") or {}).get("enabled", False))
+    skip_gemini_notes = bool((config.get("drive_transcripts") or {}).get("enabled", False))
+    skip_jira_updates = bool((config.get("jira") or {}).get("enabled", False))
+    gh_repos = ((config.get("github") or {}).get("repos") or []) if (config.get("github") or {}).get("enabled", False) else []
+    synced_repos = {
+        str(r.get("repo", "") if isinstance(r, dict) else r).strip().lower()
+        for r in gh_repos
+        if (r.get("repo") if isinstance(r, dict) else r)
+    }
+    if skip_gemini_notes and not any("gemini-notes@google.com" in s.lower() for s in ignored_senders):
+        ignored_senders = [*ignored_senders, "gemini-notes@google.com"]
 
     query_parts = [f"after:{int(since_dt.timestamp())}"]
     if until_dt is not None:
@@ -276,6 +355,10 @@ def sync_gmail(
                     _store_gmail_message(
                         msg, db, ignored_senders=ignored_senders,
                         max_chars=max_chars, now=now, stats=stats,
+                        skip_calendar=skip_calendar,
+                        skip_gemini_notes=skip_gemini_notes,
+                        skip_jira_updates=skip_jira_updates,
+                        synced_repos=synced_repos,
                     )
                     done += 1
         else:
@@ -292,6 +375,10 @@ def sync_gmail(
                 _store_gmail_message(
                     msg, db, ignored_senders=ignored_senders,
                     max_chars=max_chars, now=now, stats=stats,
+                    skip_calendar=skip_calendar,
+                    skip_gemini_notes=skip_gemini_notes,
+                    skip_jira_updates=skip_jira_updates,
+                    synced_repos=synced_repos,
                 )
                 done += 1
 

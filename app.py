@@ -207,7 +207,7 @@ def _export_single_transcript(
     remaining: int,
     no_copy: bool = False,
 ) -> tuple[Path, str]:
-    full_prompt = build_transcript_prompt(target, config.get("user", {}), target["raw_markdown"])
+    full_prompt = build_transcript_prompt(target, config.get("user", {}), target["raw_markdown"], projects=config.get("projects"))
     export_dir = Path(config["storage"].get("export_dir", "exports"))
     export_dir.mkdir(parents=True, exist_ok=True)
     out_file = export_dir / f"transcript_{target['file_id']}.txt"
@@ -289,6 +289,7 @@ def extract_pending_transcripts(
             extracted = extract_transcript(
                 tr, config.get("user", {}), max_tokens=spec.chunk_input - 2000, retries=retries,
                 generate=lambda m: client.generate(m, step="transcript").text,
+                projects=config.get("projects"),
             )
         except DailyLimitReached:
             raise

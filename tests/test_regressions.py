@@ -606,6 +606,76 @@ class Run(Base):
         self.assertTrue((self.root / "briefings" / "LATEST.md").exists())
 
 
+class IngestionAndPromptFixes(Base):
+    def test_forwarded_email_body_is_not_stripped(self):
+        from connectors.gmail import _strip_quoted_replies
+
+        fwd = "________________________________\nFrom: Vendor\nSent: Sun\nTo: Team\n\nAction Required by 15 December."
+        self.assertIn("Action Required by 15 December", _strip_quoted_replies(fwd, is_forward=True))
+        self.assertIn("Action Required by 15 December", _strip_quoted_replies(fwd, is_forward=False))
+
+    def test_noise_emails_are_filtered_while_real_mentions_and_reviews_survive(self):
+        from connectors.gmail import _is_noise_email
+
+        opts = dict(skip_calendar=True, skip_gemini_notes=True, skip_jira_updates=True, synced_repos={"org/app"})
+        self.assertTrue(_is_noise_email("Gemini <gemini-notes@google.com>", "Notes: Standup", "Quick Notes", [], **opts))
+        self.assertTrue(_is_noise_email("Ana <ana@co.com>", "Updated invitation: Standup", "Join with Google Meet", ["invite.ics"], **opts))
+        self.assertTrue(_is_noise_email("Ana (Jira) <jira@co.atlassian.net>", "[JIRA] (ENS-1) Foo", "Ana 1 made an update", [], **opts))
+        self.assertTrue(_is_noise_email("Bot <notifications@github.com>", "Re: gist", "@x commented on this gist:", [], **opts))
+        self.assertFalse(_is_noise_email("Ana (Jira) <jira@co.atlassian.net>", "[JIRA] Ana mentioned you on ENS-1", "@Sam check this", [], **opts))
+        self.assertFalse(_is_noise_email("Bob <notifications@github.com>", "Re: [Other/repo] Fix (PR #2)", "@bob requested your review on: Other/repo#2 Fix.", [], **opts))
+
+    def test_users_all_becomes_at_all_and_flags_broadcast_asks(self):
+        self.db.upsert_raw_item(
+            source_key="chat:spaces/S/messages/1",
+            source_type="chat",
+            thread_id="spaces/S/threads/t1",
+            container="Process Updates (SPACE)",
+            item_timestamp=iso(),
+            modified_token="1",
+            payload={"sender": "Ana", "text": "<users/all> please book a 15-min review meeting", "channel_role": "announcement"},
+        )
+        _, prompt = self.batch()
+        self.assertIn("@all please book", prompt)
+        self.assertNotIn("@someone", prompt)
+        self.assertIn('"must_answer":true', prompt)
+
+    def test_transcript_due_quote_rejects_yaml_key(self):
+        text = "summary: s\nmy_action_items:\n- task: Send video\n  requester: Ana\n  due: '2026-11-24'\n  quote: 'Sam: I can send it right after standup.'\n"
+        self.db.upsert_transcript("F1", "Standup", iso(), "raw")
+        self.db.save_transcript_extraction("F1", text)
+        bid, _ = self.batch()
+        with self.assertRaisesRegex(extract.PatchError, "due_quote"):
+            extract.apply(
+                self.db, self.config,
+                self.reply(
+                    bid,
+                    new_tasks=[self.ask(title="Send video", due="2026-11-24", due_quote="due: '2026-11-24'", evidence=["m2"])],
+                    ignored={"handled": ["m1"]},
+                ),
+            )
+
+    def test_open_waiting_note_can_be_resolved_in_prompt(self):
+        self.chat(1, "Can you share the PoC?", sender="Sam Doe")
+        self.chat(2, "Sure, after sync", sender="Ana")
+        bid1, _ = self.batch()
+        extract.apply(
+            self.db, self.config,
+            self.reply(bid1, waiting_on_others=[{"who": "Ana", "what": "Share PoC", "due": None, "evidence": ["c1", "c2"]}]),
+        )
+        self.chat(3, "Here is the PoC branch: https://github.com/org/repo", sender="Ana", when=iso(hours=1))
+        bid2, prompt2 = self.batch()
+        self.assertIn("open_waiting", prompt2)
+        self.assertIn("W-001", prompt2)
+        rep = extract.apply(
+            self.db, self.config,
+            self.reply(bid2, resolved=[{"id": "W-001", "outcome": "done", "reason": "Ana shared branch", "evidence": ["c1"]}]),
+        )
+        self.assertEqual(rep.closed, ["W-001 (waiting)"])
+        with self.db.connect() as conn:
+            self.assertIsNotNone(conn.execute("SELECT closed_at FROM notes WHERE id = 'W-001'").fetchone()[0])
+
+
 del Base
 
 if __name__ == "__main__":

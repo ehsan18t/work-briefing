@@ -29,6 +29,8 @@ WORK = Path("manual")
 STATE = WORK / "state.json"
 LOCAL, BASE = WORK / "local.db", WORK / "base.db"
 PROMPT = WORK / "prompt.txt"
+REVIEW_PROMPT = WORK / "review_prompt.txt"
+REVIEW_BATCH = WORK / "review_batch.json"
 ACTIVE = ("queued", "dispatched", "running")
 # Smaller than the hosted model's chunk, so each prompt is comfortable for an assistant.
 DEFAULT_TOKENS = 40_000
@@ -125,6 +127,46 @@ def cmd_apply(args: argparse.Namespace) -> None:
     print(f"Saved locally. {_pending(db)} item(s) still wait. Next: python -m jobs.manual next")
 
 
+def cmd_review_next(args: argparse.Namespace) -> None:
+    from core import review
+    from core.groups import estimate_tokens
+
+    db, config, spec = _open()
+    limit = min(args.tokens, spec.chunk_input)
+    batches = review.build(db, config, estimate_tokens, limit)
+    if not batches:
+        print("Nothing to review. Next: python -m jobs.manual push")
+        return
+    idx = max(0, args.index)
+    if idx >= len(batches):
+        print(f"All {len(batches)} review batch(es) done. Next: python -m jobs.manual push")
+        return
+    prompt, batch = batches[idx]
+    REVIEW_PROMPT.write_text(prompt, encoding="utf-8")
+    REVIEW_BATCH.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
+    print(f"Wrote {REVIEW_PROMPT} (batch {idx + 1}/{len(batches)}: {len(batch['ids'])} item(s), about {estimate_tokens(prompt):,} tokens).")
+    print("Reply with ONE JSON object as the prompt says, save it, then: python -m jobs.manual review-apply <reply file>")
+
+
+def cmd_review_apply(args: argparse.Namespace) -> None:
+    from core import review
+    from core.extract import PatchError
+
+    if not REVIEW_BATCH.exists():
+        sys.exit("Run `python -m jobs.manual review-next` first.")
+    db, config, _spec = _open()
+    batch = json.loads(REVIEW_BATCH.read_text(encoding="utf-8"))
+    text = Path(args.file).read_text(encoding="utf-8")
+    try:
+        log = review.apply(db, config, text, batch)
+    except PatchError as exc:
+        print(f"Rejected, nothing saved:\n{exc}")
+        sys.exit(1)
+    for line in log:
+        print(f"  [review] {line}")
+    print(f"Review saved locally ({len(log)} change(s)).")
+
+
 def cmd_status(_args: argparse.Namespace) -> None:
     db, _config, _spec = _open()
     print(f"{_pending(db)} item(s) wait for the AI.")
@@ -155,6 +197,13 @@ def main() -> None:
     p.add_argument("file")
     p.add_argument("--salvage", action="store_true", help="Keep the valid part of a reply that has errors.")
     p.set_defaults(func=cmd_apply)
+    p = sub.add_parser("review-next")
+    p.add_argument("--tokens", type=int, default=DEFAULT_TOKENS, help="Prompt size limit.")
+    p.add_argument("--index", type=int, default=0, help="0-based review batch index.")
+    p.set_defaults(func=cmd_review_next)
+    p = sub.add_parser("review-apply")
+    p.add_argument("file")
+    p.set_defaults(func=cmd_review_apply)
     sub.add_parser("status").set_defaults(func=cmd_status)
     sub.add_parser("push").set_defaults(func=cmd_push)
     args = parser.parse_args()

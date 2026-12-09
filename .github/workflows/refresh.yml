@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_briefing:
+        description: "Sync sources and extract transcripts only; leave briefing chunks pending for manual processing."
+        required: false
+        default: false
+        type: boolean
   # Backstop: picks up a refresh the website queued but could not dispatch. Starts nothing new.
   schedule:
     - cron: "23 */6 * * *"
@@ -50,6 +55,7 @@ jobs:
           BRIEFING_RUN_ID: ${{ inputs.run_id }}
           BRIEFING_BACKFILL_DAYS: ${{ inputs.backfill_days }}
           BRIEFING_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
+          BRIEFING_SKIP_BRIEFING: ${{ inputs.skip_briefing && 'true' || 'false' }}
           BRIEFING_API_URL: ${{ secrets.BRIEFING_API_URL }}
           BRIEFING_JOB_KEY: ${{ secrets.BRIEFING_JOB_KEY }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}

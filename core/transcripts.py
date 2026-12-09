@@ -44,7 +44,25 @@ def split_transcript(markdown: str, max_tokens: int) -> list[str]:
     return parts
 
 
-def build_transcript_prompt(target: dict[str, Any], user: dict[str, Any], body: str) -> str:
+def _format_projects(projects: list[dict[str, Any]] | None) -> str:
+    if not projects:
+        return "(none configured)"
+    lines = []
+    for p in projects:
+        name = str(p.get("name") or "").strip()
+        short = str(p.get("shorthand") or "").strip()
+        kw = [str(k).strip() for k in (p.get("keywords") or []) if str(k).strip()]
+        head = f"{name} ({short})" if short else name
+        lines.append(f"- {head}" + (f": {', '.join(kw)}" if kw else ""))
+    return "\n".join(lines) or "(none configured)"
+
+
+def build_transcript_prompt(
+    target: dict[str, Any],
+    user: dict[str, Any],
+    body: str,
+    projects: list[dict[str, Any]] | None = None,
+) -> str:
     # The title carries the meeting's own time. A doc is often edited days later.
     stamp = re.search(r"(\d{4})/(\d{2})/(\d{2})", target["title"])
     day = date(*map(int, stamp.groups())) if stamp else localtime.to_local(target["modified_time"]).date()
@@ -52,6 +70,7 @@ def build_transcript_prompt(target: dict[str, Any], user: dict[str, Any], body: 
         user_name=user.get("name", ""),
         user_aliases=", ".join(user.get("aliases", [])),
         user_email=user.get("email", ""),
+        projects=_format_projects(projects),
         file_id=target["file_id"],
         title=target["title"],
         meeting_day=f"{day:%A %Y-%m-%d}",
@@ -105,10 +124,11 @@ def extract_transcript(
     max_tokens: int,
     retries: int,
     generate: Callable[[list[tuple[str, str]]], str],
+    projects: list[dict[str, Any]] | None = None,
 ) -> str:
     results: list[dict[str, Any]] = []
     for body in split_transcript(target["raw_markdown"], max_tokens):
-        messages = [("user", build_transcript_prompt(target, user, body))]
+        messages = [("user", build_transcript_prompt(target, user, body, projects=projects))]
         for attempt in range(retries + 1):
             reply = generate(messages)
             try:
