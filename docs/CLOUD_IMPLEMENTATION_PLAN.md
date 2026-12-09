@@ -64,7 +64,7 @@ Every factual claim in the previous revision was checked against the repository 
 
 ## Start here in a fresh checkout
 
-**Build status, 9 December 2026.** Phases 0 to 5 are built and deployed at https://work-briefing.ahsan-khan.workers.dev. See [Build log](#build-log-9-december-2026) for what was verified live, how the build departs from this plan, and what needs the owner. Older status text below describes the plan as written before the build. Use this plan for hosted behavior, the [current architecture](ARCHITECTURE.md) for domain rules, and the [README](../README.md) for local entry points.
+**Build status, 9 December 2026.** Phases 0 to 5 are built and deployed at https://work-briefing.ahsan-khan.workers.dev. Deliberate choices are recorded in the [decision log](DECISIONS.md); check it before treating something as a bug. See [Build log](#build-log-9-december-2026) for what was verified live, how the build departs from this plan, and what needs the owner. Older status text below describes the plan as written before the build. Use this plan for hosted behavior, the [current architecture](ARCHITECTURE.md) for domain rules, and the [README](../README.md) for local entry points.
 
 1. Create a fresh Python 3.13 environment, install `requirements.txt`, and run `python -m unittest discover -s tests` from the repository root. Expect 144 passing tests. Start with these:
    - the fixture builders in [test_briefing.py](../tests/test_briefing.py)

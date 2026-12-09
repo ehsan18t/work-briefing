@@ -11,7 +11,8 @@ Built so you never drop a task, never pay high LLM API token bills, and never su
 A free-tier hosted version runs the same engine with the laptop off: a website and MCP endpoint on Cloudflare Workers, data in Turso, and refreshes on GitHub Actions in each user's own runner repository.
 
 * **[Runner setup (`docs/RUNNER_SETUP.md`)](docs/RUNNER_SETUP.md)**: fork, add secrets, connect the repository, refresh.
-* **[Cloud plan (`docs/CLOUD_IMPLEMENTATION_PLAN.md`)](docs/CLOUD_IMPLEMENTATION_PLAN.md)**: design, decisions, status and what still needs checking.
+* **[Cloud plan (`docs/CLOUD_IMPLEMENTATION_PLAN.md`)](docs/CLOUD_IMPLEMENTATION_PLAN.md)**: design, status and what still needs checking.
+* **[Decision log (`docs/DECISIONS.md`)](docs/DECISIONS.md)**: what was chosen on purpose and why, and the open findings. Check it before reporting something as a bug.
 
 | Part | Where | Checks |
 | --- | --- | --- |
