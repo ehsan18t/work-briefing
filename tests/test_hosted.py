@@ -743,3 +743,56 @@ class Discovery(unittest.TestCase):
         with mock.patch.object(discover, "github_repos", side_effect=AssertionError("called")), \
                 mock.patch.object(discover, "jira_options", side_effect=AssertionError("called")):
             self.assertEqual(discover.discover(self.config(False, False)), {})
+
+
+class AdminImport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.ctl = FakeHrana(self.tmp / "control.db")
+        OPEN.append(self.ctl.conn)
+        migrate.apply(self.ctl, "control")
+        self.ws = workspace(self.tmp)
+        self.ctl.execute(
+            "INSERT INTO users(id, email, name, db_name, db_url, created_at) "
+            "VALUES ('u1', 'test@example.com', 'Test', 'wb-u-1', 'https://ws.turso.io', 'x')"
+        )
+        self.source = self.tmp / "local-source.db"
+        from core.db import WorkspaceDB
+
+        db = WorkspaceDB(self.source, self.tmp / "backups")
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO tasks (id, title, created_at, updated_at) "
+                "VALUES ('T-001', 'Imported task', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00')"
+            )
+            conn.execute("UPDATE sync_state SET value = '2' WHERE key = 'next_task_seq'")
+
+    def run_import(self) -> None:
+        import argparse
+        from jobs import admin
+
+        platform = mock.Mock()
+        platform.group_db.return_value = self.ws
+        args = argparse.Namespace(
+            email="test@example.com",
+            db=str(self.source),
+            config="",
+            usage=str(self.tmp / "missing-usage.json"),
+        )
+        with mock.patch.object(admin, "control", return_value=self.ctl), redirect_stdout(io.StringIO()):
+            admin.cmd_import(platform, args)
+
+    def test_import_stops_without_writing_when_unrelated_task_id_clashes(self):
+        add_task(self.ws, "T-001", "Unrelated hosted task", planned_date="2026-12-12")
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_import()
+        self.assertIn("T-001", str(ctx.exception))
+        row = self.ws.execute("SELECT title, planned_date FROM tasks WHERE id = 'T-001'")[0]
+        self.assertEqual((row["title"], row["planned_date"]), ("Unrelated hosted task", "2026-12-12"))
+
+    def test_rerunning_the_same_import_still_passes(self):
+        self.run_import()
+        self.ws.execute("UPDATE tasks SET planned_date = '2026-12-15' WHERE id = 'T-001'")
+        self.run_import()
+        row = self.ws.execute("SELECT title, planned_date FROM tasks WHERE id = 'T-001'")[0]
+        self.assertEqual((row["title"], row["planned_date"]), ("Imported task", "2026-12-15"))

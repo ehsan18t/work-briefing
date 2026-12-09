@@ -130,6 +130,28 @@ def cmd_provision(p: Platform, args: argparse.Namespace) -> None:
     print(f"Provisioned {name}.")
 
 
+def _import_clashes(dst: sqlite3.Connection, src: sqlite3.Connection) -> list[str]:
+    """IDs present in both databases that refer to different tasks or notes."""
+    clashes: list[str] = []
+    dst_tasks = {
+        r[0]: (r[1], r[2], r[3])
+        for r in dst.execute("SELECT id, source_id, created_at, title FROM tasks")
+    }
+    for tid, source_id, created_at, title in src.execute("SELECT id, source_id, created_at, title FROM tasks"):
+        existing = dst_tasks.get(tid)
+        if existing is not None and existing != (source_id, created_at, title):
+            clashes.append(f"tasks {tid}: remote={existing[2]!r}, local={title!r}")
+    dst_notes = {
+        r[0]: (r[1], r[2], r[3])
+        for r in dst.execute("SELECT id, type, first_seen, title FROM notes")
+    }
+    for nid, kind, first_seen, title in src.execute("SELECT id, type, first_seen, title FROM notes"):
+        existing = dst_notes.get(nid)
+        if existing is not None and existing != (kind, first_seen, title):
+            clashes.append(f"notes {nid}: remote={existing[2]!r}, local={title!r}")
+    return clashes
+
+
 def cmd_import(p: Platform, args: argparse.Namespace) -> None:
     """Copies the local database and config into the user's workspace. Safe to run twice."""
     from core.db import WorkspaceDB
@@ -149,6 +171,11 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
         snapshot.download(ws, local)
         snapshot.copy(local, base)
         with closing(sqlite3.connect(local)) as dst, closing(sqlite3.connect(source)) as src:
+            clashes = _import_clashes(dst, src)
+            if clashes:
+                shown = "\n  ".join(clashes[:20])
+                more = f"\n  ... and {len(clashes) - 20} more" if len(clashes) > 20 else ""
+                raise SystemExit(f"Import stopped: conflicting IDs already exist in the workspace:\n  {shown}{more}")
             for table in snapshot.ENGINE_TABLES:
                 dst_cols = [r[1] for r in dst.execute(f'PRAGMA table_info("{table}")')]
                 src_cols = {r[1] for r in src.execute(f'PRAGMA table_info("{table}")')}
