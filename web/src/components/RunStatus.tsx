@@ -1,6 +1,6 @@
 import { Alert, Anchor, Badge, Button, Group, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconRefresh } from "@tabler/icons-react";
+import { IconPlayerStop, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { ACTIVE_RUN, api } from "../api";
@@ -35,6 +35,38 @@ export function useLatestRun() {
   return { latest, refresh, loading: runs.isPending };
 }
 
+/** Cancels a queued or running refresh; what it saved so far is kept. */
+export function useCancelRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.cancelRun(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["runs"] });
+      notifications.show({ message: "Refresh cancelled. Anything it saved before stopping is kept." });
+    },
+    onError: (err: Error) => {
+      qc.invalidateQueries({ queryKey: ["runs"] });
+      notifications.show({ color: "red", title: "Not cancelled", message: err.message });
+    },
+  });
+}
+
+export function CancelRunButton({ id }: { id: string }) {
+  const cancel = useCancelRun();
+  return (
+    <Button
+      size="compact-xs"
+      variant="subtle"
+      color="red"
+      leftSection={<IconPlayerStop size={14} />}
+      loading={cancel.isPending}
+      onClick={() => cancel.mutate(id)}
+    >
+      Cancel
+    </Button>
+  );
+}
+
 export function RunStatus() {
   const { latest, refresh } = useLatestRun();
   const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
@@ -56,6 +88,7 @@ export function RunStatus() {
                 log
               </Anchor>
             )}
+            {active && <CancelRunButton id={latest.id} />}
           </Group>
         )}
         <Button

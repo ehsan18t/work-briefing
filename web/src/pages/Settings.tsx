@@ -34,8 +34,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import type { Option, Settings } from "../../../shared/types";
-import { ApiError, api } from "../api";
-import { useLatestRun } from "../components/RunStatus";
+import { ACTIVE_RUN, ApiError, api } from "../api";
+import { CancelRunButton, useLatestRun } from "../components/RunStatus";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, soon, when } from "../format";
 
 const route = getRouteApi("/settings");
@@ -885,6 +885,7 @@ function Connections() {
                           log
                         </Anchor>
                       )}
+                      {ACTIVE_RUN.includes(r.state) && <CancelRunButton id={r.id} />}
                       {r.problem && (
                         <Text size="xs" c="dimmed">
                           {r.problem}

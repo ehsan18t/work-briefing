@@ -23,6 +23,7 @@ export const RUN_LABEL: Record<string, string> = {
   partial: "Finished with problems",
   failed: "Failed",
   needs_update: "Update your fork",
+  cancelled: "Cancelled",
 };
 
 export const RUN_COLOR: Record<string, string> = {
@@ -33,6 +34,7 @@ export const RUN_COLOR: Record<string, string> = {
   partial: "yellow",
   failed: "red",
   needs_update: "orange",
+  cancelled: "gray",
 };
 
 export const SOURCE_LABEL: Record<string, string> = {

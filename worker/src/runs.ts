@@ -204,6 +204,37 @@ export async function dispatch(env: Env, user: User, ws: Db, runId: string, debu
   if (res.status === 401 || res.status === 403 || res.status === 404) await markRunner(env, user, "reconnect");
 }
 
+/**
+ * Stops a queued, dispatched or running refresh. The run is marked cancelled and its claim
+ * generation moves on, so a job still running fails its next checkpoint and writes nothing
+ * more; what it saved before stays. The GitHub Actions run is also cancelled, best effort.
+ */
+export async function cancelRun(env: Env, user: User, runId: string): Promise<RunView> {
+  const ws = workspace(env, user);
+  const marks = ACTIVE.map(() => "?").join(", ");
+  const rows = await ws.all(
+    `UPDATE runs SET state = 'cancelled', claim_gen = claim_gen + 1, finished_at = ?,
+       problem = 'Cancelled on the website. Anything saved before that is kept.'
+     WHERE id = ? AND state IN (${marks}) RETURNING gh_run_id`,
+    [now(), runId, ...ACTIVE],
+  );
+  if (!rows.length) {
+    await getRun(ws, runId); // 404 when the run does not exist.
+    throw new HttpError(409, "not_active", "This refresh has already finished.");
+  }
+  const ghRun = str(rows[0]?.gh_run_id);
+  const row = ghRun ? await control(env).one("SELECT * FROM runners WHERE user_id = ?", [user.id]) : undefined;
+  if (row && /^\d+$/.test(ghRun)) {
+    try {
+      const token = await open(env.APP_KEY, `dispatch:${user.id}`, str(row.token_enc));
+      await fetch(`${GH}/repos/${str(row.repo)}/actions/runs/${ghRun}/cancel`, { method: "POST", headers: gh(token) });
+    } catch {
+      // The job stops at its next checkpoint anyway.
+    }
+  }
+  return getRun(ws, runId);
+}
+
 async function markRunner(env: Env, user: User, status: string): Promise<void> {
   await control(env).run("UPDATE runners SET status = ?, checked_at = ? WHERE user_id = ?", [status, now(), user.id]);
 }

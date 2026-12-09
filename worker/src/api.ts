@@ -3,7 +3,7 @@ import { SESSION_COOKIE } from "./auth.ts";
 import { num, str } from "./db.ts";
 import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
-import { connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
+import { cancelRun, connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
 import { addTask, brief, detail, dismissNote, editTask, loadSettings, search, setStatus } from "./tasks.ts";
 import {
@@ -19,6 +19,7 @@ import {
 
 const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
 const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
+const RUN_CANCEL = /^\/api\/runs\/([0-9a-f-]{36})\/cancel$/;
 const NOTE = /^\/api\/notes\/([FLWI]-\d{1,6})\/dismiss$/;
 
 async function sessionUser(req: Request, env: Env): Promise<User> {
@@ -213,6 +214,8 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   }
   const r = RUN.exec(path);
   if (r?.[1] && method === "GET") return json({ run: await getRun(ws, r[1]) });
+  const c = RUN_CANCEL.exec(path);
+  if (c?.[1] && method === "POST") return json({ run: await cancelRun(env, user, c[1]) });
 
   throw new HttpError(404, "not_found", "Not found.");
 }

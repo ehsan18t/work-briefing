@@ -84,6 +84,7 @@ export const api = {
     }),
   runs: () => call<{ runs: RunView[] }>("GET", "/api/runs"),
   run: (id: string) => call<{ run: RunView }>("GET", `/api/runs/${id}`),
+  cancelRun: (id: string) => call<{ run: RunView }>("POST", `/api/runs/${id}/cancel`),
   refresh: (debug = false, backfill_days = 0) =>
     call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
   dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
