@@ -208,6 +208,8 @@ class WriteConflict(DatabaseError):
 
 
 def _is_conflict(exc: DatabaseError) -> bool:
+    if isinstance(exc, WriteConflict):
+        return True
     text = str(exc)
     return not isinstance(exc, GuardFailed) and ("integer overflow" in text or "UNIQUE constraint failed" in text)
 
@@ -273,6 +275,8 @@ def _write_back(
                     rest.append(_insert(table, mine) if watch else _upsert(table, pk, mine))
                     written += 1
                     continue
+                if table == "tasks" and was is None and theirs != mine:
+                    raise WriteConflict(f"task {key} was added remotely before merge")
                 merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
                 if was is not None and any(theirs[c] != was[c] for c in cols):
                     kept += 1

@@ -269,6 +269,31 @@ class Snapshot(unittest.TestCase):
         titles = {r["title"] for r in self.remote.execute("SELECT title FROM tasks")}
         self.assertIn("Found by the run", titles)
 
+    def test_a_task_added_between_renumber_and_fetch_is_not_overwritten(self):
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'Found by the run', 'x', 'x')")
+        self.local_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        real_fetch = snapshot._fetch_remote
+        inserted = False
+
+        def insert_before_fetch(*a: Any, **k: Any) -> Any:
+            nonlocal inserted
+            if not inserted:
+                inserted = True
+                add_task(self.remote, "T-003", "Added by bot", created_by="bot")
+                self.remote.execute("INSERT INTO operations(op_id, task_id, at) VALUES ('op-1', 'T-003', 'x')")
+                self.remote.execute("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+            return real_fetch(*a, **k)
+
+        with mock.patch.object(snapshot, "_fetch_remote", insert_before_fetch):
+            result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(result.renumbered, [("T-003", "T-004")])
+        self.assertEqual(self.remote_task("T-003")["title"], "Added by bot")
+        self.assertEqual(self.remote_task("T-004")["title"], "Found by the run")
+        op_task = self.remote.execute(
+            "SELECT t.id, t.title FROM operations o JOIN tasks t ON t.id = o.task_id WHERE o.op_id = 'op-1'"
+        )[0]
+        self.assertEqual((op_task["id"], op_task["title"]), ("T-003", "Added by bot"))
+
     def test_a_note_dismissed_between_read_and_write_stays_dismissed(self):
         self.remote.execute("INSERT INTO notes (id, type, title, first_seen) VALUES ('I-001', 'info', 'Status', 'x')")
         snapshot.download(self.remote, self.local)
