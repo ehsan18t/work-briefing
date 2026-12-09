@@ -386,18 +386,21 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | Date | IDs | Commit | Notes |
 | --- | --- | --- | --- |
 | 2026-12-09 | all | — | Findings checked against `75bb0c1` and recorded here. Nothing fixed yet. |
-| 2026-12-09 | V-02/26 | this commit | Skip renumbering in `_renumber_collisions` when the remote task row already matches the local row identically. |
-| 2026-12-09 | V-01 | this commit | Raise `WriteConflict` in `_write_back` when a new runner task collides with a different remote row, and retry `WriteConflict` in `_is_conflict`. |
-| 2026-12-09 | IMP-01 | this commit | Check for conflicting task and note IDs before writing in `admin.cmd_import`; rerunning the same import stays allowed. |
-| 2026-12-09 | V-08 | this commit | Clamp local `next_task_seq` in `snapshot.download` to at least the highest downloaded `T-` number plus one. |
-| 2026-12-09 | V-10 | this commit | Record discovery eligibility before empty-repos disables GitHub sync (keeping Jira pinned to `JIRA_SITE`) so GitHub can list repositories for the picker. |
-| 2026-12-09 | V-29 | this commit | Guard `save_discovered` transactions with the run's claim guard, return `Listing(items, complete)` from `jobs.discover`, and skip deleting older options when capped. |
-| 2026-12-09 | V-12 | this commit | Use `initial_backfill_days` in `backfill_days` when any enabled cursor-based source (`gmail`, `chat`, `drive_transcripts`) has no `last_sync_*` cursor yet. |
-| 2026-12-09 | V-13 | this commit | Stop `extract_pending_transcripts` on model `RuntimeError` (keep skipping `TranscriptError`), and catch `chunk_budget` `ValueError` in `Job.extract` as a partial run with synced data kept. |
-| 2026-12-09 | V-11 | this commit | Count unprocessed raw items and unbundled extracted transcripts in `Job.pending`, and mark AI `partial` when any remain after normal extraction. |
-| 2026-12-09 | V-06/07 | this commit | Wrap the entire `refresh.main` in nestable quiet-mode redirection (`os.devnull`) and a top-level `try` that logs only the error category. |
-| 2026-12-09 | V-03 | this commit | Require canonical IANA timezone names (`UTC`, `GMT`, or `Area/Location`) in `worker/src/settings.ts` to match Python `ZoneInfo`, with shared tests in both suites. |
-| 2026-12-09 | V-15 | this commit | Re-query `operations` by `op_id` on `DbError` inside `addTask` so concurrent retries return the existing task instead of failing with 500. |
-| 2026-12-09 | V-16 | this commit | Validate `revision` and return 409 with the latest task in `setStatus` before checking whether the task is already open or closed. |
-| 2026-12-09 | V-17 | this commit | Verify parsed UTC ISO date round-trips to the input string in `checkDate` (and date-only search bounds) so rolled-over dates like `2026-02-31` are rejected with 422. |
-| 2026-12-09 | V-18 | this commit | Drop unknown keys when reading stored settings in both validators (`dropUnknown`/`drop_unknown`), raise an explicit `invalid_settings` error in `loadSettings` instead of returning defaults, and keep `/api/me` resilient. |
+| 2026-12-09 | V-02/26 | `fc75edf` | Skip renumbering in `_renumber_collisions` when the remote task row already matches the local row identically. |
+| 2026-12-09 | V-01 | `4dc3081` | Raise `WriteConflict` in `_write_back` when a new runner task collides with a different remote row, and retry `WriteConflict` in `_is_conflict`. |
+| 2026-12-09 | IMP-01 | `8362c6e` | Check for conflicting task and note IDs before writing in `admin.cmd_import`; rerunning the same import stays allowed. |
+| 2026-12-09 | V-08 | `432e771` | Clamp local `next_task_seq` in `snapshot.download` to at least the highest downloaded `T-` number plus one. |
+| 2026-12-09 | V-10 | `ed23100` | Record discovery eligibility before empty-repos disables GitHub sync (keeping Jira pinned to `JIRA_SITE`) so GitHub can list repositories for the picker. |
+| 2026-12-09 | V-29 | `838a396` | Guard `save_discovered` transactions with the run's claim guard, return `Listing(items, complete)` from `jobs.discover`, and skip deleting older options when capped. |
+| 2026-12-09 | V-12 | `91da328` | Use `initial_backfill_days` in `backfill_days` when any enabled cursor-based source (`gmail`, `chat`, `drive_transcripts`) has no `last_sync_*` cursor yet. |
+| 2026-12-09 | V-13 | `fecc232` | Stop `extract_pending_transcripts` on model `RuntimeError` (keep skipping `TranscriptError`), and catch `chunk_budget` `ValueError` in `Job.extract` as a partial run with synced data kept. |
+| 2026-12-09 | V-11 | `0703b86` | Count unprocessed raw items and unbundled extracted transcripts in `Job.pending`, and mark AI `partial` when any remain after normal extraction. |
+| 2026-12-09 | V-06/07 | `2916811` | Wrap the entire `refresh.main` in nestable quiet-mode redirection (`os.devnull`) and a top-level `try` that logs only the error category. |
+| 2026-12-09 | V-03 | `10b85d2` | Require canonical IANA timezone names (`UTC`, `GMT`, or `Area/Location`) in `worker/src/settings.ts` to match Python `ZoneInfo`, with shared tests in both suites. |
+| 2026-12-09 | V-15 | `5b237b6` | Re-query `operations` by `op_id` on `DbError` inside `addTask` so concurrent retries return the existing task instead of failing with 500. |
+| 2026-12-09 | V-16 | `8809de0` | Validate `revision` and return 409 with the latest task in `setStatus` before checking whether the task is already open or closed. |
+| 2026-12-09 | V-17 | `208dba4` | Verify parsed UTC ISO date round-trips to the input string in `checkDate` (and date-only search bounds) so rolled-over dates like `2026-02-31` are rejected with 422. |
+| 2026-12-09 | V-18 | `67a8b64` | Drop unknown keys when reading stored settings in both validators (`dropUnknown`/`drop_unknown`), raise an explicit `invalid_settings` error in `loadSettings` instead of returning defaults, and keep `/api/me` resilient. |
+| 2026-12-09 | all P1/P2 | — | Claude reviewed the 15 fixes above: 13 correct, 2 needed a follow-up (next lines). |
+| 2026-12-09 | V-12 | follow-up | A source that never saves a read position (it keeps failing) re-read the first-run window on every run. Now each source gets it once (`initial_backfill:<cursor>` in `sync_state`); switching Google accounts clears the markers. |
+| 2026-12-09 | V-18 | follow-up | Unreadable settings made every endpoint return 500, including the Settings page needed to fix them. Now `loadSettings` returns the defaults with `invalid` set: the brief keeps working, and the Settings page shows a red warning before anything is saved over them. |
