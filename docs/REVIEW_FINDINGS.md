@@ -26,7 +26,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | [V-11](#v-11) | P2 | AI | A partly rejected AI reply is reported as "ok" | Fixed |
 | [V-12](#v-12) | P2 | Backfill | A source connected later misses the first-run backfill | Fixed |
 | [V-13](#v-13) | P2 | AI | A model outage retries every transcript; a chunk-size error fails the run | Fixed |
-| [V-15](#v-15) | P2 | Bot | Two simultaneous adds with the same `op_id`: one fails | Open |
+| [V-15](#v-15) | P2 | Bot | Two simultaneous adds with the same `op_id`: one fails | Fixed |
 | [V-16](#v-16) | P2 | Tasks | A stale complete or reopen returns 422 instead of 409 | Open |
 | [V-17](#v-17) | P2 | Tasks | Impossible dates such as 2026-02-31 are accepted | Open |
 | [V-18](#v-18) | P2 | Settings | Invalid saved settings load as defaults and can be saved over | Open |
@@ -397,3 +397,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | 2026-12-09 | V-11 | this commit | Count unprocessed raw items and unbundled extracted transcripts in `Job.pending`, and mark AI `partial` when any remain after normal extraction. |
 | 2026-12-09 | V-06/07 | this commit | Wrap the entire `refresh.main` in nestable quiet-mode redirection (`os.devnull`) and a top-level `try` that logs only the error category. |
 | 2026-12-09 | V-03 | this commit | Require canonical IANA timezone names (`UTC`, `GMT`, or `Area/Location`) in `worker/src/settings.ts` to match Python `ZoneInfo`, with shared tests in both suites. |
+| 2026-12-09 | V-15 | this commit | Re-query `operations` by `op_id` on `DbError` inside `addTask` so concurrent retries return the existing task instead of failing with 500. |

@@ -455,7 +455,15 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
       if (!row) throw new HttpError(500, "internal", "The task could not be read back.");
       return view(row);
     } catch (err) {
-      if (err instanceof DbError && err.guard) continue;
+      if (err instanceof DbError) {
+        if (opId) {
+          const seen = await ws.one("SELECT t.* FROM operations o JOIN tasks t ON t.id = o.task_id WHERE o.op_id = ?", [
+            opId,
+          ]);
+          if (seen) return view(seen);
+        }
+        if (err.guard) continue;
+      }
       throw err;
     }
   }

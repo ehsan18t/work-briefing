@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
+import { migrations } from "../src/migrations.gen.ts";
+import { addTask } from "../src/tasks.ts";
+
+// In-memory SQLite workspace implementing the same Db.tx guard semantics as Turso Hrana.
+function workspace(): { db: Db; sql: DatabaseSync } {
+  const sql = new DatabaseSync(":memory:");
+  for (const m of migrations.workspace) for (const s of m.statements) sql.exec(s);
+  const runStmt = (q: string, args: readonly unknown[] = []): Row[] => {
+    const stmt = sql.prepare(q);
+    if (stmt.columns().length) return stmt.all(...(args as (string | number | null)[])) as Row[];
+    stmt.run(...(args as (string | number | null)[]));
+    return [];
+  };
+  const db = {
+    all: async (q: string, args?: readonly unknown[]) => {
+      await Promise.resolve();
+      return runStmt(q, args);
+    },
+    one: async (q: string, args?: readonly unknown[]) => {
+      await Promise.resolve();
+      return runStmt(q, args)[0];
+    },
+    run: async (q: string, args?: readonly unknown[]) => {
+      await Promise.resolve();
+      runStmt(q, args);
+    },
+    many: async (stmts: readonly Stmt[]) => {
+      await Promise.resolve();
+      return stmts.map((s) => runStmt(s.sql, s.args));
+    },
+    tx: async (stmts: readonly Stmt[], guard?: Stmt) => {
+      await Promise.resolve();
+      sql.exec("BEGIN IMMEDIATE");
+      try {
+        if (guard) {
+          const check = runStmt(`SELECT CASE WHEN (${guard.sql}) THEN 1 ELSE 0 END AS ok`, guard.args);
+          if (!check[0]?.ok) throw new DbError("guard failed", true);
+        }
+        const out = stmts.map((s) => runStmt(s.sql, s.args));
+        sql.exec("COMMIT");
+        return out;
+      } catch (err) {
+        sql.exec("ROLLBACK");
+        if (err instanceof DbError) throw err;
+        throw new DbError(err instanceof Error ? err.message : String(err));
+      }
+    },
+  } as unknown as Db;
+  return { db, sql };
+}
+
+test("simultaneous adds with the same op_id return the same task", async () => {
+  const { db, sql } = workspace();
+  const [a, b] = await Promise.all([
+    addTask(db, { title: "Renew certificate", op_id: "op-dup-1" }, "bot"),
+    addTask(db, { title: "Renew certificate", op_id: "op-dup-1" }, "bot"),
+  ]);
+  assert.equal(a.id, b.id);
+  const count = sql.prepare("SELECT count(*) AS n FROM tasks").get() as { n: number };
+  assert.equal(count.n, 1);
+
+  // Also cover the case where the second call picked a different ID and hits operations.op_id UNIQUE.
+  const first = await addTask(db, { title: "Follow up", op_id: "op-dup-2" }, "bot");
+  let skippedFirstLookup = false;
+  const racingDb = {
+    ...db,
+    one: async (q: string, args?: readonly unknown[]) => {
+      if (!skippedFirstLookup && q.includes("FROM operations")) {
+        skippedFirstLookup = true;
+        return undefined;
+      }
+      return db.one(q, args);
+    },
+  } as unknown as Db;
+  const second = await addTask(racingDb, { title: "Follow up", op_id: "op-dup-2" }, "bot");
+  assert.equal(second.id, first.id);
+  const countAfter = sql.prepare("SELECT count(*) AS n FROM tasks").get() as { n: number };
+  assert.equal(countAfter.n, 2);
+});
