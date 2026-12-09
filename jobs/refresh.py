@@ -67,13 +67,15 @@ class Log:
         if self.debug:
             yield
             return
-        sink = io.StringIO()
+        prev = logging.root.manager.disable
         logging.disable(logging.CRITICAL)
         try:
-            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            with open(os.devnull, "w", encoding="utf-8") as sink, \
+                    contextlib.redirect_stdout(sink), \
+                    contextlib.redirect_stderr(sink):
                 yield
         finally:
-            logging.disable(logging.NOTSET)
+            logging.disable(prev)
 
 
 def category(exc: BaseException) -> str:
@@ -553,10 +555,7 @@ def check_version(db: Hrana) -> int:
     return int(rows[0]["value"]) if rows else 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    debug = env("BRIEFING_DEBUG").lower() == "true"
-    log = Log(debug)
-    started = time.monotonic()
+def _main(debug: bool, log: Log, started: float) -> int:
     url, token = env("TURSO_DATABASE_URL"), env("TURSO_AUTH_TOKEN")
     if not (url and token):
         log.event(stage="start", state="failed", category="database_secrets_missing")
@@ -602,6 +601,22 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     log.event(run=run_id, stage="done", state=state, seconds=time.monotonic() - started, written=job.counts["written"])
     return 0 if state in ("succeeded", "partial") else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    debug = env("BRIEFING_DEBUG").lower() == "true"
+    log = Log(debug)
+    started = time.monotonic()
+    with log.engine():
+        try:
+            return _main(debug, log, started)
+        except Exception as exc:
+            log.event(stage="main", state="failed", category=category(exc))
+            if debug:
+                import traceback
+
+                traceback.print_exc()
+            return 1
 
 
 if __name__ == "__main__":

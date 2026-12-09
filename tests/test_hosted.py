@@ -526,6 +526,81 @@ class JobRun(unittest.TestCase):
         self.assertIn("category=RuntimeError", out)
         self.assertEqual(self.run_row()["state"], "failed")
 
+    def test_quiet_mode_swallows_discovery_output_and_top_level_errors(self):
+        import logging
+        import warnings
+
+        def noisy_discover(_config: Any) -> dict[str, Any]:
+            print(f"print {SENTINEL}")
+            logging.warning("log %s", SENTINEL)
+            warnings.warn(f"warn {SENTINEL}")
+            return {}
+
+        out, err = io.StringIO(), io.StringIO()
+        env = {**self.env, "BRIEFING_DEBUG": "false", "GITHUB_TOKEN": "gh"}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(refresh, "Hrana", lambda url, token: self.remote), \
+                mock.patch("app.run_all_syncs", lambda db, config, **_: set()), \
+                mock.patch("jobs.discover.discover", noisy_discover), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = refresh.main()
+        self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn(SENTINEL, out.getvalue())
+        self.assertTrue(all(line.startswith("[job] ") for line in out.getvalue().splitlines()))
+
+        # Setup error (bad database URL) logs only a category, no traceback.
+        out, err = io.StringIO(), io.StringIO()
+        bad_env = {**self.env, "TURSO_DATABASE_URL": f"http://bad/{SENTINEL}", "BRIEFING_DEBUG": "false"}
+        with mock.patch.dict("os.environ", bad_env), redirect_stdout(out), redirect_stderr(err):
+            code = refresh.main()
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn(SENTINEL, out.getvalue())
+        self.assertIn("category=database", out.getvalue())
+
+        # Outdated-fork finish error and TemporaryDirectory cleanup error stay inside quiet mode.
+        self.remote.execute("UPDATE meta SET value = '99' WHERE key = 'min_job_version'")
+        self.run_id = str(uuid.uuid4())
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', 'x')", (self.run_id,))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict("os.environ", {**env, "BRIEFING_RUN_ID": self.run_id}), \
+                mock.patch.object(refresh, "Hrana", lambda url, token: self.remote), \
+                mock.patch.object(refresh, "finish", side_effect=DatabaseError(f"boom {SENTINEL}")), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = refresh.main()
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn(SENTINEL, out.getvalue())
+        self.assertIn("category=database", out.getvalue())
+
+        self.remote.execute("UPDATE meta SET value = '1' WHERE key = 'min_job_version'")
+        self.run_id = str(uuid.uuid4())
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', 'x')", (self.run_id,))
+
+        class FailingCleanupDir:
+            def __init__(self, *a: Any, **k: Any):
+                self.path = tempfile.mkdtemp()
+
+            def __enter__(self) -> str:
+                return self.path
+
+            def __exit__(self, *a: Any) -> None:
+                raise OSError(f"cleanup {SENTINEL}")
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict("os.environ", {**env, "BRIEFING_RUN_ID": self.run_id}), \
+                mock.patch.object(refresh, "Hrana", lambda url, token: self.remote), \
+                mock.patch("app.run_all_syncs", lambda db, config, **_: set()), \
+                mock.patch("jobs.discover.discover", lambda config: {}), \
+                mock.patch.object(refresh.tempfile, "TemporaryDirectory", FailingCleanupDir), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = refresh.main()
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn(SENTINEL, out.getvalue())
+        self.assertTrue(all(line.startswith("[job] ") for line in out.getvalue().splitlines()))
+
     def test_debug_mode_prints_engine_output_and_is_marked(self):
         def sync(db: Any, config: Any, **_: Any) -> set[str]:
             print(f"[sync] {SENTINEL}")
