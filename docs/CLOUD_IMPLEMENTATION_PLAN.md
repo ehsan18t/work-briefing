@@ -533,3 +533,5 @@ Out of scope for the proof of concept. Opening the product to the public changes
 - **Atlassian 3LO instead of API tokens.** Atlassian says "Apps that collect API tokens ... don't comply". [Atlassian 3LO](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/)
 - **Paid Gemini only.** Required by the Gemini terms and the Workspace data policy. Only paid services may be offered to users in the EEA, Switzerland or the UK.
 - **Self-service sign-up.** Create workspace databases and scoped tokens through Turso's Platform API, on paid tiers.
+
+**Search (later addition).** Migration 0005 adds `task_search`, an FTS5 trigram index over title, project, notes and source key, with insert, update and delete triggers on `tasks`. Verified on Turso (SQLite 3.47): trigram with `remove_diacritics`, external content, triggers and bm25. The snapshot skips triggers, and `min_job_version` is 4. `GET /api/tasks` and the bot's `search_tasks` take `since`, `until`, `limit` and `cursor`. Measured locally on 20,000 tasks: about 3 ms of Worker CPU per search.

@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterator
 
 from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
-JOB_VERSION = 3
+JOB_VERSION = 4
 MAX_BACKFILL_DAYS = 90
 LEASE_MINUTES = 20
 HEARTBEAT_SECONDS = 60

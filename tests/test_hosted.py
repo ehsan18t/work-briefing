@@ -153,6 +153,34 @@ class Snapshot(unittest.TestCase):
             cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
         self.assertTrue({"planned_date", "revision", "kind"} <= cols)
 
+    def test_download_leaves_the_search_triggers_remote(self):
+        with closing(sqlite3.connect(self.local)) as conn:
+            objects = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        self.assertFalse({n for n in objects if n.startswith("task_search")})
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-009', 'Local', 'x', 'x')")
+
+    def search_ids(self, words: str) -> set[str]:
+        rows = self.remote.execute(
+            "SELECT t.id FROM task_search s JOIN tasks t ON t.rowid = s.rowid WHERE task_search MATCH ?", (words,)
+        )
+        return {r["id"] for r in rows}
+
+    def test_search_index_follows_the_write_back(self):
+        self.assertEqual(self.search_ids('"plan"'), {"T-001"})
+        self.local_exec("UPDATE tasks SET title = 'Review the budget' WHERE id = 'T-001'")
+        self.local_exec(
+            "INSERT INTO tasks (id, title, notes, created_at, updated_at) "
+            "VALUES ('T-003', 'Call the vendor', 'about the budget', 'x', 'x')"
+        )
+        self.local_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        self.local_exec("DELETE FROM tasks WHERE id = 'T-002'")
+        snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(self.search_ids('"plan"'), set())
+        self.assertEqual(self.search_ids('"budget"'), {"T-001", "T-003"})
+        self.assertEqual(self.search_ids('"report"'), set())
+        check = self.remote.execute("INSERT INTO task_search(task_search, rank) VALUES ('integrity-check', 1)")
+        self.assertEqual(check, [])
+
     def test_unchanged_copy_writes_nothing(self):
         self.assertEqual(snapshot.write_back(self.remote, self.base, self.local).changes, 0)
 

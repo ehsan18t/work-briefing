@@ -26,10 +26,18 @@ const TOOLS = [
   },
   {
     name: "search_tasks",
-    description: "Find tasks by text or ID. status: active (default), closed or all.",
+    description:
+      "Find tasks across the whole history by words or ID; small typos still match. Without a query, lists tasks by latest activity. Filter by status (active by default) and by last activity with since/until. Pass next_cursor back as cursor for the next page.",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string" }, status: { type: "string", enum: ["active", "closed", "all"] } },
+      properties: {
+        query: { type: "string", description: "Words or a task ID. Optional." },
+        status: { type: "string", enum: ["active", "closed", "all"] },
+        since: { type: "string", description: "Last activity on or after this date (YYYY-MM-DD) or ISO time." },
+        until: { type: "string", description: "Last activity before this date or ISO time." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Results per page, 50 by default." },
+        cursor: { type: "string", description: "next_cursor from the previous page." },
+      },
     },
   },
   {
@@ -135,7 +143,16 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
     case "search_tasks": {
       const { settings } = await loadSettings(ws);
       const status = args.status === "closed" || args.status === "all" ? args.status : "active";
-      return { tasks: (await search(ws, settings, { q: String(args.query ?? ""), status, limit: 50 })).map(compact) };
+      const opt = (k: string) => (typeof args[k] === "string" && args[k] ? (args[k] as string) : undefined);
+      const found = await search(ws, settings, {
+        q: String(args.query ?? ""),
+        status,
+        since: opt("since"),
+        until: opt("until"),
+        cursor: opt("cursor"),
+        limit: Math.min(Number(args.limit) || 50, 100),
+      });
+      return { tasks: found.tasks.map(compact), next_cursor: found.next_cursor };
     }
     case "get_task": {
       const { settings } = await loadSettings(ws);

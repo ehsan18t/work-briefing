@@ -44,7 +44,8 @@ def download(remote: Hrana, path: str | Path) -> dict[str, int]:
         path.unlink()
     marks = ", ".join("?" for _ in ENGINE_TABLES)
     ddl = remote.execute(
-        f"SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND tbl_name IN ({marks}) "
+        # Triggers stay remote: they maintain website-only tables such as the search index.
+        f"SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND type != 'trigger' AND tbl_name IN ({marks}) "
         "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, rowid",
         ENGINE_TABLES,
     )

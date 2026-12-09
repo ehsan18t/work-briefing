@@ -21,13 +21,20 @@ import { notifications } from "@mantine/notifications";
 import { IconSearch } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { type Indexed, index, rank } from "../../../shared/search";
 import type { TaskPatch, TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { TaskRow, useTaskActions } from "../components/TaskRow";
 import { day, when } from "../format";
 
 const route = getRouteApi("/tasks");
+/** How many recent tasks the page holds for instant search. */
+const LOADED = 500;
+
+function indexTask(t: TaskView): Indexed {
+  return index({ id: t.id, title: t.title, project: t.project, notes: t.notes, source_id: t.source_id });
+}
 
 type Draft = { title: string; planned_date: string | null; due_date: string | null; notes: string; project: string };
 
@@ -258,9 +265,32 @@ export function TasksPage() {
   const search = route.useSearch();
   const navigate = useNavigate();
   const [q, setQ] = useState(search.q ?? "");
-  const [debounced] = useDebouncedValue(q, 250);
+  const [debounced] = useDebouncedValue(q.trim(), 300);
   const status = search.status ?? "active";
-  const tasks = useQuery({ queryKey: ["tasks", debounced, status], queryFn: () => api.tasks(debounced, status) });
+  // The recent tasks load once per status; typing filters them in the browser, with no round trip.
+  const all = useQuery({ queryKey: ["tasks", "", status], queryFn: () => api.tasks("", status, LOADED) });
+  const index = useMemo(() => {
+    const map = new Map<string, Indexed>();
+    for (const t of all.data?.tasks ?? []) map.set(t.id, indexTask(t));
+    return map;
+  }, [all.data]);
+  const local = useMemo(
+    () => (all.data ? rank(q, all.data.tasks, (t) => index.get(t.id) ?? indexTask(t)) : undefined),
+    [q, all.data, index],
+  );
+  // Only when the list was cut off can older tasks be missing, so then the server searches them too.
+  const truncated = Boolean(all.data?.next_cursor);
+  const remote = useQuery({
+    queryKey: ["tasks", debounced, status],
+    queryFn: () => api.tasks(debounced, status),
+    enabled: truncated && debounced !== "",
+  });
+  const shown = useMemo(() => {
+    if (!local || !remote.data || debounced !== q.trim()) return local;
+    const seen = new Set(local.map((t) => t.id));
+    return [...local, ...remote.data.tasks.filter((t) => !seen.has(t.id))];
+  }, [local, remote.data, debounced, q]);
+  const tasks = { isPending: all.isPending, error: all.error, data: shown && { tasks: shown } };
 
   return (
     <Stack gap="md" maw={900}>
@@ -269,7 +299,7 @@ export function TasksPage() {
         <TextInput
           style={{ flex: 1, minWidth: 220 }}
           leftSection={<IconSearch size={16} />}
-          placeholder="Search titles, notes, projects or an ID"
+          placeholder="Search titles, notes, projects or an ID (typos are fine)"
           value={q}
           onChange={(e) => setQ(e.currentTarget.value)}
         />

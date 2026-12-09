@@ -86,12 +86,16 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   if (path === "/api/tasks" && method === "GET") {
     const { settings } = await loadSettings(ws);
     const status = url.searchParams.get("status");
-    return json({
-      tasks: await search(ws, settings, {
+    return json(
+      await search(ws, settings, {
         q: url.searchParams.get("q") ?? "",
         status: status === "closed" || status === "all" ? status : "active",
+        since: url.searchParams.get("since") ?? undefined,
+        until: url.searchParams.get("until") ?? undefined,
+        cursor: url.searchParams.get("cursor") ?? undefined,
+        limit: Number(url.searchParams.get("limit")) || 200,
       }),
-    });
+    );
   }
   if (path === "/api/tasks" && method === "POST") {
     return json({ task: await addTask(ws, await body(req), "web") }, 201);

@@ -51,8 +51,11 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
 export const api = {
   me: () => call<Me>("GET", "/api/me"),
   brief: () => call<Brief>("GET", "/api/brief"),
-  tasks: (q: string, status: string) =>
-    call<{ tasks: TaskView[] }>("GET", `/api/tasks?${new URLSearchParams({ q, status })}`),
+  tasks: (q: string, status: string, limit = 200) =>
+    call<{ tasks: TaskView[]; next_cursor: string | null }>(
+      "GET",
+      `/api/tasks?${new URLSearchParams({ q, status, limit: String(limit) })}`,
+    ),
   task: (id: string) => call<TaskDetail>("GET", `/api/tasks/${id}`),
   addTask: (data: { title: string; planned_date?: string | null; notes?: string; op_id: string }) =>
     call<{ task: TaskView }>("POST", "/api/tasks", data),

@@ -1,5 +1,6 @@
 // Task operations shared by the website and MCP. Every call is scoped to one workspace database.
 
+import { index, parse, type Query, score, trigrams } from "../../shared/search.ts";
 import { type Brief, type Evidence, NOTE_TYPES, type TaskView } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
@@ -12,6 +13,13 @@ export type { Brief, TaskView };
 export const ACTIVE = ["open", "in_progress", "waiting", "suggested_done"];
 export const CLOSED = ["completed", "cancelled"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** Text-search candidates the database returns per query; the Worker ranks at most twice this. */
+const CANDIDATES = 250;
+/** Notes characters the Worker reads when ranking; the index itself covers all of them. */
+const RERANK_NOTES = 500;
+/** The lowest score for a task where every word appears verbatim. */
+const STRICT_FLOOR = 0.6;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/;
 
 export type Actor = "web" | "bot";
 
@@ -162,35 +170,147 @@ export async function dismissNote(ws: Db, id: string, actor: Actor): Promise<voi
   void actor;
 }
 
-export async function search(
-  ws: Db,
-  settings: Settings,
-  opts: { q?: string; status?: "active" | "closed" | "all"; limit?: number },
-): Promise<TaskView[]> {
+export type SearchOpts = {
+  q?: string;
+  status?: "active" | "closed" | "all";
+  /** Last activity on or after this date or time (ISO). */
+  since?: string | undefined;
+  /** Last activity before this date or time (ISO). */
+  until?: string | undefined;
+  limit?: number;
+  /** An opaque cursor from a previous page. */
+  cursor?: string | undefined;
+};
+
+/** Last activity: the newest of the source's activity, the task's own changes and its closing. */
+const ACTIVITY = "max(COALESCE(NULLIF(t.last_activity, ''), t.created_at), t.updated_at, COALESCE(t.completed_at, ''))";
+
+function filters(opts: SearchOpts): { where: string[]; args: (string | number)[] } {
   const where: string[] = [];
   const args: (string | number)[] = [];
   const status = opts.status ?? "active";
   if (status !== "all") {
     const list = status === "active" ? ACTIVE : CLOSED;
-    where.push(`status IN (${list.map(() => "?").join(", ")})`);
+    where.push(`t.status IN (${list.map(() => "?").join(", ")})`);
     args.push(...list);
   }
-  const q = (opts.q ?? "").trim().slice(0, 100);
-  if (q) {
-    where.push("(title LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\' OR id = ? OR project LIKE ? ESCAPE '\\')");
-    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    args.push(like, like, q.toUpperCase(), like);
+  for (const [key, op] of [
+    ["since", ">="],
+    ["until", "<"],
+  ] as const) {
+    const v = opts[key];
+    if (v === undefined || v === "") continue;
+    if (!ISO_TIME.test(v) || Number.isNaN(Date.parse(v))) {
+      throw new HttpError(400, "bad_date", `${key} must be a date (YYYY-MM-DD) or an ISO time.`);
+    }
+    where.push(`${ACTIVITY} ${op} ?`);
+    args.push(new Date(v).toISOString());
   }
+  return { where, args };
+}
+
+function offsetOf(cursor: string | undefined): number {
+  if (!cursor) return 0;
+  const n = Number(cursor);
+  if (!Number.isInteger(n) || n < 0 || n > 100_000) throw new HttpError(400, "bad_cursor", "Unknown cursor.");
+  return n;
+}
+
+/** The text-match candidates, best first: exact substrings of every word, then rows sharing trigrams with the words. */
+async function candidates(ws: Db, q: Query, opts: SearchOpts): Promise<{ rows: Row[]; strict: Set<string> }> {
+  const { where, args } = filters(opts);
+  const and = where.length ? ` AND ${where.join(" AND ")}` : "";
+  const cols = `t.id, t.title, t.project, substr(t.notes, 1, ${RERANK_NOTES}) AS notes, t.source_id`;
+  const long = [...new Set(q.words.filter((w) => w.length >= 3))];
+  const stmts: Stmt[] = [];
+  if (long.length) {
+    const fts = `SELECT ${cols} FROM task_search s JOIN tasks t ON t.rowid = s.rowid
+      WHERE task_search MATCH ?${and} ORDER BY bm25(task_search, 10, 5, 1, 3) LIMIT ${CANDIDATES}`;
+    stmts.push({ sql: fts, args: [long.map((w) => `"${w}"`).join(" AND "), ...args] });
+    const grams = [...new Set(long.flatMap(trigrams))];
+    stmts.push({ sql: fts, args: [grams.map((g) => `"${g}"`).join(" OR "), ...args] });
+  } else if (q.words.length) {
+    // Words under three letters are below the trigram index; match them as title or project prefixes.
+    const like = q.words.map(() => "(t.title LIKE ? OR t.project LIKE ? OR t.title LIKE ?)").join(" AND ");
+    stmts.push({
+      sql: `SELECT ${cols} FROM tasks t WHERE ${like}${and} ORDER BY ${ACTIVITY} DESC LIMIT ${CANDIDATES}`,
+      args: [...q.words.flatMap((w) => [`${w}%`, `${w}%`, `% ${w}%`]), ...args],
+    });
+  }
+  if (q.id) {
+    stmts.push({ sql: `SELECT ${cols} FROM tasks t WHERE t.id = ?${and}`, args: [taskId(q.id), ...args] });
+  }
+  const results = stmts.length ? await ws.many(stmts) : [];
+  const strict = new Set(long.length ? (results[0] ?? []).map((r) => str(r.id)) : []);
+  const seen = new Set<string>();
+  const rows = results.flat().filter((r) => !seen.has(str(r.id)) && seen.add(str(r.id)));
+  return { rows, strict };
+}
+
+/** "t12" back to the stored form "T-012". */
+function taskId(key: string): string {
+  return `T-${key.slice(1).padStart(3, "0")}`;
+}
+
+/**
+ * Finds tasks across the whole workspace. With text, the database's trigram index finds candidates
+ * and the Worker ranks them, so the Worker's CPU cost does not grow with the number of tasks.
+ */
+export async function search(
+  ws: Db,
+  settings: Settings,
+  opts: SearchOpts,
+): Promise<{ tasks: TaskView[]; next_cursor: string | null }> {
   const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
-  const rows = await ws.all(
-    `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY COALESCE(completed_at, updated_at) DESC LIMIT ${limit}`,
-    args,
-  );
+  const offset = offsetOf(opts.cursor);
+  const q = parse((opts.q ?? "").slice(0, 200));
+  let rows: Row[];
+  let more: boolean;
+  if (q.words.length || q.id) {
+    const found = await candidates(ws, q, opts);
+    const memo: Map<string, number>[] = [];
+    const ranked = found.rows
+      .map((r, i) => {
+        const doc = index({
+          id: str(r.id),
+          title: str(r.title),
+          project: str(r.project),
+          notes: str(r.notes),
+          source_id: str(r.source_id),
+        });
+        let s = score(q, doc, memo);
+        // Every word was found verbatim, perhaps deep in long notes the ranking does not read.
+        if (found.strict.has(str(r.id))) s = Math.max(s, STRICT_FLOOR);
+        return { id: str(r.id), i, s };
+      })
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s || a.i - b.i);
+    const page = ranked.slice(offset, offset + limit).map((x) => x.id);
+    more = ranked.length > offset + limit;
+    if (!page.length) return { tasks: [], next_cursor: null };
+    const full = await ws.all(`SELECT * FROM tasks WHERE id IN (${page.map(() => "?").join(", ")})`, page);
+    const byId = new Map(full.map((r) => [str(r.id), r]));
+    rows = page.map((id) => byId.get(id)).filter((r): r is Row => r !== undefined);
+  } else {
+    const { where, args } = filters(opts);
+    rows = await ws.all(
+      `SELECT t.* FROM tasks t ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY ${ACTIVITY} DESC, t.id LIMIT ${limit + 1} OFFSET ${offset}`,
+      args,
+    );
+    more = rows.length > limit;
+    rows = rows.slice(0, limit);
+  }
   const tz = settings.user.timezone;
   const today = dayIn(Date.now(), tz);
-  return rows.map((row) =>
-    ACTIVE.includes(str(row.status)) ? view(row, rankWithPlan(rankTask(row), settings.ranking, today, tz)) : view(row),
-  );
+  return {
+    tasks: rows.map((row) =>
+      ACTIVE.includes(str(row.status))
+        ? view(row, rankWithPlan(rankTask(row), settings.ranking, today, tz))
+        : view(row),
+    ),
+    next_cursor: more ? String(offset + limit) : null,
+  };
 }
 
 function sourceLink(key: string, row: Row | undefined, payload: Record<string, unknown>): string {
