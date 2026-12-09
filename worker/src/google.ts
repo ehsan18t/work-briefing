@@ -95,6 +95,8 @@ export async function exchange(
 
 /** Google sources' read positions. A different account must not resume the old one's. */
 const GOOGLE_CURSORS = ["last_sync_gmail", "last_sync_chat", "last_sync_drive", "chat_users"];
+/** A new account also gets the first-run backfill again (jobs/refresh.py INITIAL_CURSORS). */
+const GOOGLE_MARKERS = ["last_sync_gmail", "last_sync_chat", "last_sync_drive"].map((c) => `initial_backfill:${c}`);
 
 export async function saveConnection(
   env: Env,
@@ -114,8 +116,8 @@ export async function saveConnection(
     ...(switching
       ? [
           {
-            sql: `DELETE FROM sync_state WHERE key IN (${GOOGLE_CURSORS.map(() => "?").join(", ")})`,
-            args: GOOGLE_CURSORS,
+            sql: `DELETE FROM sync_state WHERE key IN (${[...GOOGLE_CURSORS, ...GOOGLE_MARKERS].map(() => "?").join(", ")})`,
+            args: [...GOOGLE_CURSORS, ...GOOGLE_MARKERS],
           },
         ]
       : []),

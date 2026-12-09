@@ -691,6 +691,18 @@ class JobRun(unittest.TestCase):
         self.env["BRIEFING_RUN_ID"] = self.run_id
         self.assertEqual(self.backfill_seen(), [None])
 
+    def test_a_source_that_never_saves_a_position_is_backfilled_once(self):
+        # Gmail keeps failing, so it never saves a read position; it must not re-read 30 days every run.
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'partial', 'x')")
+        self.remote.execute("UPDATE google_connection SET status = 'connected', generation = 1 WHERE id = 1")
+        self.env["BRIEFING_API_URL"] = "https://briefing.example.com"
+        self.env["BRIEFING_JOB_KEY"] = "wbj_test"
+        self.assertIsNotNone(self.backfill_seen()[0])
+        self.run_id = str(uuid.uuid4())
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', 'x')", (self.run_id,))
+        self.env["BRIEFING_RUN_ID"] = self.run_id
+        self.assertEqual(self.backfill_seen(), [None])
+
     def test_a_requested_backfill_is_used(self):
         self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('old', 'web', 'succeeded', 'x')")
         self.remote.execute("UPDATE runs SET backfill_days = 7 WHERE id = ?", (self.run_id,))

@@ -25,6 +25,8 @@ from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
 JOB_VERSION = 4
 MAX_BACKFILL_DAYS = 90
+# Sources with a saved read position; one without gets the first-run window once.
+INITIAL_CURSORS = (("gmail", "last_sync_gmail"), ("chat", "last_sync_chat"), ("drive_transcripts", "last_sync_drive"))
 LEASE_MINUTES = 20
 HEARTBEAT_SECONDS = 60
 SOURCES = ("gmail", "calendar", "chat", "drive", "github", "jira")
@@ -265,15 +267,19 @@ class Job:
             done = self.db.execute(
                 "SELECT 1 FROM runs WHERE state IN ('succeeded', 'partial') AND id <> ? LIMIT 1", (self.run_id,)
             )
-            missing_cursor = any(
-                (config.get(section) or {}).get("enabled") and not wdb.get_sync_value(cursor)
-                for section, cursor in (
-                    ("gmail", "last_sync_gmail"),
-                    ("chat", "last_sync_chat"),
-                    ("drive_transcripts", "last_sync_drive"),
-                )
-            )
-            days = self.initial_days if (not done or missing_cursor) else 0
+            # A source connected later gets the first-run window once. The marker stops a source
+            # that never saves a read position (it keeps failing) from re-reading it every run.
+            missing = [
+                cursor
+                for section, cursor in INITIAL_CURSORS
+                if (config.get(section) or {}).get("enabled")
+                and not wdb.get_sync_value(cursor)
+                and not wdb.get_sync_value(f"initial_backfill:{cursor}")
+            ]
+            days = self.initial_days if (not done or missing) else 0
+            if days:
+                for cursor in missing:
+                    wdb.set_sync_value(f"initial_backfill:{cursor}", utc_now())
         days = max(0, min(days, MAX_BACKFILL_DAYS))
         self.db.execute(
             "UPDATE runs SET backfill_days = ? WHERE id = ? AND claim_gen = ? AND state = 'running'", (days, self.run_id, self.gen)
