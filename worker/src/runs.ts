@@ -14,6 +14,7 @@ const GH = "https://api.github.com";
 const WORKFLOW = "refresh.yml";
 const LEASE_MS = 20 * 60_000;
 const START_TIMEOUT_MS = 30 * 60_000;
+const QUEUED_TIMEOUT_MS = 12 * 3_600_000;
 const ACTIVE = ["queued", "dispatched", "running"];
 
 function gh(token: string): Record<string, string> {
@@ -120,6 +121,11 @@ async function expire(ws: Db): Promise<void> {
       sql: "UPDATE runs SET state = 'failed', problem = 'GitHub never started the job. Check the Actions tab of your runner repository.', finished_at = ? WHERE state = 'dispatched' AND dispatched_at < ?",
       args: [now(), new Date(t - START_TIMEOUT_MS).toISOString()],
     },
+    {
+      // The six-hourly backstop or a manual GitHub run would have claimed it by now.
+      sql: "UPDATE runs SET state = 'failed', problem = CASE WHEN problem = '' THEN 'The refresh never started.' ELSE problem END, finished_at = ? WHERE state = 'queued' AND created_at < ?",
+      args: [now(), new Date(t - QUEUED_TIMEOUT_MS).toISOString()],
+    },
   ]);
 }
 
@@ -211,7 +217,8 @@ export async function scheduled(env: Env): Promise<void> {
       const queued = await ws.one("SELECT id, debug FROM runs WHERE state = 'queued' ORDER BY created_at LIMIT 1");
       if (queued) await dispatch(env, user, ws, str(queued.id), num(queued.debug) === 1);
       const { settings, version } = await loadSettings(ws);
-      if (!version) continue;
+      // Without a runner repository the morning refresh could only wait in the queue.
+      if (!version || !(await runner(env, user))) continue;
       const tz = settings.user.timezone;
       const day = dayIn(Date.now(), tz);
       if (user.last_scheduled_day === day || hourIn(Date.now(), tz) < settings.user.morning_hour) continue;

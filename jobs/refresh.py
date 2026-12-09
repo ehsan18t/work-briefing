@@ -427,6 +427,14 @@ class Job:
             self.sources["ai"] = {"state": "quota", "detail": "Model quota used up; the rest waits for the next run."}
             self.checkpoint("quota")
             return
+        except RuntimeError as exc:
+            # The model failed after its own retries, e.g. a 503 during high demand. What was
+            # synced and extracted so far is kept; the rest stays pending for the next run.
+            self.ai_done = False
+            self.sources["ai"] = {"state": "failed", "detail": f"Model unavailable, the rest waits for the next run: {first_line(exc)[:150]}"}
+            self.log.event(run=self.run_id, stage="ai", state="failed", category="model_unavailable")
+            self.checkpoint("ai-stopped")
+            return
         left = wdb.get_status_summary()["unprocessed_raw"]
         self.counts["pending_ai"] = sum(left.values())
         self.sources["ai"] = {"state": "ok", "detail": f"{chunks_done} chunk(s)"}

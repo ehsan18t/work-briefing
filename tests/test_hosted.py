@@ -365,6 +365,25 @@ class JobRun(unittest.TestCase):
         self.remote.execute("UPDATE settings SET data_json = ?", (json.dumps(data),))
         self.assertEqual(self.backfill_seen(), [None])
 
+    def test_a_model_outage_keeps_synced_data_and_finishes_partial(self):
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
+            with db.connect() as conn:
+                conn.execute("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-001', 'Synced', 'x', 'x')")
+            return set()
+
+        def outage(*_: Any, **__: Any) -> None:
+            raise RuntimeError(f"flash-lite: 503 UNAVAILABLE {SENTINEL}")
+
+        self.env["GEMINI_API_KEY"] = "test-key"
+        with mock.patch("app.extract_pending_transcripts", outage):
+            code, out = self.run_job(sync)
+        self.assertEqual(code, 0)
+        row = self.run_row()
+        self.assertEqual(row["state"], "partial")
+        self.assertEqual(json.loads(row["sources_json"])["ai"]["state"], "failed")
+        self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Synced")
+        self.assertNotIn(SENTINEL, out)
+
     def test_outdated_fork_writes_nothing_else(self):
         self.remote.execute("UPDATE meta SET value = '99' WHERE key = 'min_job_version'")
         code, out = self.run_job(lambda db, config, **_: set())
