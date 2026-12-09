@@ -24,7 +24,7 @@ import type { Brief, NoteType, Tier } from "../../../shared/types";
 import { api } from "../api";
 import { RunStatus } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
-import { day, newOpId, SOURCE_LABEL, SOURCE_STATE } from "../format";
+import { day, newOpId, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
 
 function QuickAdd() {
   const qc = useQueryClient();
@@ -97,6 +97,11 @@ function SetupHints() {
       tab: "connections",
     });
   if (!me.data.runner) hints.push({ text: "Connect your runner repository so Refresh now works.", tab: "connections" });
+  if (me.data.keys.db_token_expires && soon(me.data.keys.db_token_expires))
+    hints.push({
+      text: `Your runner's database token expires ${me.data.keys.db_token_expires}. Create a new one and update TURSO_AUTH_TOKEN.`,
+      tab: "connections",
+    });
   if (!hints.length) return null;
   return (
     <Alert color="indigo" title="Finish setting up">

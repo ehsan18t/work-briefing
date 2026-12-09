@@ -109,7 +109,7 @@ export type Runner = { repo: string; status: string; checked_at: string; token_e
 
 export type Me = {
   user: { email: string; name: string };
-  keys: { job_key_at: string; bot_key_at: string; db_token_at: string };
+  keys: { job_key_at: string; bot_key_at: string; db_token_at: string; db_token_expires: string };
   google: { status: string; email: string; scopes: string[]; connected_at: string };
   runner: Runner | null;
   settings_saved: boolean;

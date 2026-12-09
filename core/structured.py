@@ -119,7 +119,7 @@ def _github(
             wanted[review] = Wanted(
                 review, "review", title, p["url"], p["project"], row["modified_token"],
                 row["item_timestamp"], "github", [ref.lower()], waiting=p["author"],
-                facts={"pr": name, "author": p["author"]},
+                facts={"pr": name, "author": p["author"], "requested_at": p.get("my_request_at") or ""},
             )
 
         own = f"github:{ref}"
@@ -205,6 +205,18 @@ def _rsvp(events: list[dict[str, Any]], now: datetime) -> tuple[dict[str, Wanted
     return wanted, {k: v for k, v in closed.items() if k not in wanted}
 
 
+def _synced_review(w: Wanted) -> bool:
+    """A review tracked from a synced repository's API, rather than from notification email."""
+    return w.kind == "review" and "requested_at" in w.facts
+
+
+def _after(a: str, b: str) -> bool:
+    try:
+        return localtime.parse_iso(a.replace("Z", "+00:00")) > localtime.parse_iso(b.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+
+
 def sync_structured(
     db: WorkspaceDB, config: dict[str, Any], fresh: set[str], now: datetime | None = None
 ) -> list[str]:
@@ -252,6 +264,11 @@ def sync_structured(
                 # What I closed myself returns only when the source has changed since.
                 row["closed_by"] != "me" or row["closed_token"] != w.token
             )
+            if reopen and row["closed_by"] == "me" and _synced_review(w):
+                # A review I closed returns only for a request made after I closed it. Without
+                # that evidence (a rename, a new co-reviewer, a failed timeline read) it stays closed.
+                asked = str(w.facts.get("requested_at") or "")
+                reopen = bool(asked and row["completed_at"] and _after(asked, row["completed_at"]))
             status = "open" if reopen else row["status"]
             known = {} if reopen else {k: True for k in ("my_due", "ai_due", "ai_waiting") if row["facts"].get(k)}
             facts |= known

@@ -12,7 +12,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
-from connectors.rate_limit import QuotaPacer
+from connectors.rate_limit import SAME_HOST, QuotaPacer
 from core import about, localtime
 from core.db import WorkspaceDB
 
@@ -45,7 +45,7 @@ def _jira_request(
         pacer.acquire(1)
         req = urllib.request.Request(url, data=encoded, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with SAME_HOST.open(req, timeout=30) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")

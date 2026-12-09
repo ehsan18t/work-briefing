@@ -1,8 +1,8 @@
 // /auth/*: Google sign-in and the Google source connection, then sessions.
 import { open, pkceChallenge, seal, secret } from "./crypto.ts";
-import { authUrl, exchange, SIGNIN_SCOPES, saveConnection } from "./google.ts";
+import { authUrl, connection, exchange, SIGNIN_SCOPES, saveConnection } from "./google.ts";
 import { cookies, HttpError, redirect, setCookie } from "./http.ts";
-import { GOOGLE_SCOPES, googleScopes } from "./settings.ts";
+import { googleScopes } from "./settings.ts";
 import { loadSettings } from "./tasks.ts";
 import {
   allowed,
@@ -20,13 +20,21 @@ import {
 export const SESSION_COOKIE = "wb_session";
 const FLOW_COOKIE = "wb_oauth";
 
-type Flow = { state: string; verifier: string; mode: "signin" | "connect"; uid: string; at: number };
+type Flow = { state: string; verifier: string; mode: "signin" | "connect"; uid: string; at: number; switch?: boolean };
 
 function page(title: string, text: string, status = 400): Response {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   return new Response(
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5"><h1>${esc(title)}</h1><p>${esc(text)}</p><p><a href="/">Back to Work briefing</a></p></body>`,
     { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+  );
+}
+
+function switchPage(before: string, after: string): Response {
+  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>A different Google account</title><body style="font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem;line-height:1.5"><h1>A different Google account</h1><p>Your sources were read from <b>${esc(before)}</b>, and you just chose <b>${esc(after)}</b>. Nothing changed.</p><p>Switching starts reading the new account from scratch. Items already collected from the old account stay in your brief until you close them.</p><p><a href="/auth/google/start?mode=connect&amp;switch=1">Switch to the other account</a> · <a href="/settings?tab=connections">Keep ${esc(before)}</a></p></body>`,
+    { status: 409, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
   );
 }
 
@@ -41,7 +49,12 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
       if (!user) return redirect("/auth/google/start?mode=signin");
       const { settings } = await loadSettings(workspace(env, user));
       const wanted = googleScopes(settings);
-      scopes = ["openid", "email", ...(wanted.length ? wanted : Object.values(GOOGLE_SCOPES).flat())];
+      if (!wanted.length)
+        return page(
+          "No Google source is turned on",
+          "Turn on Gmail, Calendar, Chat or Meeting notes in Settings → Sources and save, then connect Google. Only their scopes are requested.",
+        );
+      scopes = ["openid", "email", ...wanted];
     }
     const flow: Flow = {
       state: secret("st", 24),
@@ -49,6 +62,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
       mode,
       uid: user?.id ?? "",
       at: Date.now(),
+      switch: url.searchParams.get("switch") === "1",
     };
     const sealed = await seal(env.APP_KEY, "oauth-flow", JSON.stringify(flow));
     const target = authUrl(env, req, {
@@ -84,8 +98,12 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
           "Google did not grant offline access",
           "Remove Work briefing from your Google account's third-party access, then connect again.",
         );
-      await saveConnection(env, workspace(env, user), user, refresh, scopes, who.email);
-      return redirect("/settings?tab=google&connected=1", [clear]);
+      const ws = workspace(env, user);
+      const before = (await connection(ws)).email;
+      const switching = Boolean(before) && before !== who.email;
+      if (switching && !flow.switch) return switchPage(before, who.email);
+      await saveConnection(env, ws, user, refresh, scopes, who.email, switching);
+      return redirect(`/settings?tab=connections&connected=1${switching ? "&switched=1" : ""}`, [clear]);
     }
 
     const db = control(env);

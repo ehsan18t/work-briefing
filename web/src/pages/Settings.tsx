@@ -36,7 +36,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { Option, Settings } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { useLatestRun } from "../components/RunStatus";
-import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
+import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, soon, when } from "../format";
 
 const route = getRouteApi("/settings");
 const ROLE_HELP: Record<string, string> = {
@@ -582,14 +582,15 @@ function Connections() {
     onError,
   });
   const dbToken = useMutation({
-    mutationFn: api.databaseToken,
-    onSuccess: (d) => {
+    mutationFn: (revokeOthers: boolean) => api.databaseToken(revokeOthers),
+    onSuccess: (d, revokeOthers) => {
       setReveal({
         title: "TURSO_AUTH_TOKEN",
         value: d.token,
         extra: (
           <Text size="sm">
-            TURSO_DATABASE_URL: <Code>{d.url}</Code>
+            TURSO_DATABASE_URL: <Code>{d.url}</Code>. Expires {d.expires}.
+            {revokeOthers ? " Every earlier token for your database has stopped working." : ""}
           </Text>
         ),
       });
@@ -710,11 +711,36 @@ function Connections() {
               <Table.Td>
                 <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
               </Table.Td>
-              <Table.Td>{m.keys.db_token_at ? `last revealed ${when(m.keys.db_token_at)}` : "not revealed"}</Table.Td>
               <Table.Td>
-                <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate()}>
-                  Reveal
-                </Button>
+                {m.keys.db_token_at ? `last revealed ${when(m.keys.db_token_at)}` : "not revealed"}
+                {m.keys.db_token_expires && (
+                  <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
+                    expires {m.keys.db_token_expires}
+                  </Text>
+                )}
+              </Table.Td>
+              <Table.Td>
+                <Group gap={4} wrap="nowrap">
+                  <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate(false)}>
+                    New token
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    color="red"
+                    loading={dbToken.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Revoke every database token, including the one in your runner repository, and create a new one? Refreshes fail until you update TURSO_AUTH_TOKEN.",
+                        )
+                      )
+                        dbToken.mutate(true);
+                    }}
+                  >
+                    Revoke all
+                  </Button>
+                </Group>
               </Table.Td>
             </Table.Tr>
             <Table.Tr>
@@ -854,7 +880,13 @@ function Connections() {
 export function SettingsPage() {
   const search = route.useSearch();
   const navigate = useNavigate();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: Number.POSITIVE_INFINITY });
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const settings = useQuery({
+    queryKey: ["settings", me.data?.user.email],
+    queryFn: api.settings,
+    enabled: Boolean(me.data),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
   const tab = search.tab ?? "profile";
   return (
     <Stack maw={900}>

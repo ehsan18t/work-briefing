@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterator
 
 from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
-JOB_VERSION = 2
+JOB_VERSION = 3
 MAX_BACKFILL_DAYS = 90
 LEASE_MINUTES = 20
 HEARTBEAT_SECONDS = 60
@@ -97,6 +97,14 @@ def first_line(exc: BaseException) -> str:
     return (text[0] if text else type(exc).__name__)[:300]
 
 
+def origin(url: str) -> str:
+    """scheme://host of an https address, lower-cased; empty for anything else."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url.strip())
+    return f"https://{parts.netloc.lower()}" if parts.scheme == "https" and parts.netloc else ""
+
+
 def env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
@@ -159,7 +167,7 @@ class Heartbeat:
 
     def stmt(self) -> tuple[str, list[Any]]:
         return (
-            "UPDATE runs SET heartbeat_at = ?, stage = ? WHERE id = ? AND claim_gen = ?",
+            "UPDATE runs SET heartbeat_at = ?, stage = ? WHERE id = ? AND claim_gen = ? AND state = 'running'",
             [utc_now(), self.stage, self.run_id, self.gen],
         )
 
@@ -179,7 +187,7 @@ class Heartbeat:
 def finish(db: Hrana, run_id: str, gen: int, state: str, problem: str, sources: dict[str, Any], counts: dict[str, Any]) -> None:
     db.execute(
         "UPDATE runs SET state = ?, problem = ?, finished_at = ?, stage = 'done', sources_json = ?, counts_json = ? "
-        "WHERE id = ? AND claim_gen = ?",
+        "WHERE id = ? AND claim_gen = ? AND state = 'running'",
         (state, problem[:300], utc_now(), json.dumps(sources), json.dumps(counts), run_id, gen),
     )
 
@@ -198,7 +206,8 @@ class Job:
 
     def guard(self) -> tuple[str, list[Any]]:
         return (
-            "(SELECT claim_gen FROM runs WHERE id = ?) = ? AND (SELECT generation FROM google_connection WHERE id = 1) = ?",
+            "(SELECT claim_gen FROM runs WHERE id = ? AND state = 'running') = ? "
+            "AND (SELECT generation FROM google_connection WHERE id = 1) = ?",
             [self.run_id, self.gen, self.google_gen],
         )
 
@@ -255,7 +264,9 @@ class Job:
             )
             days = 0 if done else self.initial_days
         days = max(0, min(days, MAX_BACKFILL_DAYS))
-        self.db.execute("UPDATE runs SET backfill_days = ? WHERE id = ? AND claim_gen = ?", (days, self.run_id, self.gen))
+        self.db.execute(
+            "UPDATE runs SET backfill_days = ? WHERE id = ? AND claim_gen = ? AND state = 'running'", (days, self.run_id, self.gen)
+        )
         return days
 
     def connect_google(self, config: dict[str, Any]) -> None:
@@ -295,6 +306,22 @@ class Job:
         if config["jira"].get("enabled") and not config["jira"].get("base_url"):
             config["jira"]["enabled"] = False
             self.sources["jira"] = {"state": "not_configured", "detail": "Set the Jira site on the website."}
+        if config["jira"].get("enabled"):
+            # The website chooses the Jira site, but the token belongs to the runner repository:
+            # it is sent only to the site the runner pinned.
+            pinned, chosen = origin(env("JIRA_SITE")), origin(config["jira"]["base_url"])
+            if not pinned:
+                config["jira"]["enabled"] = False
+                self.sources["jira"] = {
+                    "state": "not_configured",
+                    "detail": "Add a JIRA_SITE variable to the runner repository with your Jira site address.",
+                }
+            elif pinned != chosen:
+                config["jira"]["enabled"] = False
+                self.sources["jira"] = {
+                    "state": "blocked",
+                    "detail": f"The Jira site in Settings ({chosen or 'none'}) is not the runner's JIRA_SITE ({pinned}); the token was not sent.",
+                }
         if config["github"].get("enabled") and not config["github"].get("repos"):
             config["github"]["enabled"] = False
             self.sources["github"] = {"state": "not_configured", "detail": "Choose repositories on the website."}
@@ -319,9 +346,15 @@ class Job:
     def save_discovered(self, config: dict[str, Any]) -> None:
         from jobs.discover import discover
 
+        from jobs.discover import KINDS
+
         found = discover(config)
-        stmts = []
+        stmts: list[tuple[str, list[Any]]] = []
         now = utc_now()
+        # A source that is off, or has lost its token, offers nothing.
+        for source, kinds in KINDS.items():
+            if not config[source].get("enabled"):
+                stmts += [("DELETE FROM discovered_options WHERE kind = ?", [k]) for k in kinds]
         for kind, values in found.items():
             for value, label in values[:500]:
                 stmts.append((
@@ -329,6 +362,8 @@ class Job:
                     "ON CONFLICT(kind, value) DO UPDATE SET label = excluded.label, found_at = excluded.found_at, run_id = excluded.run_id",
                     [kind, value, label[:200], now, self.run_id],
                 ))
+            # A complete listing replaces the old one: entries it no longer contains are gone.
+            stmts.append(("DELETE FROM discovered_options WHERE kind = ? AND run_id <> ?", [kind, self.run_id]))
         for i in range(0, len(stmts), 100):
             self.db.transaction(stmts[i:i + 100])
         self.log.event(run=self.run_id, stage="discover", items=len(stmts))
@@ -378,10 +413,22 @@ class Job:
         failed = [n for n, s in self.sources.items() if s["state"] not in ("ok", "off")]
         return "partial" if failed or not self.ai_done else "succeeded"
 
+    def pending(self, wdb: Any) -> int:
+        raw = sum(wdb.get_status_summary()["unprocessed_raw"].values())
+        transcripts = len(wdb.get_pending_transcripts())
+        self.counts["pending_ai"] = raw
+        self.counts["pending_transcripts"] = transcripts
+        return raw + transcripts
+
     def extract(self, wdb: Any, config: dict[str, Any], fresh: set[str]) -> None:
+        """Processes as much as today's model allowance permits, saving after every step.
+
+        Unlike the CLI's preflight, a backlog bigger than one day's allowance is not refused:
+        the run takes a prefix, and the next runs continue from the saved progress.
+        """
         import app
         from core.extract import PatchError, fit_chunk, get_batch
-        from core.groups import build_groups, next_chunk, plan_chunks
+        from core.groups import build_groups, next_chunk
         from core.llm import LLMClient
         from core.models import DailyLimitReached, load_profile
         from core.structured import sync_structured
@@ -389,16 +436,20 @@ class Job:
         specs = load_profile(config)
         retries = int(config["llm"].get("max_validation_retries", 2))
         counter = app.make_counter(config)
-        chunks_done = 0
+        if all(counter.left(s) <= 0 for s in specs.values()):
+            self.ai_done = False
+            self.pending(wdb)
+            self.sources["ai"] = {"state": "quota", "detail": "Today's model allowance is used up; the work waits for the next run."}
+            return
+        chunks_done = rejected = 0
         try:
             with self.log.engine():
                 pending = wdb.get_pending_transcripts()
                 spec = specs["briefing"]
-                planned = plan_chunks(build_groups(wdb), app.chunk_budget(wdb, config, spec), spec.chunk_output)
-                app.preflight(specs, counter, len(pending), len(planned) + 1 + (1 if pending else 0), retries)
                 clients = {s.name: LLMClient(s, counter) for s in specs.values()}
                 app.extract_pending_transcripts(pending, config, wdb, clients[specs["transcript"].name], retries)
-            self.log.event(run=self.run_id, stage="transcripts", items=len(pending))
+            unfinished = len(wdb.get_pending_transcripts())
+            self.log.event(run=self.run_id, stage="transcripts", items=len(pending), pending=unfinished)
             self.checkpoint("transcripts")
             client = clients[spec.name]
             tried: set[str] = set()
@@ -413,7 +464,8 @@ class Job:
                     try:
                         app.process_chunk(prompt, config, wdb, client, retries)
                     except PatchError:
-                        pass
+                        # Nothing usable in the reply: its items stay pending for the next run.
+                        rejected += 1
                 chunks_done += 1
                 self.log.event(run=self.run_id, stage="chunk", items=chunks_done)
                 self.checkpoint("chunk")
@@ -424,8 +476,12 @@ class Job:
             self.checkpoint("review")
         except DailyLimitReached:
             self.ai_done = False
-            self.sources["ai"] = {"state": "quota", "detail": "Model quota used up; the rest waits for the next run."}
             self.checkpoint("quota")
+            left = self.pending(wdb)
+            self.sources["ai"] = {
+                "state": "quota",
+                "detail": f"Today's model allowance ran out after {chunks_done} chunk(s); {left} item(s) wait for the next run.",
+            }
             return
         except RuntimeError as exc:
             # The model failed after its own retries, e.g. a 503 during high demand. What was
@@ -434,10 +490,19 @@ class Job:
             self.sources["ai"] = {"state": "failed", "detail": f"Model unavailable, the rest waits for the next run: {first_line(exc)[:150]}"}
             self.log.event(run=self.run_id, stage="ai", state="failed", category="model_unavailable")
             self.checkpoint("ai-stopped")
+            self.pending(wdb)
             return
-        left = wdb.get_status_summary()["unprocessed_raw"]
-        self.counts["pending_ai"] = sum(left.values())
-        self.sources["ai"] = {"state": "ok", "detail": f"{chunks_done} chunk(s)"}
+        self.pending(wdb)
+        problems = []
+        if rejected:
+            problems.append(f"{rejected} chunk(s) had no usable reply")
+        if unfinished:
+            problems.append(f"{unfinished} transcript(s) could not be extracted")
+        if problems:
+            self.ai_done = False
+            self.sources["ai"] = {"state": "partial", "detail": "; ".join(problems) + ". They wait for the next run."}
+        else:
+            self.sources["ai"] = {"state": "ok", "detail": f"{chunks_done} chunk(s)"}
 
 
 def check_version(db: Hrana) -> int:

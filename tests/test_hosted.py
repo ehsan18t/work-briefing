@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from contextlib import closing, redirect_stderr, redirect_stdout
@@ -60,7 +61,10 @@ class FakeHrana:
                         self._run(FAIL_UNLESS.format(cond=guard), guard_args)
                     except sqlite3.Error as exc:
                         raise GuardFailed("guard") from exc
-                out = [self._run(s, a) for s, a in stmts]
+                try:
+                    out = [self._run(s, a) for s, a in stmts]
+                except sqlite3.Error as exc:
+                    raise DatabaseError(str(exc)) from exc
             except Exception:
                 self.conn.execute("ROLLBACK")
                 raise
@@ -205,6 +209,69 @@ class Snapshot(unittest.TestCase):
         snapshot.write_back(self.remote, self.base, self.local)
         self.assertEqual(self.remote_task("T-001")["notes"], "mine")
 
+    def edit_during_write(self, sql: str, args: Any = ()) -> Any:
+        """Runs a website edit just after the job has read the remote rows, once."""
+        real = snapshot._fetch_remote
+        done: list[bool] = []
+
+        def fetch(*a: Any, **k: Any) -> Any:
+            rows = real(*a, **k)
+            if not done:
+                done.append(True)
+                self.remote.execute(sql, args)
+            return rows
+
+        return mock.patch.object(snapshot, "_fetch_remote", fetch)
+
+    def test_an_edit_between_read_and_write_is_not_overwritten(self):
+        self.local_exec("UPDATE tasks SET due_date = '2026-12-14' WHERE id = 'T-001'")
+        with self.edit_during_write("UPDATE tasks SET planned_date = '2026-12-11', revision = revision + 1 WHERE id = 'T-001'"):
+            snapshot.write_back(self.remote, self.base, self.local)
+        t = self.remote_task("T-001")
+        self.assertEqual((t["planned_date"], t["due_date"], t["revision"]), ("2026-12-11", "2026-12-14", 2))
+
+    def test_a_task_added_between_read_and_write_keeps_its_id(self):
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'Found by the run', 'x', 'x')")
+        self.local_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+        with self.edit_during_write(
+            "INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'Added on the website', 'x', 'x')"
+        ):
+            snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(self.remote_task("T-003")["title"], "Added on the website")
+        titles = {r["title"] for r in self.remote.execute("SELECT title FROM tasks")}
+        self.assertIn("Found by the run", titles)
+
+    def test_a_note_dismissed_between_read_and_write_stays_dismissed(self):
+        self.remote.execute("INSERT INTO notes (id, type, title, first_seen) VALUES ('I-001', 'info', 'Status', 'x')")
+        snapshot.download(self.remote, self.local)
+        snapshot.copy(self.local, self.base)
+        self.local_exec("UPDATE notes SET title = 'Status, updated' WHERE id = 'I-001'")
+        with self.edit_during_write("UPDATE notes SET closed_at = 'now' WHERE id = 'I-001'"):
+            snapshot.write_back(self.remote, self.base, self.local)
+        row = self.remote.execute("SELECT title, closed_at FROM notes WHERE id = 'I-001'")[0]
+        self.assertEqual((row["title"], row["closed_at"]), ("Status, updated", "now"))
+
+    def test_processed_markers_commit_with_their_results(self):
+        """A write that fits is one transaction: no task without its processed flag, or the reverse."""
+        self.remote.execute(
+            "INSERT INTO raw_items (source_key, source_type, item_timestamp, modified_token, payload_json, fetched_at) "
+            "VALUES ('chat:1', 'chat', 'x', 'x', '{}', 'x')"
+        )
+        snapshot.download(self.remote, self.local)
+        snapshot.copy(self.local, self.base)
+        self.local_exec("UPDATE raw_items SET processed = 1 WHERE source_key = 'chat:1'")
+        self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'From chat', 'x', 'x')")
+        calls: list[int] = []
+        real = self.remote.transaction
+
+        def counting(stmts: Any, *a: Any, **k: Any) -> Any:
+            calls.append(len(stmts))
+            return real(stmts, *a, **k)
+
+        with mock.patch.object(self.remote, "transaction", counting):
+            snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(len(calls), 1)
+
     def test_large_writes_are_chunked(self):
         with closing(sqlite3.connect(self.local)) as conn:
             conn.executemany(
@@ -213,7 +280,8 @@ class Snapshot(unittest.TestCase):
                 [(f"gmail:{i}", json.dumps({"body": "y" * 50})) for i in range(450)],
             )
             conn.commit()
-        result = snapshot.write_back(self.remote, self.base, self.local)
+        with mock.patch.object(snapshot, "CHUNK_STATEMENTS", 100):
+            result = snapshot.write_back(self.remote, self.base, self.local)
         self.assertEqual(result.written["raw_items"], 450)
         self.assertEqual(self.remote.execute("SELECT count(*) AS n FROM raw_items")[0]["n"], 450)
 
@@ -249,6 +317,25 @@ class Claims(unittest.TestCase):
         self.assertIsNone(refresh.claim(self.remote, "", False, only_queued=True))
         run_id = self.queue()
         self.assertEqual(refresh.claim(self.remote, "", False, only_queued=True), (run_id, 1))
+
+    def test_an_expired_run_rejects_the_old_job(self):
+        run_id = self.queue()
+        _, gen = refresh.claim(self.remote, run_id, False)
+        # The Worker's expiry, as in worker/src/runs.ts.
+        self.remote.execute("UPDATE runs SET state = 'failed', claim_gen = claim_gen + 1 WHERE id = ?", (run_id,))
+        refresh.finish(self.remote, run_id, gen, "succeeded", "", {}, {})
+        self.assertEqual(self.remote.execute("SELECT state FROM runs WHERE id = ?", (run_id,))[0]["state"], "failed")
+        job = refresh.Job(self.remote, run_id, gen, refresh.Log(False, io.StringIO()), Path(tempfile.mkdtemp()))
+        cond, args = job.guard()
+        with self.assertRaises(GuardFailed):
+            self.remote.transaction([("UPDATE runs SET stage = 'late' WHERE id = ?", [run_id])], cond, args)
+
+    def test_a_failed_run_cannot_be_finished_even_with_its_generation(self):
+        run_id = self.queue()
+        _, gen = refresh.claim(self.remote, run_id, False)
+        self.remote.execute("UPDATE runs SET state = 'failed' WHERE id = ?", (run_id,))
+        refresh.finish(self.remote, run_id, gen, "succeeded", "", {}, {})
+        self.assertEqual(self.remote.execute("SELECT state FROM runs WHERE id = ?", (run_id,))[0]["state"], "failed")
 
     def test_stale_lease_is_resumed(self):
         run_id = self.queue()
@@ -384,6 +471,55 @@ class JobRun(unittest.TestCase):
         self.assertEqual(self.remote.execute("SELECT title FROM tasks")[0]["title"], "Synced")
         self.assertNotIn(SENTINEL, out)
 
+    def run_ai(self, outcomes: list[Any]) -> tuple[dict[str, Any], list[str]]:
+        """Runs the AI stage over len(outcomes) chunks; each outcome is None, or an exception to raise."""
+        from core.extract import PatchError  # noqa: F401  (outcomes may hold one)
+
+        calls: list[str] = []
+        chunks = iter(range(len(outcomes)))
+
+        def next_chunk(*_: Any, **__: Any) -> Any:
+            return next(chunks, None)
+
+        def process(*_: Any, **__: Any) -> None:
+            outcome = outcomes[len(calls)]
+            calls.append("chunk")
+            if outcome is not None:
+                raise outcome
+
+        def preflight(*_: Any, **__: Any) -> None:
+            raise AssertionError("the hosted job must not refuse a backlog up front")
+
+        self.env["GEMINI_API_KEY"] = "test-key"
+        with mock.patch("core.llm.LLMClient"),                 mock.patch("core.groups.build_groups", lambda *a, **k: []),                 mock.patch("core.groups.next_chunk", next_chunk),                 mock.patch("core.extract.fit_chunk", lambda *a, **k: ("B-1", "prompt")),                 mock.patch("core.extract.get_batch", lambda *a, **k: {}),                 mock.patch("app.chunk_budget", lambda *a, **k: 1000),                 mock.patch("app.process_chunk", process),                 mock.patch("app.review_open", lambda *a, **k: None),                 mock.patch("app.preflight", preflight):
+            self.run_job(lambda db, config, **_: set())
+        return self.run_row(), calls
+
+    def test_a_backlog_bigger_than_the_allowance_makes_progress(self):
+        from core.models import DailyLimitReached
+
+        row, calls = self.run_ai([None, None, DailyLimitReached("limit"), None])
+        self.assertEqual(calls, ["chunk", "chunk", "chunk"])
+        self.assertEqual(row["state"], "partial")
+        self.assertEqual(json.loads(row["sources_json"])["ai"]["state"], "quota")
+
+    def test_a_rejected_chunk_is_reported_not_hidden(self):
+        from core.extract import PatchError
+
+        row, calls = self.run_ai([None, PatchError("bad reply")])
+        self.assertEqual(len(calls), 2)
+        ai = json.loads(row["sources_json"])["ai"]
+        self.assertEqual((row["state"], ai["state"]), ("partial", "partial"))
+        self.assertIn("1 chunk", ai["detail"])
+
+    def test_an_exhausted_allowance_skips_the_model(self):
+        from core.models import DailyLimitReached
+
+        with mock.patch("core.models.DailyCounter.left", lambda self, spec: 0):
+            row, calls = self.run_ai([DailyLimitReached("never called")])
+        self.assertEqual(calls, [])
+        self.assertEqual(json.loads(row["sources_json"])["ai"]["state"], "quota")
+
     def test_outdated_fork_writes_nothing_else(self):
         self.remote.execute("UPDATE meta SET value = '99' WHERE key = 'min_job_version'")
         code, out = self.run_job(lambda db, config, **_: set())
@@ -420,3 +556,75 @@ class InfoRole(unittest.TestCase):
         s = validate({"chat": {"channels": {"info": ["Platform status"]}}})
         self.assertEqual(build_config(s, "/tmp/w")["chat"]["channels"]["info"], ["Platform status"])
         self.assertEqual(s["chat"]["channels"]["work"], [])
+
+
+class JiraPin(unittest.TestCase):
+    """The Jira token is sent only to the site the runner repository pinned in JIRA_SITE."""
+
+    def mark(self, site: str, pinned: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        config = build_config(validate({"jira": {**DEFAULTS["jira"], "base_url": site}}), "/tmp/w")
+        job = refresh.Job(mock.Mock(), "r", 1, refresh.Log(False, io.StringIO()), Path(tempfile.mkdtemp()))
+        env = {"JIRA_API_TOKEN": "t", "JIRA_SITE": pinned, "GITHUB_TOKEN": ""}
+        with mock.patch.dict("os.environ", env):
+            job.mark_unconfigured(config)
+        return config, job.sources
+
+    def test_matching_site_is_used(self):
+        config, sources = self.mark("https://acme.atlassian.net", "https://ACME.atlassian.net/")
+        self.assertTrue(config["jira"]["enabled"])
+        self.assertNotIn("jira", sources)
+
+    def test_another_site_never_gets_the_token(self):
+        config, sources = self.mark("https://evil.example.com", "https://acme.atlassian.net")
+        self.assertFalse(config["jira"]["enabled"])
+        self.assertEqual(sources["jira"]["state"], "blocked")
+
+    def test_an_unpinned_runner_does_not_send_the_token(self):
+        config, sources = self.mark("https://acme.atlassian.net", "")
+        self.assertFalse(config["jira"]["enabled"])
+        self.assertEqual(sources["jira"]["state"], "not_configured")
+
+    def test_redirects_to_another_host_are_not_followed(self):
+        from connectors.rate_limit import _SameHostRedirects
+
+        handler = _SameHostRedirects()
+        req = urllib.request.Request("https://acme.atlassian.net/rest/api/3/search", headers={"Authorization": "x"})
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example.com/"))
+        same = handler.redirect_request(req, None, 302, "Found", {}, "https://acme.atlassian.net/other")
+        self.assertIsNotNone(same)
+
+
+class Discovery(unittest.TestCase):
+    def setUp(self):
+        self.remote = workspace(Path(tempfile.mkdtemp()))
+        self.remote.execute(
+            "INSERT INTO discovered_options(kind, value, label, found_at, run_id) VALUES ('github_repo', 'old/repo', '', 'x', 'r0'), "
+            "('jira_project', 'OLD', '', 'x', 'r0')"
+        )
+
+    def save(self, config: dict[str, Any], found: dict[str, Any]) -> set[tuple[str, str]]:
+        job = refresh.Job(self.remote, "r1", 1, refresh.Log(False, io.StringIO()), Path(tempfile.mkdtemp()))
+        with mock.patch("jobs.discover.discover", lambda c: found):
+            job.save_discovered(config)
+        return {(r["kind"], r["value"]) for r in self.remote.execute("SELECT kind, value FROM discovered_options")}
+
+    def config(self, github: bool, jira: bool) -> dict[str, Any]:
+        return {"github": {"enabled": github}, "jira": {"enabled": jira}}
+
+    def test_a_complete_listing_replaces_the_old_one(self):
+        got = self.save(self.config(True, True), {"github_repo": [("new/repo", "")]})
+        self.assertIn(("github_repo", "new/repo"), got)
+        self.assertNotIn(("github_repo", "old/repo"), got)
+        self.assertIn(("jira_project", "OLD"), got)  # Jira's listing failed: kept.
+
+    def test_a_source_turned_off_offers_nothing(self):
+        got = self.save(self.config(True, False), {})
+        self.assertNotIn(("jira_project", "OLD"), got)
+        self.assertIn(("github_repo", "old/repo"), got)
+
+    def test_discovery_skips_sources_that_are_off(self):
+        from jobs import discover
+
+        with mock.patch.object(discover, "github_repos", side_effect=AssertionError("called")), \
+                mock.patch.object(discover, "jira_options", side_effect=AssertionError("called")):
+            self.assertEqual(discover.discover(self.config(False, False)), {})

@@ -11,12 +11,14 @@ import os
 import urllib.request
 from typing import Any
 
+from connectors.rate_limit import SAME_HOST
+
 MAX_PAGES = 5
 
 
 def _get(url: str, headers: dict[str, str]) -> Any:
     req = urllib.request.Request(url, headers={**headers, "User-Agent": "work-briefing-job"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with SAME_HOST.open(req, timeout=30) as resp:
         return json.loads(resp.read())
 
 
@@ -55,15 +57,21 @@ def jira_options(config: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
     return {"jira_project": projects, "jira_status": [(s, "") for s in statuses]}
 
 
+KINDS = {"github": ("github_repo",), "jira": ("jira_project", "jira_status")}
+
+
 def discover(config: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
-    """Never raises: a listing failure must not fail the run."""
+    """Complete listings per kind, only for enabled sources. Never raises: a listing failure
+    must not fail the run, and a kind that failed is left out rather than reported empty."""
     found: dict[str, list[tuple[str, str]]] = {}
-    try:
-        found["github_repo"] = github_repos()
-    except Exception:
-        pass
-    try:
-        found |= jira_options(config)
-    except Exception:
-        pass
+    if (config.get("github") or {}).get("enabled"):
+        try:
+            found["github_repo"] = github_repos()
+        except Exception:
+            pass
+    if (config.get("jira") or {}).get("enabled"):
+        try:
+            found |= jira_options(config)
+        except Exception:
+            pass
     return found

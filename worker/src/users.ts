@@ -15,6 +15,7 @@ export type User = {
   job_key_at: string;
   bot_key_at: string;
   db_token_at: string;
+  db_token_expires: string;
   last_scheduled_day: string;
 };
 
@@ -43,6 +44,7 @@ export function toUser(r: Row): User {
     job_key_at: str(r.job_key_at),
     bot_key_at: str(r.bot_key_at),
     db_token_at: str(r.db_token_at),
+    db_token_expires: str(r.db_token_expires),
     last_scheduled_day: str(r.last_scheduled_day),
   };
 }
@@ -75,13 +77,32 @@ async function platform(env: Env, method: string, path: string, body?: unknown):
 }
 
 /** A token for one workspace database: what the user's runner repository stores. */
-export async function mintDatabaseToken(env: Env, user: User): Promise<string> {
+export const DB_TOKEN_DAYS = 90;
+
+/**
+ * A token for one workspace database, which the user's runner repository stores. It expires
+ * after DB_TOKEN_DAYS. With `revokeOthers`, every earlier token for this database stops working
+ * first; the Worker's own group token is not affected (checked against Turso on 2026-12-09).
+ */
+export async function mintDatabaseToken(
+  env: Env,
+  user: User,
+  revokeOthers = false,
+): Promise<{ token: string; expires: string }> {
+  const db = encodeURIComponent(user.db_name);
+  if (revokeOthers) await platform(env, "POST", `/databases/${db}/auth/rotate`);
   const out = await platform(
     env,
     "POST",
-    `/databases/${encodeURIComponent(user.db_name)}/auth/tokens?expiration=never&authorization=full-access`,
+    `/databases/${db}/auth/tokens?expiration=${DB_TOKEN_DAYS}d&authorization=full-access`,
   );
-  return String(out.jwt);
+  const expires = new Date(Date.now() + DB_TOKEN_DAYS * 86_400_000).toISOString().slice(0, 10);
+  await control(env).run("UPDATE users SET db_token_at = ?, db_token_expires = ? WHERE id = ?", [
+    now(),
+    expires,
+    user.id,
+  ]);
+  return { token: String(out.jwt), expires };
 }
 
 export function allowed(env: Env, email: string): boolean {

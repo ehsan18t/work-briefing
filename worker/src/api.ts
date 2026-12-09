@@ -6,7 +6,7 @@ import { bearer, body, cookies, HttpError, json } from "./http.ts";
 import { connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
 import { addTask, brief, detail, dismissNote, editTask, loadSettings, search, setStatus } from "./tasks.ts";
-import { control, mintDatabaseToken, now, rotateKey, type User, userByKey, userBySession, workspace } from "./users.ts";
+import { mintDatabaseToken, now, rotateKey, type User, userByKey, userBySession, workspace } from "./users.ts";
 
 const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
 const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
@@ -18,6 +18,10 @@ async function sessionUser(req: Request, env: Env): Promise<User> {
   // Cross-site pages cannot set this header without a CORS preflight, which is never allowed.
   if (req.method !== "GET" && req.headers.get("X-Requested-With") !== "briefing")
     throw new HttpError(403, "csrf", "Missing request header.");
+  // A tab opened for one account must not read or write another after a sign-in elsewhere.
+  const expected = req.headers.get("X-Briefing-Account");
+  if (expected && expected.toLowerCase() !== user.email)
+    throw new HttpError(409, "account_changed", "You signed in as another account in another tab. Reload the page.");
   return user;
 }
 
@@ -31,7 +35,12 @@ export async function me(env: Env, user: User) {
   ]);
   return {
     user: { email: user.email, name: user.name },
-    keys: { job_key_at: user.job_key_at, bot_key_at: user.bot_key_at, db_token_at: user.db_token_at },
+    keys: {
+      job_key_at: user.job_key_at,
+      bot_key_at: user.bot_key_at,
+      db_token_at: user.db_token_at,
+      db_token_expires: user.db_token_expires,
+    },
     google: { status: google.status, email: google.email, scopes: google.scopes, connected_at: google.connected_at },
     runner: run,
     settings_saved: settings.version > 0,
@@ -165,9 +174,9 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   if (path === "/api/keys/job" && method === "POST") return json({ key: await rotateKey(env, user, "job") });
   if (path === "/api/keys/bot" && method === "POST") return json({ key: await rotateKey(env, user, "bot") });
   if (path === "/api/keys/database" && method === "POST") {
-    const token = await mintDatabaseToken(env, user);
-    await control(env).run("UPDATE users SET db_token_at = ? WHERE id = ?", [now(), user.id]);
-    return json({ url: user.db_url.replace(/^https:\/\//, "libsql://"), token });
+    const b = await body<{ revoke_others?: unknown }>(req);
+    const { token, expires } = await mintDatabaseToken(env, user, b.revoke_others === true);
+    return json({ url: user.db_url.replace(/^https:\/\//, "libsql://"), token, expires });
   }
 
   if (path === "/api/runs" && method === "GET") return json({ runs: await latestRuns(ws, 10) });

@@ -14,19 +14,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from jobs.hrana import Hrana, Stmt
+from jobs.hrana import FAIL_UNLESS, DatabaseError, GuardFailed, Hrana, Stmt
 
 ENGINE_TABLES = (
     "sync_state", "tasks", "raw_items", "transcripts", "batches",
     "notes", "details", "pages", "patch_logs",
 )
-# Data before checkpoints: cursors in sync_state move only after the data they cover is stored.
+# Results before markers: if a large write must be split, tasks and notes land before the raw
+# items and transcripts marked processed for them, and cursors in sync_state move last.
 WRITE_ORDER = (
-    "raw_items", "transcripts", "batches", "notes", "details", "tasks", "pages", "patch_logs", "sync_state",
+    "tasks", "notes", "details", "batches", "patch_logs", "pages", "transcripts", "raw_items", "sync_state",
 )
+# Tables the website also writes, and the column every website write changes.
+WEBSITE_WRITES = {"tasks": "revision", "notes": "closed_at"}
 PAGE_ROWS = 500
-CHUNK_STATEMENTS = 120
-CHUNK_BYTES = 1_500_000
+CHUNK_STATEMENTS = 2000
+CHUNK_BYTES = 4_000_000
+MERGE_ATTEMPTS = 4
 
 
 def _quoted(names: Sequence[str]) -> str:
@@ -162,8 +166,43 @@ def _upsert(table: str, pk: str, row: dict[str, Any]) -> Stmt:
     )
 
 
+def _insert(table: str, row: dict[str, Any]) -> Stmt:
+    # A plain insert: a row the website added in the meantime makes it fail, and the merge retries.
+    cols = list(row)
+    return (f'INSERT INTO "{table}" ({_quoted(cols)}) VALUES ({", ".join("?" for _ in cols)})', [row[c] for c in cols])
+
+
+def _seq_max(key: str, value: str) -> Stmt:
+    """Counters only move forward, whatever the website did since the read."""
+    return (
+        "INSERT INTO sync_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+        "value = CAST(MAX(CAST(sync_state.value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)",
+        [key, value],
+    )
+
+
+def _conditional(table: str, pk: str, key: Any, row: dict[str, Any] | None, watch: str, seen: Any) -> list[Stmt]:
+    """Changes the row only if the website has not touched it since it was read."""
+    if row is None:
+        sql, args = f'DELETE FROM "{table}" WHERE "{pk}" = ? AND "{watch}" IS ?', [key, seen]
+    else:
+        cols = [c for c in row if c != pk]
+        sql = f'UPDATE "{table}" SET {", ".join(f"{_quoted([c])} = ?" for c in cols)} WHERE "{pk}" = ? AND "{watch}" IS ?'
+        args = [row[c] for c in cols] + [key, seen]
+    return [(sql, args), (FAIL_UNLESS.format(cond="changes() = 1"), [])]
+
+
 def _size(stmt: Stmt) -> int:
     return len(stmt[0]) + sum(len(str(a)) for a in stmt[1] if a is not None) + 16
+
+
+class WriteConflict(DatabaseError):
+    """The website changed a row between the read and the write. The merge is redone."""
+
+
+def _is_conflict(exc: DatabaseError) -> bool:
+    text = str(exc)
+    return not isinstance(exc, GuardFailed) and ("integer overflow" in text or "UNIQUE constraint failed" in text)
 
 
 def write_back(
@@ -175,7 +214,28 @@ def write_back(
     guard_args: Sequence[Any] = (),
     heartbeat: Stmt | None = None,
 ) -> Result:
-    """Sends the engine's changes since `base_path`, then makes the local file the new base."""
+    """Sends the engine's changes since `base_path`, then makes the local file the new base.
+
+    A row the website changed after it was read makes the write fail as a whole, and the
+    merge is redone against the newer row, up to MERGE_ATTEMPTS times.
+    """
+    for attempt in range(MERGE_ATTEMPTS):
+        try:
+            return _write_back(remote, base_path, local_path, guard, guard_args, heartbeat)
+        except DatabaseError as exc:
+            if not _is_conflict(exc) or attempt == MERGE_ATTEMPTS - 1:
+                raise
+    raise WriteConflict("the website kept changing the same rows")
+
+
+def _write_back(
+    remote: Hrana,
+    base_path: str | Path,
+    local_path: str | Path,
+    guard: str | None,
+    guard_args: Sequence[Any],
+    heartbeat: Stmt | None,
+) -> Result:
     result = Result()
     first: list[Stmt] = []
     rest: list[Stmt] = []
@@ -185,6 +245,7 @@ def write_back(
         fixes: list[tuple[str, str, dict[str, Any]]] = []
         for table in WRITE_ORDER:
             pk, cols = _pk(local, table)
+            watch = WEBSITE_WRITES.get(table)
             old, new = _rows(base, table, cols, pk), _rows(local, table, cols, pk)
             changed = [k for k, row in new.items() if old.get(k) != row]
             removed = [k for k in old if k not in new]
@@ -195,25 +256,23 @@ def write_back(
             for key in changed:
                 mine, was, theirs = new[key], old.get(key), current.get(key)
                 if table == "sync_state" and str(key).startswith("next_"):
-                    value = str(max(_seq(mine["value"]), _seq(theirs["value"]) if theirs else 0))
-                    first.append(_upsert(table, pk, {"key": key, "value": value}))
+                    first.append(_seq_max(key, mine["value"]))
                     written += 1
                     continue
                 if theirs is None:
                     if was is not None and table != "sync_state":
                         kept += 1  # Removed remotely while the run worked on it.
                         continue
-                    merged = mine
-                elif was is None:
-                    merged = mine
-                else:
-                    merged = {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
-                    if any(theirs[c] != was[c] for c in cols):
-                        kept += 1
-                        fixes.append((table, pk, merged))
-                    if merged == theirs:
-                        continue
-                rest.append(_upsert(table, pk, merged))
+                    rest.append(_insert(table, mine) if watch else _upsert(table, pk, mine))
+                    written += 1
+                    continue
+                merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
+                if was is not None and any(theirs[c] != was[c] for c in cols):
+                    kept += 1
+                    fixes.append((table, pk, merged))
+                if merged == theirs:
+                    continue
+                rest += _conditional(table, pk, key, merged, watch, theirs[watch]) if watch else [_upsert(table, pk, merged)]
                 written += 1
             for key in removed:
                 theirs = current.get(key)
@@ -222,7 +281,10 @@ def write_back(
                 if theirs != old[key]:
                     kept += 1
                     continue
-                rest.append((f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key]))
+                if watch:
+                    rest += _conditional(table, pk, key, None, watch, theirs[watch])
+                else:
+                    rest.append((f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key]))
                 deleted += 1
             if written:
                 result.written[table] = written
@@ -241,11 +303,18 @@ def write_back(
 
 
 def _send(remote: Hrana, stmts: list[Stmt], guard: str | None, guard_args: Sequence[Any], heartbeat: Stmt | None) -> None:
+    """One transaction when it fits, so results and their processed markers land together.
+
+    Only a very large write (an import or a long backfill) is split. WRITE_ORDER then sends
+    results before the markers and cursors that depend on them. A conditional write and its
+    check are never split apart.
+    """
     chunk: list[Stmt] = []
     size = 0
     for stmt in stmts:
         s = _size(stmt)
-        if chunk and (len(chunk) >= CHUNK_STATEMENTS or size + s > CHUNK_BYTES):
+        is_check = stmt[0].startswith("SELECT CASE WHEN (changes()")
+        if chunk and not is_check and (len(chunk) >= CHUNK_STATEMENTS or size + s > CHUNK_BYTES):
             remote.transaction(chunk + ([heartbeat] if heartbeat else []), guard, guard_args)
             chunk, size = [], 0
         chunk.append(stmt)

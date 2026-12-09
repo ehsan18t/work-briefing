@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { ApiError } from "./api";
+import { ApiError, watchAccount } from "./api";
 import { router } from "./router";
 
 const queryClient = new QueryClient({
@@ -19,6 +19,8 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+watchAccount();
 
 const theme = createTheme({ primaryColor: "indigo", defaultRadius: "md" });
 

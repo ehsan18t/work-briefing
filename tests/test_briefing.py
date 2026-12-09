@@ -319,6 +319,32 @@ class Structured(Base):
         self.sync()
         self.assertEqual(self.by_source(f"review:{PR}")["outcome"], "I reviewed it")
 
+    def close_review(self, **pr):
+        self.pr(my_review="requested", my_request_at=iso(hours=-48), **pr)
+        self.sync()
+        tid = self.by_source(f"review:{PR}")["id"]
+        self.db.close_tasks([tid])
+        return tid
+
+    def test_renaming_a_pr_does_not_reopen_a_review_i_closed(self):
+        self.close_review()
+        self.pr(token="2", my_review="requested", my_request_at=iso(hours=-48), title="Add cache, renamed",
+                requested_reviewers=["sam", "lee"])
+        self.sync()
+        self.assertEqual(self.by_source(f"review:{PR}")["status"], "completed")
+
+    def test_a_new_request_after_i_closed_it_reopens_the_review(self):
+        self.close_review()
+        self.pr(token="2", my_review="requested", my_request_at=iso(hours=1))
+        self.sync()
+        self.assertEqual(self.by_source(f"review:{PR}")["status"], "open")
+
+    def test_without_request_evidence_a_closed_review_stays_closed(self):
+        self.close_review()
+        self.pr(token="2", my_review="requested", my_request_at="")
+        self.sync()
+        self.assertEqual(self.by_source(f"review:{PR}")["status"], "completed")
+
     def test_own_pr_only_with_a_problem_and_not_beside_its_ticket(self):
         self.pr(mine=True, author="sam")
         self.sync()

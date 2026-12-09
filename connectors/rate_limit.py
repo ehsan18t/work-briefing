@@ -1,5 +1,21 @@
 from __future__ import annotations
 
+import urllib.parse
+import urllib.request
+
+
+class _SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only within the same scheme and host, so credentials stay there."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (old.scheme, old.netloc) != (new.scheme, new.netloc):
+            return None  # urllib then raises HTTPError for the redirect itself.
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+SAME_HOST = urllib.request.build_opener(_SameHostRedirects())
+
 import random
 import time
 from collections import deque

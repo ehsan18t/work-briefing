@@ -10,7 +10,7 @@ import {
   Outlet,
   useRouterState,
 } from "@tanstack/react-router";
-import { ApiError, api } from "./api";
+import { ApiError, api, bindAccount } from "./api";
 import { SettingsPage } from "./pages/Settings";
 import { TasksPage } from "./pages/Tasks";
 import { TodayPage } from "./pages/Today";
@@ -40,6 +40,7 @@ function Shell() {
   const qc = useQueryClient();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  if (me.data) bindAccount(me.data.user.email);
 
   if (me.isPending)
     return (

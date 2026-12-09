@@ -53,4 +53,11 @@ export const SOURCE_STATE: Record<string, { label: string; color: string }> = {
   needs_connection: { label: "Not connected", color: "orange" },
   not_configured: { label: "Not configured", color: "gray" },
   quota: { label: "Quota used", color: "yellow" },
+  partial: { label: "Partly done", color: "yellow" },
+  blocked: { label: "Blocked", color: "red" },
 };
+
+/** True when a YYYY-MM-DD date is within two weeks, or past. */
+export function soon(date: string): boolean {
+  return Date.parse(`${date}T00:00:00Z`) - Date.now() < 14 * 86_400_000;
+}

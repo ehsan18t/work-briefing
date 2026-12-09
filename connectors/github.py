@@ -49,6 +49,22 @@ def _github_get(
             raise RuntimeError(f"GitHub HTTP {exc.code} on {url}: {body[:250]}") from exc
 
 
+def _my_request_time(repo: str, num: int, username: str, token: str, pacer: QuotaPacer) -> str:
+    """When I was last asked to review: the newest `review_requested` timeline event naming me."""
+    latest = ""
+    for page in range(1, 6):
+        events = _github_get(
+            f"https://api.github.com/repos/{repo}/issues/{num}/timeline?per_page=100&page={page}", token, pacer
+        )
+        for e in events:
+            who = ((e.get("requested_reviewer") or {}).get("login") or "").lower()
+            if e.get("event") == "review_requested" and who == username:
+                latest = max(latest, str(e.get("created_at") or ""))
+        if len(events) < 100:
+            break
+    return latest
+
+
 HEALTH_KEYS = ("changes_requested", "ci_failing", "conflicts")
 
 
@@ -259,6 +275,14 @@ def sync_github(
                         print(f"       [github] ERROR reading reviews of {repo_full}#{num}: {exc}")
                         stats["complete"] = False
 
+                # Only a new request may reopen a review I closed, never a rename or a new reviewer.
+                request_at = (prev or {}).get("my_request_at", "")
+                if my_review_requested:
+                    try:
+                        request_at = _my_request_time(repo_full, num, username, token, pacer) or request_at
+                    except Exception as exc:
+                        print(f"       [github] ERROR reading the timeline of {repo_full}#{num}: {exc}")
+
                 payload: dict[str, Any] = {
                     "repo": repo_full,
                     "number": num,
@@ -269,6 +293,7 @@ def sync_github(
                     "live_state": live_state,
                     "my_review": my_review_state,
                     "requested_reviewers": req_reviewers,
+                    "my_request_at": request_at,
                     "url": pr.get("html_url", ""),
                     "updated_at": localtime.local_stamp(updated_at) if updated_at else "",
                 }

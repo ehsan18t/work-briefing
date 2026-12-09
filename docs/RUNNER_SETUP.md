@@ -23,6 +23,10 @@ In the runner repository, open **Settings → Secrets and variables → Actions 
 | `BRIEFING_GITHUB_TOKEN` | Optional: a token that can read your work repositories | See below. GitHub reserves secret names starting with `GITHUB_`. |
 | `JIRA_API_TOKEN` | Optional: your Atlassian API token | [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) |
 
+**With Jira, also add a variable** (the **Variables** tab, next to Secrets): `JIRA_SITE`, your Jira address such as `https://your-site.atlassian.net`. The job sends your Jira token only to this site, even if the website's Jira setting names another one.
+
+**The database token expires after 90 days.** The website warns two weeks before. Create a new one under Settings → Connections and replace `TURSO_AUTH_TOKEN`. **Revoke all** stops every earlier token at once, including one you think has leaked; refreshes fail until you update the secret.
+
 **The GitHub data token.** Prefer a fine-grained token whose resource owner is the organization that owns the repositories, with only those repositories selected and read-only Metadata, Pull requests and Issues. The organization may need to approve it. Fine-grained tokens cannot read CI status, so it shows as unknown. A classic token with only the `repo` scope also works and can read CI status, but it can write to every repository you can reach.
 
 ## 3. Connect the repository to the website
@@ -57,6 +61,9 @@ Press **Refresh now** on the Today page. The status shows *Waiting for GitHub*, 
 | Reconnect your runner repository | The dispatch token expired or lost access. Create a new one and connect again. |
 | Update your fork | On GitHub, open your fork and press **Sync fork**, then refresh. |
 | Google: Reconnect | **Settings → Connections → Reconnect Google**. |
+| Jira: Blocked | The Jira site in Settings is not your `JIRA_SITE` variable. Fix whichever is wrong. |
+| The job never claimed this run | Workflows may be disabled in the Actions tab, or `TURSO_AUTH_TOKEN` expired. |
+| A different Google account | Connecting another account than before asks first. Switching reads the new account from scratch; items from the old one stay until you close them. |
 | GitHub or Jira: Not configured | Add the secret above, and set the site or repositories in Settings. |
 | AI extraction: Quota used | The rest waits for the next run, after the model's daily reset. |
 | GitHub never started the job | Check the Actions tab: workflows may be disabled, or Actions may be off for the repository. |

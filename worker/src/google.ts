@@ -93,12 +93,33 @@ export async function exchange(
   return { who: identity(t.id_token, env.GOOGLE_CLIENT_ID), refresh: t.refresh_token ?? "", scopes: t.scope ?? "" };
 }
 
-export async function saveConnection(env: Env, ws: Db, user: User, refresh: string, scopes: string, email: string) {
+/** Google sources' read positions. A different account must not resume the old one's. */
+const GOOGLE_CURSORS = ["last_sync_gmail", "last_sync_chat", "last_sync_drive", "chat_users"];
+
+export async function saveConnection(
+  env: Env,
+  ws: Db,
+  user: User,
+  refresh: string,
+  scopes: string,
+  email: string,
+  switching = false,
+) {
   const sealed = await seal(env.APP_KEY, `google:${user.id}`, refresh);
-  await ws.run(
-    "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
-    [sealed, scopes, email, now()],
-  );
+  await ws.tx([
+    {
+      sql: "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
+      args: [sealed, scopes, email, now()],
+    },
+    ...(switching
+      ? [
+          {
+            sql: `DELETE FROM sync_state WHERE key IN (${GOOGLE_CURSORS.map(() => "?").join(", ")})`,
+            args: GOOGLE_CURSORS,
+          },
+        ]
+      : []),
+  ]);
 }
 
 export async function disconnect(env: Env, ws: Db, user: User): Promise<void> {

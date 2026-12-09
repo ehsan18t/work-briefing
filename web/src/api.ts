@@ -14,8 +14,26 @@ export class ApiError extends Error {
   }
 }
 
+/** The account this tab loaded. Every request names it, so a sign-in in another tab cannot mix accounts. */
+let account = "";
+
+export function bindAccount(email: string): void {
+  account = email;
+}
+
+const SIGNED_OUT_KEY = "wb-signed-out";
+
+/** Other tabs reload when this one signs out or the server reports another account. */
+export function watchAccount(): void {
+  window.addEventListener("storage", (e) => {
+    if (e.key === SIGNED_OUT_KEY) window.location.reload();
+  });
+}
+
 async function call<T>(method: string, path: string, data?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: { "X-Requested-With": "briefing" }, credentials: "same-origin" };
+  const headers: Record<string, string> = { "X-Requested-With": "briefing" };
+  if (account) headers["X-Briefing-Account"] = account;
+  const init: RequestInit = { method, headers, credentials: "same-origin" };
   if (data !== undefined) {
     init.body = JSON.stringify(data);
     init.headers = { ...init.headers, "Content-Type": "application/json" };
@@ -24,6 +42,7 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
   const text = await res.text();
   const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (!res.ok) {
+    if (res.status === 409 && body.error === "account_changed") window.location.reload();
     throw new ApiError(res.status, String(body.error ?? "error"), String(body.message ?? `HTTP ${res.status}`), body);
   }
   return body as T;
@@ -52,13 +71,19 @@ export const api = {
   saveRunner: (repo: string, token: string) => call<{ runner: Runner }>("PUT", "/api/runner", { repo, token }),
   removeRunner: () => call<{ ok: true }>("DELETE", "/api/runner"),
   rotateKey: (kind: "job" | "bot") => call<{ key: string }>("POST", `/api/keys/${kind}`, {}),
-  databaseToken: () => call<{ url: string; token: string }>("POST", "/api/keys/database", {}),
+  databaseToken: (revokeOthers = false) =>
+    call<{ url: string; token: string; expires: string }>("POST", "/api/keys/database", {
+      revoke_others: revokeOthers,
+    }),
   runs: () => call<{ runs: RunView[] }>("GET", "/api/runs"),
   run: (id: string) => call<{ run: RunView }>("GET", `/api/runs/${id}`),
   refresh: (debug = false, backfill_days = 0) =>
     call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
   dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
-  logout: () => call<Record<string, never>>("POST", "/auth/logout", {}),
+  logout: async () => {
+    await call<Record<string, never>>("POST", "/auth/logout", {});
+    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
+  },
 };
 
 export const ACTIVE_RUN = ["queued", "dispatched", "running"];

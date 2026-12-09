@@ -114,11 +114,12 @@ async function expire(ws: Db): Promise<void> {
   const t = Date.now();
   await ws.many([
     {
-      sql: "UPDATE runs SET state = 'failed', problem = 'The job stopped responding.', finished_at = ? WHERE state = 'running' AND heartbeat_at < ?",
+      // A new claim generation fences off the old job: its later writes and its finish are refused.
+      sql: "UPDATE runs SET state = 'failed', claim_gen = claim_gen + 1, problem = 'The job stopped responding.', finished_at = ? WHERE state = 'running' AND heartbeat_at < ?",
       args: [now(), new Date(t - 2 * LEASE_MS).toISOString()],
     },
     {
-      sql: "UPDATE runs SET state = 'failed', problem = 'GitHub never started the job. Check the Actions tab of your runner repository.', finished_at = ? WHERE state = 'dispatched' AND dispatched_at < ?",
+      sql: "UPDATE runs SET state = 'failed', problem = 'The job never claimed this run. Check the Actions tab of your runner repository: workflows may be disabled, or TURSO_AUTH_TOKEN may have expired (Settings → Connections).', finished_at = ? WHERE state = 'dispatched' AND dispatched_at < ?",
       args: [now(), new Date(t - START_TIMEOUT_MS).toISOString()],
     },
     {
