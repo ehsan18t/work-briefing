@@ -72,6 +72,18 @@ def download(remote: Hrana, path: str | Path) -> dict[str, int]:
                 if len(rows) < PAGE_ROWS:
                     break
             counts[table] = total
+        # A task added after sync_state was copied must not collide with the next local allocation.
+        max_num = max(
+            (int(r[0][2:]) for r in local.execute("SELECT id FROM tasks WHERE id LIKE 'T-%'") if r[0][2:].isdigit()),
+            default=0,
+        )
+        cur_seq = local.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'").fetchone()
+        if max_num + 1 > (_seq(cur_seq[0]) if cur_seq else 0):
+            local.execute(
+                "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(max_num + 1),),
+            )
         local.commit()
     return counts
 

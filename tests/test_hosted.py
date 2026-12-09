@@ -159,6 +159,28 @@ class Snapshot(unittest.TestCase):
         self.assertFalse({n for n in objects if n.startswith("task_search")})
         self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-009', 'Local', 'x', 'x')")
 
+    def test_task_added_during_download_does_not_collide_locally(self):
+        from core.db import WorkspaceDB
+
+        real_exec = self.remote.execute
+        added = False
+
+        def insert_after_sync_state(sql: str, args: Any = ()) -> Any:
+            nonlocal added
+            rows = real_exec(sql, args)
+            if not added and 'FROM "sync_state"' in sql:
+                added = True
+                add_task(self.remote, "T-003", "Added mid-download")
+                real_exec("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+            return rows
+
+        fresh = self.tmp / "mid-download.db"
+        with mock.patch.object(self.remote, "execute", insert_after_sync_state):
+            snapshot.download(self.remote, fresh)
+        wdb = WorkspaceDB(fresh, self.tmp / "backups")
+        with wdb.connect() as conn:
+            self.assertEqual(wdb.allocate_task_id(conn), "T-004")
+
     def search_ids(self, words: str) -> set[str]:
         rows = self.remote.execute(
             "SELECT t.id FROM task_search s JOIN tasks t ON t.rowid = s.rowid WHERE task_search MATCH ?", (words,)

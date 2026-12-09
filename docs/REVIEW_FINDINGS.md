@@ -21,7 +21,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | [IMP-01](#imp-01) | P1 (admin only) | Import | Import into a populated workspace overwrites unrelated tasks | Fixed |
 | [V-03](#v-03) | P2 | Settings | The website accepts timezones the runner rejects | Open |
 | [V-06/07](#v-0607) | P2 | Public logs | Some runner output and errors escape quiet mode | Open |
-| [V-08](#v-08) | P2 | Snapshot | A task added during the download makes the refresh fail | Open |
+| [V-08](#v-08) | P2 | Snapshot | A task added during the download makes the refresh fail | Fixed |
 | [V-10](#v-10) | P2 | Discovery | GitHub with no repositories chosen can never list any | Open |
 | [V-11](#v-11) | P2 | AI | A partly rejected AI reply is reported as "ok" | Open |
 | [V-12](#v-12) | P2 | Backfill | A source connected later misses the first-run backfill | Open |
@@ -389,3 +389,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | 2026-12-09 | V-02/26 | this commit | Skip renumbering in `_renumber_collisions` when the remote task row already matches the local row identically. |
 | 2026-12-09 | V-01 | this commit | Raise `WriteConflict` in `_write_back` when a new runner task collides with a different remote row, and retry `WriteConflict` in `_is_conflict`. |
 | 2026-12-09 | IMP-01 | this commit | Check for conflicting task and note IDs before writing in `admin.cmd_import`; rerunning the same import stays allowed. |
+| 2026-12-09 | V-08 | this commit | Clamp local `next_task_seq` in `snapshot.download` to at least the highest downloaded `T-` number plus one. |
