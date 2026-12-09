@@ -499,6 +499,9 @@ A run moves from queued to dispatched, running, and a terminal state. Claims are
 | Website API, 26 cases | CSRF header required; idempotent add; stale revision returns 409 with the latest values; a second user gets 404 for the owner's task and has an independent `T-001`; MCP initialize, tools, edits and conflicts; the old bot key fails after rotation; the broker refuses a bad job key; invalid and stale settings are rejected. |
 | Ranking parity | 170 Python fixtures ranked identically by the Worker (`npm test`). |
 | Python suite | 144 original tests plus 23 hosted-job tests pass. |
+| First hosted refresh | Dispatched from the website; a repeat request returned the same run. The job claimed it 23 seconds after dispatch. GitHub, Jira and AI extraction succeeded; Google sources showed "needs connection". It worked through the imported backlog in 24 AI chunks, saving after each, and wrote 2,823 rows in 24 minutes. Open tasks grew from 17 to 68 while the website stayed usable. |
+| Public log | Only `[job]` lines. 27 private names, domains and task titles searched: no hits. |
+| Web app | Sign-in page, Today, quick add, plan for today (moves into Top three with its reason), task drawer with history, Settings tabs, checked in the in-app browser against `wrangler dev`. |
 
 **Departures from the plan, and why.**
 
