@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import { HttpError } from "../src/http.ts";
 import { migrations } from "../src/migrations.gen.ts";
+import { DEFAULTS } from "../src/settings.ts";
 import { addTask, editTask, loadSettings, setStatus } from "../src/tasks.ts";
 
 // In-memory SQLite workspace implementing the same Db.tx guard semantics as Turso Hrana.
@@ -156,7 +157,7 @@ test("impossible calendar dates are rejected on add and edit", async () => {
   assert.equal(edited.due_date, "2024-02-29");
 });
 
-test("loadSettings drops obsolete keys, preserves custom values, and errors on corrupt rows", async () => {
+test("loadSettings drops obsolete keys, keeps custom values, and flags unreadable rows", async () => {
   const { db, sql } = workspace();
   sql
     .prepare("INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 3, ?, 'x')")
@@ -166,12 +167,15 @@ test("loadSettings drops obsolete keys, preserves custom values, and errors on c
   assert.equal(loaded.version, 3);
   assert.equal(loaded.settings.user.timezone, "Asia/Dhaka");
 
-  // Genuinely invalid stored settings raise an explicit error instead of returning defaults.
+  // Genuinely invalid stored settings fall back to the defaults, flagged, with the real version,
+  // so the app keeps working and the Settings page warns before anything is saved over them.
   sql
     .prepare("UPDATE settings SET data_json = ? WHERE id = 1")
     .run(JSON.stringify({ user: { timezone: "Mars/Base" } }));
-  await assert.rejects(
-    loadSettings(db),
-    (err: unknown) => err instanceof HttpError && err.status === 500 && err.code === "invalid_settings",
-  );
+  const broken = await loadSettings(db);
+  assert.equal(broken.version, 3);
+  assert.equal(broken.settings.user.timezone, DEFAULTS.user.timezone);
+  assert.match(broken.invalid ?? "", /Mars\/Base/);
+  sql.prepare("UPDATE settings SET data_json = ? WHERE id = 1").run("{not json");
+  assert.ok((await loadSettings(db)).invalid);
 });

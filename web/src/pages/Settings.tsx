@@ -946,6 +946,12 @@ export function SettingsPage() {
         </Tabs.List>
         {settings.isPending && <Loader />}
         {settings.error && <Alert color="red">{settings.error.message}</Alert>}
+        {settings.data?.invalid && (
+          <Alert color="red" title="Your saved settings could not be read">
+            {settings.data.invalid} The form shows the defaults, and the brief uses them for now. Saving replaces your
+            saved settings with what the form shows, so check every tab first.
+          </Alert>
+        )}
         {settings.data && <SettingsForm initial={settings.data.settings} version={settings.data.version} />}
         <Tabs.Panel value="connections">
           <Connections />

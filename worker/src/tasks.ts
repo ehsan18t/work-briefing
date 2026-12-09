@@ -23,7 +23,20 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/;
 
 export type Actor = "web" | "bot";
 
-export async function loadSettings(ws: Db): Promise<{ settings: Settings; version: number; updated_at: string }> {
+export type LoadedSettings = {
+  settings: Settings;
+  version: number;
+  updated_at: string;
+  /** Set when the saved settings could not be read: `settings` are then the defaults. */
+  invalid?: string;
+};
+
+/**
+ * Unknown keys from older versions are dropped. Settings that still fail fall back to the
+ * defaults with `invalid` set, so the brief keeps working and the Settings page can warn
+ * before anything is saved over them (V-18).
+ */
+export async function loadSettings(ws: Db): Promise<LoadedSettings> {
   const row = await ws.one("SELECT version, data_json, updated_at FROM settings WHERE id = 1");
   if (!row) return { settings: DEFAULTS, version: 0, updated_at: "" };
   try {
@@ -33,8 +46,8 @@ export async function loadSettings(ws: Db): Promise<{ settings: Settings; versio
       updated_at: str(row.updated_at),
     };
   } catch (err) {
-    const detail = err instanceof SettingsError ? err.message : "Stored settings could not be parsed.";
-    throw new HttpError(500, "invalid_settings", `Saved settings are invalid: ${detail}`);
+    const detail = err instanceof SettingsError ? err.message : "They are not valid JSON.";
+    return { settings: DEFAULTS, version: num(row.version), updated_at: str(row.updated_at), invalid: detail };
   }
 }
 

@@ -63,7 +63,10 @@ export const api = {
   setStatus: (id: string, action: "complete" | "drop" | "reopen", revision: number) =>
     call<{ task: TaskView }>("POST", `/api/tasks/${id}/${action}`, { revision }),
   settings: () =>
-    call<{ settings: Settings; version: number; updated_at: string; defaults: Settings }>("GET", "/api/settings"),
+    call<{ settings: Settings; version: number; updated_at: string; defaults: Settings; invalid: string | null }>(
+      "GET",
+      "/api/settings",
+    ),
   saveSettings: (settings: Settings, version: number) =>
     call<{ settings: Settings; version: number }>("PUT", "/api/settings", { settings, version }),
   discovered: () =>

@@ -39,7 +39,7 @@ export async function me(env: Env, user: User) {
   const [google, run, settings, runs] = await Promise.all([
     connection(ws),
     runner(env, user),
-    loadSettings(ws).catch(() => ({ settings: DEFAULTS, version: 1, updated_at: "" })),
+    loadSettings(ws),
     latestRuns(ws, 1),
   ]);
   return {
@@ -123,7 +123,13 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
 
   if (path === "/api/settings" && method === "GET") {
     const s = await loadSettings(ws);
-    return json({ settings: s.settings, version: s.version, updated_at: s.updated_at, defaults: DEFAULTS });
+    return json({
+      settings: s.settings,
+      version: s.version,
+      updated_at: s.updated_at,
+      defaults: DEFAULTS,
+      invalid: s.invalid ?? null,
+    });
   }
   if (path === "/api/settings" && method === "PUT") {
     const b = await body<{ settings?: unknown; version?: unknown }>(req);
