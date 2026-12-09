@@ -5,7 +5,7 @@ import { type Brief, type Evidence, NOTE_TYPES, type TaskView } from "../../shar
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { compareSort, dayIn, type Ranked, type RankTask, rankWithPlan, TIERS, type Tier } from "./ranking.ts";
-import { DEFAULTS, type Settings, validate } from "./settings.ts";
+import { DEFAULTS, type Settings, SettingsError, validate } from "./settings.ts";
 import { now } from "./users.ts";
 
 export type { Brief, TaskView };
@@ -28,12 +28,13 @@ export async function loadSettings(ws: Db): Promise<{ settings: Settings; versio
   if (!row) return { settings: DEFAULTS, version: 0, updated_at: "" };
   try {
     return {
-      settings: validate(JSON.parse(str(row.data_json))),
+      settings: validate(JSON.parse(str(row.data_json)), { dropUnknown: true }),
       version: num(row.version),
       updated_at: str(row.updated_at),
     };
-  } catch {
-    return { settings: DEFAULTS, version: num(row.version), updated_at: str(row.updated_at) };
+  } catch (err) {
+    const detail = err instanceof SettingsError ? err.message : "Stored settings could not be parsed.";
+    throw new HttpError(500, "invalid_settings", `Saved settings are invalid: ${detail}`);
   }
 }
 

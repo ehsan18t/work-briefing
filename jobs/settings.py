@@ -89,7 +89,7 @@ def _string_map(value: Any, rule: dict[str, Any], where: str) -> dict[str, str]:
     return {_str(k, limit, where): _str(v, limit, f"{where}.{k}") for k, v in value.items()}
 
 
-def _models(value: Any, where: str) -> dict[str, Any]:
+def _models(value: Any, where: str, *, drop_unknown: bool = False) -> dict[str, Any]:
     if not isinstance(value, dict) or not value:
         raise SettingsError(f"{where} must define at least one model.")
     if len(value) > 20:
@@ -102,7 +102,7 @@ def _models(value: Any, where: str) -> dict[str, Any]:
         if not isinstance(raw, dict):
             raise SettingsError(f"{at} must be a mapping.")
         unknown = set(raw) - {"id", "thinking", "limits", "chunk"}
-        if unknown:
+        if not drop_unknown and unknown:
             raise SettingsError(f"{at} has unknown field(s): {', '.join(sorted(unknown))}.")
         model_id = _str(raw.get("id", ""), {"min": 1, "max": 100}, f"{at}.id")
         thinking = raw.get("thinking") or {}
@@ -142,19 +142,21 @@ def _profiles(value: Any, models: dict[str, Any], where: str) -> dict[str, Any]:
     return out
 
 
-def _walk(value: Any, defaults: Any, path: str, out_models: dict[str, Any]) -> Any:
+def _walk(value: Any, defaults: Any, path: str, out_models: dict[str, Any], *, drop_unknown: bool = False) -> Any:
     rule = RULES.get(path)
     if rule is None:
         if not isinstance(defaults, dict) or not isinstance(value, dict):
             raise SettingsError(f"{path or 'settings'} must be a mapping.")
         unknown = set(value) - set(defaults)
-        if unknown:
+        if not drop_unknown and unknown:
             raise SettingsError(f"Unknown setting(s): {', '.join(sorted(f'{path}.{k}'.lstrip('.') for k in unknown))}.")
         result: dict[str, Any] = {}
         # Models first, so profiles can be checked against them.
         for key in sorted(defaults, key=lambda k: k != "models"):
             child = f"{path}.{key}".lstrip(".")
-            result[key] = _walk(value.get(key, copy.deepcopy(defaults[key])), defaults[key], child, out_models)
+            result[key] = _walk(
+                value.get(key, copy.deepcopy(defaults[key])), defaults[key], child, out_models, drop_unknown=drop_unknown
+            )
         return {k: result[k] for k in defaults}
     kind = rule["type"]
     if kind == "boolean":
@@ -176,23 +178,23 @@ def _walk(value: Any, defaults: Any, path: str, out_models: dict[str, Any]) -> A
             raise SettingsError(f"{path} has more than {rule['max']} entries.")
         items = []
         for i, item in enumerate(value):
-            if not isinstance(item, dict) or set(item) - set(rule["item"]):
+            if not isinstance(item, dict) or (not drop_unknown and set(item) - set(rule["item"])):
                 raise SettingsError(f"{path}[{i}] must only have: {', '.join(rule['item'])}.")
             items.append({
                 k: _str(item.get(k, ""), r, f"{path}[{i}].{k}") for k, r in rule["item"].items()
             })
         return items
     if kind == "models":
-        out_models.update(_models(value, path))
+        out_models.update(_models(value, path, drop_unknown=drop_unknown))
         return out_models
     if kind == "profiles":
         return _profiles(value, out_models, path)
     raise SettingsError(f"{path}: unknown rule type {kind}.")
 
 
-def validate(settings: Any) -> dict[str, Any]:
+def validate(settings: Any, *, drop_unknown: bool = False) -> dict[str, Any]:
     """Fills defaults and rejects anything the schema does not allow."""
-    clean = _walk(settings or {}, DEFAULTS, "", {})
+    clean = _walk(settings or {}, DEFAULTS, "", {}, drop_unknown=drop_unknown)
     if clean["llm"]["profile"] not in clean["llm"]["profiles"]:
         raise SettingsError(f"llm.profile: '{clean['llm']['profile']}' is not one of llm.profiles.")
     return clean

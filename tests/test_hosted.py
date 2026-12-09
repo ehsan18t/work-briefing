@@ -135,6 +135,19 @@ class Settings(unittest.TestCase):
             with self.subTest(tz=bad), self.assertRaises(SettingsError):
                 validate({"user": {"timezone": bad}})
 
+    def test_drop_unknown_keeps_custom_values_while_strict_rejects(self):
+        stored = {
+            "obsolete": True,
+            "user": {"timezone": "Asia/Dhaka", "old_key": 1},
+            "projects": [{"name": "Core", "shorthand": "CORE", "extra": "x"}],
+        }
+        with self.assertRaises(SettingsError):
+            validate(stored)
+        cleaned = validate(stored, drop_unknown=True)
+        self.assertEqual(cleaned["user"]["timezone"], "Asia/Dhaka")
+        self.assertEqual(cleaned["projects"], [{"name": "Core", "shorthand": "CORE"}])
+        self.assertEqual(validate(cleaned)["user"]["timezone"], "Asia/Dhaka")
+
 
 class Snapshot(unittest.TestCase):
     def setUp(self):
@@ -863,6 +876,22 @@ class JobRun(unittest.TestCase):
         code, _ = self.run_job(lambda db, config, **_: set())
         self.assertEqual(code, 1)
         self.assertIn("settings", self.run_row()["problem"].lower())
+
+    def test_obsolete_setting_key_in_db_is_dropped_on_load(self):
+        data = json.loads(self.remote.execute("SELECT data_json FROM settings")[0]["data_json"])
+        data["obsolete_flag"] = True
+        data["user"]["timezone"] = "Asia/Dhaka"
+        data["user"]["legacy_field"] = "old"
+        self.remote.execute("UPDATE settings SET data_json = ?", (json.dumps(data),))
+        seen_tz: list[str] = []
+
+        def sync(db: Any, config: Any, **_: Any) -> set[str]:
+            seen_tz.append(config["user"]["timezone"])
+            return set()
+
+        code, _ = self.run_job(sync)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen_tz, ["Asia/Dhaka"])
 
 
 if __name__ == "__main__":

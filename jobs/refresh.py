@@ -251,7 +251,7 @@ class Job:
             raise Stop("failed", "Save your settings on the website before the first refresh.", "settings_missing")
         from jobs.settings import validate
 
-        settings = validate(json.loads(rows[0]["data_json"]))
+        settings = validate(json.loads(rows[0]["data_json"]), drop_unknown=True)
         self.initial_days = int(settings["collector"]["initial_backfill_days"])
         return build_config(settings, self.work)
 

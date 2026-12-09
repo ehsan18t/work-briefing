@@ -95,7 +95,7 @@ type Model = {
   chunk: { input_tokens: number; output_tokens: number };
 };
 
-function models(v: unknown, at: string): Record<string, Model> {
+function models(v: unknown, at: string, dropUnknown = false): Record<string, Model> {
   if (!isObj(v) || Object.keys(v).length === 0) throw new SettingsError(`${at} must define at least one model.`);
   if (Object.keys(v).length > 20) throw new SettingsError(`${at} has more than 20 models.`);
   const out: Record<string, Model> = {};
@@ -105,7 +105,8 @@ function models(v: unknown, at: string): Record<string, Model> {
     if (!NAME.test(name)) throw new SettingsError(`${m}: model names use letters, digits, '-', '_' or '.'.`);
     if (!isObj(raw)) throw new SettingsError(`${m} must be a mapping.`);
     const unknown = Object.keys(raw).filter((k) => !["id", "thinking", "limits", "chunk"].includes(k));
-    if (unknown.length) throw new SettingsError(`${m} has unknown field(s): ${unknown.sort().join(", ")}.`);
+    if (!dropUnknown && unknown.length)
+      throw new SettingsError(`${m} has unknown field(s): ${unknown.sort().join(", ")}.`);
     const id = text(raw.id ?? "", { type: "string", min: 1, max: 100 }, `${m}.id`);
     const thinking = raw.thinking ?? {};
     if (!isObj(thinking) || Object.keys(thinking).some((k) => !(STEPS as readonly string[]).includes(k)))
@@ -150,12 +151,17 @@ function profiles(v: unknown, known: Record<string, Model>, at: string): Record<
   return out;
 }
 
-function walk(v: unknown, defaults: unknown, path: string, ctx: { models: Record<string, Model> }): unknown {
+function walk(
+  v: unknown,
+  defaults: unknown,
+  path: string,
+  ctx: { models: Record<string, Model>; dropUnknown: boolean },
+): unknown {
   const r = RULES[path];
   if (!r) {
     if (!isObj(defaults) || !isObj(v)) throw new SettingsError(`${path || "settings"} must be a mapping.`);
     const unknown = Object.keys(v).filter((k) => !(k in defaults));
-    if (unknown.length)
+    if (!ctx.dropUnknown && unknown.length)
       throw new SettingsError(`Unknown setting(s): ${unknown.map((k) => (path ? `${path}.${k}` : k)).join(", ")}.`);
     const out: Record<string, unknown> = {};
     const order = Object.keys(defaults).sort((a, b) => Number(a !== "models") - Number(b !== "models"));
@@ -181,7 +187,7 @@ function walk(v: unknown, defaults: unknown, path: string, ctx: { models: Record
       if (v.length > (r.max ?? 1000)) throw new SettingsError(`${path} has more than ${r.max} entries.`);
       const item = r.item ?? {};
       return v.map((x, i) => {
-        if (!isObj(x) || Object.keys(x).some((k) => !(k in item)))
+        if (!isObj(x) || (!ctx.dropUnknown && Object.keys(x).some((k) => !(k in item))))
           throw new SettingsError(`${path}[${i}] must only have: ${Object.keys(item).join(", ")}.`);
         return Object.fromEntries(
           Object.entries(item).map(([k, rule]) => [k, text(x[k] ?? "", rule, `${path}[${i}].${k}`)]),
@@ -189,7 +195,7 @@ function walk(v: unknown, defaults: unknown, path: string, ctx: { models: Record
       });
     }
     case "models":
-      ctx.models = models(v, path);
+      ctx.models = models(v, path, ctx.dropUnknown);
       return ctx.models;
     case "profiles":
       return profiles(v, ctx.models, path);
@@ -198,8 +204,8 @@ function walk(v: unknown, defaults: unknown, path: string, ctx: { models: Record
   }
 }
 
-export function validate(input: unknown): Settings {
-  const clean = walk(input ?? {}, DEFAULTS, "", { models: {} }) as Settings;
+export function validate(input: unknown, opts?: { dropUnknown?: boolean }): Settings {
+  const clean = walk(input ?? {}, DEFAULTS, "", { models: {}, dropUnknown: opts?.dropUnknown === true }) as Settings;
   if (!(clean.llm.profile in clean.llm.profiles))
     throw new SettingsError(`llm.profile: '${clean.llm.profile}' is not one of llm.profiles.`);
   return clean;

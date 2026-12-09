@@ -39,7 +39,7 @@ export async function me(env: Env, user: User) {
   const [google, run, settings, runs] = await Promise.all([
     connection(ws),
     runner(env, user),
-    loadSettings(ws),
+    loadSettings(ws).catch(() => ({ settings: DEFAULTS, version: 1, updated_at: "" })),
     latestRuns(ws, 1),
   ]);
   return {

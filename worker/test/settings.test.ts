@@ -42,3 +42,17 @@ test("timezone validation matches Python ZoneInfo", () => {
     assert.throws(() => validate({ user: { timezone: bad } }), SettingsError, bad);
   }
 });
+
+test("dropUnknown strips obsolete keys on read while strict validate still rejects them", () => {
+  const stored = {
+    legacy_flag: true,
+    user: { timezone: "Asia/Dhaka", old_field: "x" },
+    projects: [{ name: "Core", shorthand: "CORE", legacy: 1 }],
+  };
+  assert.throws(() => validate(stored), SettingsError);
+  const loaded = validate(stored, { dropUnknown: true });
+  assert.equal(loaded.user.timezone, "Asia/Dhaka");
+  assert.deepEqual(loaded.projects, [{ name: "Core", shorthand: "CORE" }]);
+  // Saving the loaded settings passes strict validation and preserves custom values.
+  assert.equal(validate(loaded).user.timezone, "Asia/Dhaka");
+});

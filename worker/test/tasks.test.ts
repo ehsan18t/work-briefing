@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import { HttpError } from "../src/http.ts";
 import { migrations } from "../src/migrations.gen.ts";
-import { addTask, editTask, setStatus } from "../src/tasks.ts";
+import { addTask, editTask, loadSettings, setStatus } from "../src/tasks.ts";
 
 // In-memory SQLite workspace implementing the same Db.tx guard semantics as Turso Hrana.
 function workspace(): { db: Db; sql: DatabaseSync } {
@@ -154,4 +154,24 @@ test("impossible calendar dates are rejected on add and edit", async () => {
 
   const edited = await editTask(db, leap.id, { revision: leap.revision, due_date: "2024-02-29" }, "web");
   assert.equal(edited.due_date, "2024-02-29");
+});
+
+test("loadSettings drops obsolete keys, preserves custom values, and errors on corrupt rows", async () => {
+  const { db, sql } = workspace();
+  sql
+    .prepare("INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 3, ?, 'x')")
+    .run(JSON.stringify({ obsolete_section: 1, user: { timezone: "Asia/Dhaka", removed_key: "old" } }));
+
+  const loaded = await loadSettings(db);
+  assert.equal(loaded.version, 3);
+  assert.equal(loaded.settings.user.timezone, "Asia/Dhaka");
+
+  // Genuinely invalid stored settings raise an explicit error instead of returning defaults.
+  sql
+    .prepare("UPDATE settings SET data_json = ? WHERE id = 1")
+    .run(JSON.stringify({ user: { timezone: "Mars/Base" } }));
+  await assert.rejects(
+    loadSettings(db),
+    (err: unknown) => err instanceof HttpError && err.status === 500 && err.code === "invalid_settings",
+  );
 });
