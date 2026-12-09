@@ -8,6 +8,7 @@ Built so you never drop a task, never pay high LLM API token bills, and never su
 
 ## Documentation
 
+* [Cloud implementation plan and fresh-chat handoff](docs/CLOUD_IMPLEMENTATION_PLAN.md) for the planned hosted website, collector, and MCP server.
 * **[Architecture & Design (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**: How the stateless fresh-chat loop, 3-layer deduplication, 100% source coverage guard, two-stage transcript cache, and API quota pacing work.
 * **[Google Cloud & OAuth Setup (`docs/GOOGLE_SETUP.md`)](docs/GOOGLE_SETUP.md)**: Step-by-step guide to creating your GCP project, enabling the 5 Workspace APIs, and configuring `credentials.json`.
 
@@ -40,7 +41,7 @@ pip install -r requirements.txt
 
 ### 2. Configure Google Workspace & Profile
 1. Follow **[`docs/GOOGLE_SETUP.md`](docs/GOOGLE_SETUP.md)** to create and place `credentials.json` in the project root.
-2. Edit `config.yaml` with your `user.name`, `user.aliases`, `user.email`, `user.timezone`, your Chat spaces under `chat.channels`, and any ignored email senders or Drive folder/keyword rules.
+2. Copy `config.example.yaml` to `config.yaml` (git ignores it, so your details stay local), then edit it with your `user.name`, `user.aliases`, `user.email`, `user.timezone`, your Chat spaces under `chat.channels`, and any ignored email senders or Drive folder/keyword rules.
 3. For GitHub and Jira, fill in the `github` and `jira` sections and set `GITHUB_TOKEN` and `JIRA_API_TOKEN` in `.env`. A blank or disabled section is skipped.
 
 ### 3. Initial 30-Day Backfill (One-Time)
@@ -92,7 +93,7 @@ work-briefing/
 ├── docs/
 │   ├── ARCHITECTURE.md       # System design, deduplication & quota architecture
 │   └── GOOGLE_SETUP.md       # Google Cloud & OAuth 2.0 setup guide
-├── config.yaml               # Profile, filters, transcript rules, quota budgets
+├── config.example.yaml       # Template for your local config.yaml (profile, filters, quotas)
 ├── requirements.txt
 ├── app.py                    # Unified CLI (`daily`, `export`, `apply`, etc.)
 ├── core/

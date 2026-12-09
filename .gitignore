@@ -11,3 +11,6 @@ briefings/
 
 llm_usage.json
 workspace.db-*
+
+# Personal settings; copy config.example.yaml to create it
+config.yaml

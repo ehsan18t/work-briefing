@@ -55,7 +55,9 @@ def normalize_date_bound(value: str | None, *, is_end: bool) -> str | None:
 def load_config(path: str | Path = "config.yaml") -> dict[str, Any]:
     cfg_path = Path(path)
     if not cfg_path.exists():
-        raise FileNotFoundError(f"Config file not found: {cfg_path}")
+        raise FileNotFoundError(
+            f"Config file not found: {cfg_path}. Copy config.example.yaml to config.yaml and fill it in."
+        )
     with cfg_path.open("r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
     localtime.set_timezone(str(config.get("user", {}).get("timezone") or ""))

@@ -1,0 +1,151 @@
+# Copy this file to config.yaml and fill in your own values.
+# config.yaml is ignored by git, so your details stay on your machine.
+
+user:
+  name: "Your Name"
+  # Other ways people address you in messages
+  aliases: ["Your", "@Your Name"]
+  email: "you@example.com"
+  # IANA timezone, e.g. "Europe/London" or "Asia/Dhaka"
+  timezone: "UTC"
+
+# Projects you are involved in (matched anywhere by full name OR shorthand)
+projects:
+  - name: "Northwind"
+    shorthand: "NW"
+
+storage:
+  db_path: "workspace.db"
+  backup_dir: "backups"
+  export_dir: "exports"
+  transcripts_dir: "data/transcripts"
+  extracted_dir: "data/extracted"
+  briefings_dir: "briefings"
+  completed_history_days: 30
+
+llm:
+  # The only line to change: which profile a run uses. `--profile real` overrides it once.
+  profile: "testing"
+  # Invalid replies are sent back to the model this many times.
+  max_validation_retries: 2
+
+  profiles:
+    testing:
+      transcript: "flash-lite"
+      briefing: "flash-lite"
+    real:
+      transcript: "flash-lite"
+      briefing: "hydrogen"
+
+  # Limits exactly as AI Studio shows them: the app stays under 80% per minute.
+  # provider: "gemini" or "openai_compat" (OpenAI, OpenRouter, Ollama: also set base_url).
+  # thinking: minimal | low | medium | high
+  models:
+    flash-lite:
+      provider: "gemini"
+      api_key_env: "GEMINI_API_KEY"
+      id: "gemini-3.5-flash-lite"
+      thinking: {transcript: "medium", briefing: "high"}
+      limits: {rpm: 15, tpm: 250000, rpd: 500}
+      # Small chunks: with more it skims and misses asks.
+      chunk: {input_tokens: 25000, output_tokens: 30000}
+    hydrogen:
+      provider: "gemini"
+      api_key_env: "GEMINI_API_KEY"
+      id: "gemini-4-hydrogen"
+      thinking: {transcript: "high", briefing: "high"}
+      limits: {rpm: 5, tpm: 250000, rpd: 20}
+      chunk: {input_tokens: 120000, output_tokens: 30000}
+
+ranking:
+  now_max: 5
+  today_max: 8
+  due_soon_days: 1
+  week_days: 7
+  overdue_stale_days: 14
+  quiet_days: 21
+  rsvp_days: 2
+  fyi_days: 3
+  group_reviews_from: 3
+
+auth:
+  credentials_file: "credentials.json"
+  token_file: "token.json"
+  scopes:
+    - "https://www.googleapis.com/auth/gmail.readonly"
+    - "https://www.googleapis.com/auth/calendar.readonly"
+    - "https://www.googleapis.com/auth/chat.spaces.readonly"
+    - "https://www.googleapis.com/auth/chat.messages.readonly"
+    - "https://www.googleapis.com/auth/drive.readonly"
+    - "https://www.googleapis.com/auth/documents.readonly"
+
+gmail:
+  enabled: true
+  max_units_per_minute: 4500
+  exclude_query: "-category:promotions -category:social -from:noreply -from:no-reply"
+  ignored_senders:
+    - "calendar-notification@google.com"
+    - "drive-shares-dm-noreply@google.com"
+    - "comments-noreply@docs.google.com"
+    - "noreply@discord.com"
+    - "no-reply@accounts.google.com"
+  max_body_chars: 3000
+
+calendar:
+  enabled: true
+  calendar_ids: ["primary"]
+  lookback_days: 2
+  lookahead_days: 14
+
+chat:
+  enabled: true
+  include_dms: true
+  include_group_chats: true
+  # Strict allowlist for named Spaces: ONLY spaces listed below are scanned.
+  # Run `python app.py list-spaces` to copy-paste your exact Space names into these 4 roles:
+  channels:
+    work: ["Your Team Space"]
+    general: ["General"]
+    announcement: ["Announcements"]
+    learning: ["Learning"]
+  user_name_overrides: {}
+  thread_context_messages: 3
+
+drive_transcripts:
+  enabled: true
+  include_calendar_attachments: true
+  folder_ids: []
+  title_keywords:
+    - "Transcript"
+    - "Meeting notes"
+    - "Notes by Gemini"
+  exclude_title_keywords:
+    - "Template"
+    - "Guidelines"
+    - "Timeline"
+  min_substantive_chars: 80
+
+github:
+  enabled: true
+  token_env: "GITHUB_TOKEN"
+  # Your exact GitHub handle
+  username: "your-github-handle"
+  lookback_days: 30
+  # Check /reviews on OPEN PRs to detect PRs you already APPROVED
+  check_open_pr_reviews: true
+  # List repositories to track (either "owner/repo" or {repo: "owner/repo", project: "NW"})
+  repos:
+    - {repo: "your-org/your-repo", project: "NW"}
+
+jira:
+  enabled: true
+  token_env: "JIRA_API_TOKEN"
+  # Your Jira Cloud site URL
+  base_url: "https://your-site.atlassian.net"
+  # Defaults to user.email if left blank
+  email: ""
+  # Defaults to projects[*].shorthand if left empty
+  project_keys: ["NW"]
+  # Tickets in these statuses wait on someone else and are folded away
+  handed_off_statuses: ["QA"]
+  lookback_days: 30

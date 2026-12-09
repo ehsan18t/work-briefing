@@ -1,6 +1,6 @@
 # Briefing layouts
 
-Three layouts for the same morning. Items come from stored data for Mon 30 Nov, but states, reasons and some links are samples. `[x]` = done, deleted line = drop, untouched line = carries over.
+Three layouts for the same morning. Items are fictional samples for Mon 30 Nov; names, projects and links are placeholders. `[x]` = done, deleted line = drop, untouched line = carries over.
 
 ---
 
