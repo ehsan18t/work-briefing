@@ -6,7 +6,16 @@ import { bearer, body, cookies, HttpError, json } from "./http.ts";
 import { connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
 import { addTask, brief, detail, dismissNote, editTask, loadSettings, search, setStatus } from "./tasks.ts";
-import { mintDatabaseToken, now, rotateKey, type User, userByKey, userBySession, workspace } from "./users.ts";
+import {
+  disableBotKey,
+  mintDatabaseToken,
+  now,
+  rotateKey,
+  type User,
+  userByKey,
+  userBySession,
+  workspace,
+} from "./users.ts";
 
 const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
 const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
@@ -173,6 +182,10 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
 
   if (path === "/api/keys/job" && method === "POST") return json({ key: await rotateKey(env, user, "job") });
   if (path === "/api/keys/bot" && method === "POST") return json({ key: await rotateKey(env, user, "bot") });
+  if (path === "/api/keys/bot" && method === "DELETE") {
+    await disableBotKey(env, user);
+    return json({ ok: true });
+  }
   if (path === "/api/keys/database" && method === "POST") {
     const b = await body<{ revoke_others?: unknown }>(req);
     const { token, expires } = await mintDatabaseToken(env, user, b.revoke_others === true);

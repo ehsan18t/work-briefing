@@ -71,6 +71,7 @@ export const api = {
   saveRunner: (repo: string, token: string) => call<{ runner: Runner }>("PUT", "/api/runner", { repo, token }),
   removeRunner: () => call<{ ok: true }>("DELETE", "/api/runner"),
   rotateKey: (kind: "job" | "bot") => call<{ key: string }>("POST", `/api/keys/${kind}`, {}),
+  disableBot: () => call<{ ok: true }>("DELETE", "/api/keys/bot"),
   databaseToken: (revokeOthers = false) =>
     call<{ url: string; token: string; expires: string }>("POST", "/api/keys/database", {
       revoke_others: revokeOthers,

@@ -180,3 +180,8 @@ export async function rotateKey(env: Env, user: User, kind: "job" | "bot"): Prom
   await control(env).run(`UPDATE users SET ${hash} = ?, ${at} = ? WHERE id = ?`, [await sha256(key), now(), user.id]);
   return key;
 }
+
+/** Turns bot access off: the current key stops working and no new one is made. */
+export async function disableBotKey(env: Env, user: User): Promise<void> {
+  await control(env).run("UPDATE users SET bot_key_hash = NULL, bot_key_at = NULL WHERE id = ?", [user.id]);
+}

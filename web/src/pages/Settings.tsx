@@ -581,6 +581,14 @@ function Connections() {
     },
     onError,
   });
+  const disableBot = useMutation({
+    mutationFn: api.disableBot,
+    onSuccess: () => {
+      notifications.show({ message: "Bot access is off." });
+      done();
+    },
+    onError,
+  });
   const dbToken = useMutation({
     mutationFn: (revokeOthers: boolean) => api.databaseToken(revokeOthers),
     onSuccess: (d, revokeOthers) => {
@@ -754,17 +762,53 @@ function Connections() {
       </Section>
 
       <Section title="Bot (MCP)" description="One URL for any MCP client that can send a bearer header.">
-        <Text size="sm">
-          URL: <Code>{m.mcp_url}</Code>
-        </Text>
-        <Group>
-          <Text size="sm">{m.keys.bot_key_at ? `Key created ${when(m.keys.bot_key_at)}` : "No key yet"}</Text>
+        <Group gap="xs" wrap="nowrap">
+          <Code style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{m.mcp_url}</Code>
+          <CopyButton value={m.mcp_url}>
+            {({ copied, copy }) => (
+              <Button
+                size="xs"
+                variant={copied ? "filled" : "light"}
+                color={copied ? "green" : "indigo"}
+                onClick={copy}
+              >
+                {copied ? "Copied" : "Copy URL"}
+              </Button>
+            )}
+          </CopyButton>
+        </Group>
+        <Group gap="xs">
+          <Badge color={m.keys.bot_key_at ? "green" : "gray"} variant="light">
+            {m.keys.bot_key_at ? "on" : "off"}
+          </Badge>
+          <Text size="sm">
+            {m.keys.bot_key_at ? `Key created ${when(m.keys.bot_key_at)}` : "No key: bots cannot connect"}
+          </Text>
           <Button size="xs" variant="light" loading={botKey.isPending} onClick={() => botKey.mutate()}>
             {m.keys.bot_key_at ? "Rotate key" : "Create key"}
           </Button>
+          {m.keys.bot_key_at && (
+            <Button
+              size="xs"
+              variant="subtle"
+              color="red"
+              loading={disableBot.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Turn bot access off? The current key stops working now. Create a key to turn it on again.",
+                  )
+                )
+                  disableBot.mutate();
+              }}
+            >
+              Turn off
+            </Button>
+          )}
         </Group>
         <Text size="xs" c="dimmed">
-          Rotating stops the old key on its next request.
+          The bot sends the key as <Code>Authorization: Bearer &lt;key&gt;</Code>; it never goes in the URL. Rotating or
+          turning off stops the old key on its next request.
         </Text>
       </Section>
 
