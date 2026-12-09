@@ -3,9 +3,11 @@ import {
   Anchor,
   Badge,
   Button,
+  Divider,
   Drawer,
   Group,
   Loader,
+  Paper,
   SegmentedControl,
   Select,
   Stack,
@@ -19,7 +21,7 @@ import { DatePickerInput } from "@mantine/dates";
 import { useForm } from "@mantine/form";
 import { useDebouncedValue } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { IconSearch } from "@tabler/icons-react";
+import { IconExternalLink, IconSearch } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +29,7 @@ import { type Indexed, index, rank } from "../../../shared/search";
 import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { TaskRow, useTaskActions } from "../components/TaskRow";
+import { EmptyState, SectionHeader } from "../components/ui";
 import { day, PRIORITY_META, when } from "../format";
 
 const route = getRouteApi("/tasks");
@@ -137,8 +140,8 @@ function TaskEditor({ task }: { task: TaskView }) {
         )}
         <TextInput label="Title" maxLength={300} {...form.getInputProps("title")} />
         {task.source_id && (
-          <Text size="xs" c="dimmed">
-            {task.personal_title ? "Your title. " : ""}Source: {task.source_id}
+          <Text size="xs" c="dimmed" className="wb-mono">
+            {task.personal_title ? "Your title · " : ""}Source: {task.source_id}
           </Text>
         )}
         <Group grow>
@@ -168,10 +171,10 @@ function TaskEditor({ task }: { task: TaskView }) {
           />
           <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
         </Group>
-        <Textarea label="Notes" autosize minRows={2} maxRows={10} maxLength={4000} {...form.getInputProps("notes")} />
-        <Group justify="space-between">
+        <Textarea label="Notes" autosize minRows={3} maxRows={10} maxLength={4000} {...form.getInputProps("notes")} />
+        <Group justify="space-between" pt="xs">
           <Button type="submit" loading={save.isPending} disabled={!form.isDirty()}>
-            Save
+            Save changes
           </Button>
           <Group gap="xs">
             {closed ? (
@@ -180,7 +183,7 @@ function TaskEditor({ task }: { task: TaskView }) {
               </Button>
             ) : (
               <>
-                <Button color="green" variant="light" onClick={() => status.mutate({ task, action: "complete" })}>
+                <Button color="teal" variant="light" onClick={() => status.mutate({ task, action: "complete" })}>
                   Complete
                 </Button>
                 <Button color="red" variant="subtle" onClick={() => status.mutate({ task, action: "drop" })}>
@@ -199,81 +202,134 @@ function TaskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const detail = useQuery({ queryKey: ["task", id], queryFn: () => api.task(id) });
   const d = detail.data;
   return (
-    <Drawer opened onClose={onClose} position="right" size="lg" title={<Text fw={700}>{id}</Text>}>
-      {detail.isPending && <Loader />}
-      {detail.error && <Alert color="red">{detail.error.message}</Alert>}
+    <Drawer
+      opened
+      onClose={onClose}
+      position="right"
+      size="lg"
+      title={
+        <Group gap="xs">
+          <Text fw={600} className="wb-mono">
+            {id}
+          </Text>
+          {d && (
+            <Badge size="xs" variant="light" color={d.task.status === "completed" ? "teal" : "brand"}>
+              {d.task.status.replace("_", " ")}
+            </Badge>
+          )}
+        </Group>
+      }
+    >
+      {detail.isPending && <Loader size="sm" mt="md" />}
+      {detail.error && (
+        <Alert color="red" mt="md">
+          {detail.error.message}
+        </Alert>
+      )}
       {d && (
-        <Stack gap="lg">
-          <Group gap="xs">
-            <Badge variant="light">{d.task.status.replace("_", " ")}</Badge>
-            {d.task.tier && (
-              <Badge variant="light" color="gray">
-                {d.task.tier.replace("_", " ")}
-              </Badge>
-            )}
-            {d.task.reason && (
-              <Text size="sm" c="dimmed">
-                {d.task.reason}
-              </Text>
-            )}
+        <Stack gap="lg" pt="md">
+          <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+            <Group gap="xs" wrap="wrap">
+              {d.task.tier && (
+                <Badge variant="default" size="sm">
+                  {d.task.tier.replace("_", " ")}
+                </Badge>
+              )}
+              {d.task.reason && (
+                <Text size="sm" c={d.task.overdue ? "red" : "dimmed"}>
+                  {d.task.reason}
+                </Text>
+              )}
+            </Group>
             {d.task.link && (
-              <Anchor size="sm" href={d.task.link} target="_blank" rel="noreferrer">
+              <Button
+                size="compact-xs"
+                variant="light"
+                component="a"
+                href={d.task.link}
+                target="_blank"
+                rel="noreferrer"
+                rightSection={<IconExternalLink size={13} stroke={2} />}
+              >
                 Open source
-              </Anchor>
+              </Button>
             )}
           </Group>
+
           <TaskEditor key={d.task.id} task={d.task} />
+
           {d.evidence.length > 0 && (
-            <Stack gap="xs">
-              <Title order={5}>Evidence</Title>
-              {d.evidence.map((e) => (
-                <Stack key={e.source} gap={2}>
-                  <Group gap={6}>
-                    <Badge size="xs" variant="outline">
-                      {e.type}
-                    </Badge>
-                    {e.link ? (
-                      <Anchor size="sm" href={e.link} target="_blank" rel="noreferrer">
-                        {e.title || e.source}
-                      </Anchor>
-                    ) : (
-                      <Text size="sm">{e.title || e.source}</Text>
-                    )}
-                    <Text size="xs" c="dimmed">
-                      {[e.who, when(e.when)].filter(Boolean).join(" · ")}
-                    </Text>
-                  </Group>
-                  {e.excerpt && (
-                    <Text size="xs" c="dimmed" lineClamp={3}>
-                      {e.excerpt}
-                    </Text>
-                  )}
-                </Stack>
-              ))}
-            </Stack>
-          )}
-          {d.history.length > 0 && (
-            <Stack gap="xs">
-              <Title order={5}>History</Title>
-              <Timeline bulletSize={12} lineWidth={2}>
-                {d.history.map((h) => (
-                  <Timeline.Item key={`${h.at}-${h.action}`} title={`${h.action} by ${h.actor}`}>
-                    <Text size="xs" c="dimmed">
-                      {when(h.at)}
-                      {Object.keys(h.changes).length
-                        ? ` · ${Object.entries(h.changes)
-                            .map(([k, v]) => `${k}: ${v === null ? "cleared" : String(v)}`)
-                            .join(", ")}`
-                        : ""}
-                    </Text>
-                  </Timeline.Item>
+            <>
+              <Divider color="var(--wb-border)" />
+              <Stack gap="xs">
+                <SectionHeader title="Evidence" count={d.evidence.length} />
+                {d.evidence.map((e) => (
+                  <Paper key={e.source} p="sm" radius="md" className="wb-surface-subtle">
+                    <Stack gap={4}>
+                      <Group gap={6} wrap="wrap">
+                        <Badge size="xs" variant="light" color="brand">
+                          {e.type}
+                        </Badge>
+                        {e.link ? (
+                          <Anchor size="sm" fw={500} href={e.link} target="_blank" rel="noreferrer">
+                            {e.title || e.source}
+                          </Anchor>
+                        ) : (
+                          <Text size="sm" fw={500}>
+                            {e.title || e.source}
+                          </Text>
+                        )}
+                      </Group>
+                      {(e.who || e.when) && (
+                        <Text size="xs" c="dimmed" className="wb-tabular">
+                          {[e.who, when(e.when)].filter(Boolean).join(" · ")}
+                        </Text>
+                      )}
+                      {e.excerpt && (
+                        <Text size="xs" c="dimmed" lineClamp={3} lh={1.5}>
+                          {e.excerpt}
+                        </Text>
+                      )}
+                    </Stack>
+                  </Paper>
                 ))}
-              </Timeline>
-            </Stack>
+              </Stack>
+            </>
           )}
-          <Text size="xs" c="dimmed">
+
+          {d.history.length > 0 && (
+            <>
+              <Divider color="var(--wb-border)" />
+              <Stack gap="xs">
+                <SectionHeader title="History" count={d.history.length} />
+                <Timeline bulletSize={10} lineWidth={2}>
+                  {d.history.map((h) => (
+                    <Timeline.Item
+                      key={`${h.at}-${h.action}`}
+                      title={
+                        <Text size="sm" fw={500}>
+                          {h.action} by {h.actor}
+                        </Text>
+                      }
+                    >
+                      <Text size="xs" c="dimmed" className="wb-tabular">
+                        {when(h.at)}
+                        {Object.keys(h.changes).length
+                          ? ` · ${Object.entries(h.changes)
+                              .map(([k, v]) => `${k}: ${v === null ? "cleared" : String(v)}`)
+                              .join(", ")}`
+                          : ""}
+                      </Text>
+                    </Timeline.Item>
+                  ))}
+                </Timeline>
+              </Stack>
+            </>
+          )}
+
+          <Text size="xs" c="dimmed" className="wb-tabular">
             Created {when(d.task.created_at)}
-            {d.task.created_by ? ` on the ${d.task.created_by === "bot" ? "bot" : "website"}` : ""} · revision{" "}
+            {d.task.created_by ? ` on the ${d.task.created_by === "bot" ? "bot" : "website"}` : ""} · rev{" "}
             {d.task.revision}
           </Text>
         </Stack>
@@ -319,50 +375,68 @@ export function TasksPage() {
   const tasks = { isPending: all.isPending, error: all.error, data: shown && { tasks: shown } };
 
   return (
-    <Stack gap="md" maw={900}>
-      <Title order={2}>All tasks</Title>
-      <Group wrap="wrap">
-        <TextInput
-          style={{ flex: 1, minWidth: 220 }}
-          leftSection={<IconSearch size={16} />}
-          placeholder="Search titles, notes, projects or an ID (typos are fine)"
-          value={q}
-          onChange={(e) => setQ(e.currentTarget.value)}
-        />
-        <Select
-          w={140}
-          value={priorityFilter}
-          onChange={(v) => setPriorityFilter(v || "ALL")}
-          data={[
-            { value: "ALL", label: "All priorities" },
-            ...PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p })),
-            { value: "auto", label: "Auto / unset" },
-          ]}
-        />
-        <SegmentedControl
-          value={status}
-          onChange={(v) =>
-            navigate({ to: "/tasks", search: (s) => ({ ...s, status: v as "active" | "closed" | "all" }) })
-          }
-          data={[
-            { value: "active", label: "Open" },
-            { value: "closed", label: "Closed" },
-            { value: "all", label: "All" },
-          ]}
-        />
+    <Stack gap="md" maw={940}>
+      <Group justify="space-between" align="center" wrap="wrap">
+        <Group gap="xs" align="center">
+          <Title order={2}>All tasks</Title>
+          {tasks.data && (
+            <Badge size="sm" variant="default" className="wb-tabular">
+              {tasks.data.tasks.length}
+            </Badge>
+          )}
+        </Group>
       </Group>
-      {tasks.isPending && <Loader />}
+
+      <Paper p="xs" radius="md" className="wb-card">
+        <Group wrap="wrap" gap="xs">
+          <TextInput
+            style={{ flex: 1, minWidth: 220 }}
+            size="sm"
+            variant="unstyled"
+            px="xs"
+            leftSection={<IconSearch size={16} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />}
+            placeholder="Search titles, notes, projects or an ID..."
+            value={q}
+            onChange={(e) => setQ(e.currentTarget.value)}
+          />
+          <Select
+            size="xs"
+            w={135}
+            value={priorityFilter}
+            onChange={(v) => setPriorityFilter(v || "ALL")}
+            data={[
+              { value: "ALL", label: "All priorities" },
+              ...PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p })),
+              { value: "auto", label: "Auto / unset" },
+            ]}
+          />
+          <SegmentedControl
+            size="xs"
+            value={status}
+            onChange={(v) =>
+              navigate({ to: "/tasks", search: (s) => ({ ...s, status: v as "active" | "closed" | "all" }) })
+            }
+            data={[
+              { value: "active", label: "Open" },
+              { value: "closed", label: "Closed" },
+              { value: "all", label: "All" },
+            ]}
+          />
+        </Group>
+      </Paper>
+
+      {tasks.isPending && <Loader size="sm" />}
       {tasks.error && <Alert color="red">{tasks.error.message}</Alert>}
-      {tasks.data && (
-        <Stack gap="xs">
-          <Text size="sm" c="dimmed">
-            {tasks.data.tasks.length} task{tasks.data.tasks.length === 1 ? "" : "s"}
-          </Text>
-          {tasks.data.tasks.map((t) => (
-            <TaskRow key={t.id} task={t} />
-          ))}
-        </Stack>
-      )}
+      {tasks.data &&
+        (tasks.data.tasks.length ? (
+          <Stack gap={6}>
+            {tasks.data.tasks.map((t) => (
+              <TaskRow key={t.id} task={t} />
+            ))}
+          </Stack>
+        ) : (
+          <EmptyState message="No tasks match your current search and filters." />
+        ))}
       {search.id && (
         <TaskDrawer
           id={search.id}

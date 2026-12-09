@@ -5,8 +5,8 @@ import {
   Anchor,
   Badge,
   Button,
-  Checkbox,
   Chip,
+  Divider,
   Group,
   Loader,
   Paper,
@@ -28,6 +28,7 @@ import {
   IconExternalLink,
   IconGitPullRequest,
   IconPlus,
+  IconSparkles,
   IconVideo,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -48,6 +49,7 @@ import {
 import { api } from "../api";
 import { RunStatus } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
+import { EmptyState, NoteRow, SectionHeader } from "../components/ui";
 import { day, meetingTime, newOpId, PRIORITY_META, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
 
 const TIER_LABEL: Record<Tier, string> = {
@@ -85,44 +87,58 @@ function QuickAdd() {
     onError: (err: Error) => notifications.show({ color: "red", title: "Not added", message: err.message }),
   });
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (title.trim()) add.mutate();
-      }}
-    >
-      <Group align="flex-end" gap="xs" wrap="wrap">
-        <TextInput
-          style={{ flex: 1, minWidth: 220 }}
-          label="Quick add"
-          placeholder="What do you need to do?"
-          value={title}
-          maxLength={300}
-          onChange={(e) => setTitle(e.currentTarget.value)}
-        />
-        <Select
-          label="Priority"
-          placeholder="Auto"
-          clearable
-          w={120}
-          value={priority || null}
-          onChange={(v) => setPriority((v as Priority) ?? "")}
-          data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
-        />
-        <DatePickerInput
-          label="Plan for"
-          placeholder="Any day"
-          clearable
-          value={planned}
-          onChange={setPlanned}
-          valueFormat="ddd D MMM"
-          w={140}
-        />
-        <Button type="submit" leftSection={<IconPlus size={16} />} loading={add.isPending} disabled={!title.trim()}>
-          Add
-        </Button>
-      </Group>
-    </form>
+    <Paper p="xs" radius="md" className="wb-card">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (title.trim()) add.mutate();
+        }}
+      >
+        <Group align="center" gap="xs" wrap="wrap">
+          <TextInput
+            style={{ flex: 1, minWidth: 220 }}
+            size="sm"
+            variant="unstyled"
+            px="xs"
+            leftSection={<IconPlus size={16} stroke={2} style={{ color: "var(--wb-text-subtle)" }} />}
+            aria-label="Quick add task"
+            placeholder="Add a task..."
+            value={title}
+            maxLength={300}
+            onChange={(e) => setTitle(e.currentTarget.value)}
+          />
+          <Select
+            size="xs"
+            aria-label="Priority"
+            placeholder="Priority"
+            clearable
+            w={118}
+            value={priority || null}
+            onChange={(v) => setPriority((v as Priority) ?? "")}
+            data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
+          />
+          <DatePickerInput
+            size="xs"
+            aria-label="Plan for"
+            placeholder="Schedule"
+            clearable
+            value={planned}
+            onChange={setPlanned}
+            valueFormat="ddd D MMM"
+            w={130}
+          />
+          <Button
+            type="submit"
+            size="xs"
+            leftSection={<IconPlus size={14} stroke={2.2} />}
+            loading={add.isPending}
+            disabled={!title.trim()}
+          >
+            Add
+          </Button>
+        </Group>
+      </form>
+    </Paper>
   );
 }
 
@@ -155,33 +171,49 @@ function UpcomingMeetingsCard({
   if (!meetings.length) return null;
 
   return (
-    <Paper withBorder p="sm" radius="md">
-      <Group justify="space-between" wrap="nowrap">
-        <Group gap="xs" style={{ cursor: "pointer" }} onClick={() => setOpen((o) => !o)}>
-          {open ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
-          <IconCalendarEvent size={17} />
+    <Paper p="sm" radius="md" className="wb-card">
+      <Group justify="space-between" wrap="nowrap" style={{ cursor: "pointer" }} onClick={() => setOpen((o) => !o)}>
+        <Group gap="xs" wrap="nowrap">
+          {open ? (
+            <IconChevronDown size={15} stroke={2} style={{ color: "var(--wb-text-muted)" }} />
+          ) : (
+            <IconChevronRight size={15} stroke={2} style={{ color: "var(--wb-text-muted)" }} />
+          )}
+          <IconCalendarEvent size={16} stroke={1.9} style={{ color: "var(--mantine-color-brand-5)" }} />
           <Text fw={600} size="sm">
-            Upcoming meetings (next 4 days)
+            Upcoming meetings
           </Text>
-          <Badge size="sm" variant="light" color="indigo">
+          <Badge size="xs" variant="light" color="brand" className="wb-tabular">
             {meetings.length}
           </Badge>
+          <Text size="xs" c="dimmed" visibleFrom="xs">
+            Next 4 days
+          </Text>
         </Group>
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="dimmed" className="wb-mono">
           {timezone}
         </Text>
       </Group>
       {open && (
         <Stack gap="xs" mt="sm">
+          <Divider color="var(--wb-border)" />
           {byDay.map(([d, list]) => (
-            <Stack key={d} gap={4}>
-              <Text size="xs" fw={700} tt="uppercase" c={d === today ? "indigo" : "dimmed"}>
+            <Stack key={d} gap={2}>
+              <Text
+                size="xs"
+                fw={600}
+                tt="uppercase"
+                px={8}
+                pt={4}
+                c={d === today ? "brand" : "dimmed"}
+                style={{ letterSpacing: "0.04em" }}
+              >
                 {dayHeading(d, today)}
               </Text>
               {list.map((m) => (
-                <Group key={m.id} justify="space-between" wrap="nowrap" gap="xs" pl="xs">
-                  <Group gap="xs" wrap="wrap" style={{ minWidth: 0, flex: 1 }}>
-                    <Text size="xs" fw={600} c="dimmed" style={{ minWidth: 120, flexShrink: 0 }}>
+                <Group key={m.id} justify="space-between" wrap="nowrap" gap="xs" className="wb-meeting-row">
+                  <Group gap="sm" wrap="wrap" style={{ minWidth: 0, flex: 1 }}>
+                    <Text size="xs" fw={500} c="dimmed" className="wb-mono" style={{ minWidth: 132, flexShrink: 0 }}>
                       {meetingTime(m.start, m.end, timezone, m.all_day)}
                     </Text>
                     <Text size="sm" fw={500} style={{ minWidth: 0 }}>
@@ -208,7 +240,7 @@ function UpcomingMeetingsCard({
                         href={m.meet_link}
                         target="_blank"
                         rel="noreferrer"
-                        leftSection={<IconVideo size={13} />}
+                        leftSection={<IconVideo size={13} stroke={2} />}
                       >
                         Join
                       </Button>
@@ -218,13 +250,14 @@ function UpcomingMeetingsCard({
                         <ActionIcon
                           size="sm"
                           variant="subtle"
+                          color="gray"
                           component="a"
                           href={m.link}
                           target="_blank"
                           rel="noreferrer"
                           aria-label="Open in Google Calendar"
                         >
-                          <IconExternalLink size={15} />
+                          <IconExternalLink size={15} stroke={1.8} />
                         </ActionIcon>
                       </Tooltip>
                     )}
@@ -250,7 +283,7 @@ function SetupHints() {
       text: "Connect Google so refreshes can read mail, calendar, chat and meeting notes.",
       tab: "connections",
     });
-  if (!me.data.runner) hints.push({ text: "Connect your runner repository so Refresh now works.", tab: "connections" });
+  if (!me.data.runner) hints.push({ text: "Connect your runner repository so Refresh works.", tab: "connections" });
   if (me.data.keys.db_token_expires && soon(me.data.keys.db_token_expires))
     hints.push({
       text: `Your runner's database token expires ${me.data.keys.db_token_expires}. Create a new one and update TURSO_AUTH_TOKEN.`,
@@ -258,14 +291,18 @@ function SetupHints() {
     });
   if (!hints.length) return null;
   return (
-    <Alert color="indigo" title="Finish setting up">
+    <Alert color="brand" title="Finish setting up">
       <Stack gap={4}>
         {hints.map((h) => (
           <Text size="sm" key={h.text}>
             {h.text}{" "}
-            <Link to="/settings" search={{ tab: h.tab }}>
+            <Anchor
+              size="sm"
+              fw={500}
+              renderRoot={(props) => <Link {...props} to="/settings" search={{ tab: h.tab }} />}
+            >
               Open settings
-            </Link>
+            </Anchor>
           </Text>
         ))}
       </Stack>
@@ -279,23 +316,29 @@ function SourceProblems() {
   const bad = Object.entries(run?.sources ?? {}).filter(([, s]) => !["ok", "off"].includes(s.state));
   if (!run || !bad.length) return null;
   return (
-    <Stack gap={6}>
-      {bad.map(([name, s]) => (
-        <Group key={name} gap="xs" wrap="nowrap" align="flex-start">
-          <Badge color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light" style={{ flexShrink: 0 }}>
-            {SOURCE_LABEL[name] ?? name}: {SOURCE_STATE[s.state]?.label ?? s.state}
-          </Badge>
-          {s.detail && (
-            <Text size="xs" c="dimmed" lineClamp={2}>
-              {s.detail}
-            </Text>
-          )}
-        </Group>
-      ))}
-      <Anchor size="xs" renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: run.id }} />}>
-        See this refresh's details and log
-      </Anchor>
-    </Stack>
+    <Paper p="sm" radius="md" className="wb-surface-subtle">
+      <Stack gap={6}>
+        {bad.map(([name, s]) => (
+          <Group key={name} gap="xs" wrap="nowrap" align="flex-start">
+            <Badge color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light" style={{ flexShrink: 0 }}>
+              {SOURCE_LABEL[name] ?? name}: {SOURCE_STATE[s.state]?.label ?? s.state}
+            </Badge>
+            {s.detail && (
+              <Text size="xs" c="dimmed" lineClamp={2}>
+                {s.detail}
+              </Text>
+            )}
+          </Group>
+        ))}
+        <Anchor
+          size="xs"
+          fw={500}
+          renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: run.id }} />}
+        >
+          See this refresh's details and log
+        </Anchor>
+      </Stack>
+    </Paper>
   );
 }
 
@@ -330,20 +373,12 @@ function TaskSection({
   if (!tasks.length) return null;
   return (
     <Stack gap="xs">
-      <Group gap="xs" align="center">
-        <Title order={5}>{title}</Title>
-        <Badge size="sm" variant="light" color={badgeColor}>
-          {tasks.length}
-        </Badge>
-        {subtitle && (
-          <Text size="xs" c="dimmed">
-            {subtitle}
-          </Text>
-        )}
-      </Group>
-      {tasks.map((t) => (
-        <TaskRow key={t.id} task={t} showProject={showProject} />
-      ))}
+      <SectionHeader title={title} count={tasks.length} badgeColor={badgeColor} {...(subtitle ? { subtitle } : {})} />
+      <Stack gap={6}>
+        {tasks.map((t) => (
+          <TaskRow key={t.id} task={t} showProject={showProject} />
+        ))}
+      </Stack>
     </Stack>
   );
 }
@@ -358,14 +393,16 @@ function ProjectAccordions({ tasks, defaultOpenCount = 3 }: { tasks: TaskView[];
         <Accordion.Item key={project} value={project}>
           <Accordion.Control>
             <Group gap="xs">
-              <Text fw={600}>{project}</Text>
-              <Badge size="sm" variant="light" color="gray">
+              <Text fw={600} size="sm">
+                {project}
+              </Text>
+              <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                 {list.length}
               </Badge>
             </Group>
           </Accordion.Control>
           <Accordion.Panel>
-            <Stack gap="xs">
+            <Stack gap={6}>
               {list.map((t) => (
                 <TaskRow key={t.id} task={t} showProject={false} />
               ))}
@@ -374,16 +411,6 @@ function ProjectAccordions({ tasks, defaultOpenCount = 3 }: { tasks: TaskView[];
         </Accordion.Item>
       ))}
     </Accordion>
-  );
-}
-
-function EmptyBox({ message }: { message: string }) {
-  return (
-    <Paper withBorder p="md" radius="md">
-      <Text c="dimmed" size="sm">
-        {message}
-      </Text>
-    </Paper>
   );
 }
 
@@ -469,17 +496,27 @@ export function TodayPage() {
 
   return (
     <Stack gap="md" maw={980}>
-      <Group justify="space-between" align="flex-start" wrap="wrap">
-        <div>
+      <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
+        <Stack gap={6}>
           <Title order={2}>{b ? day(b.today) : "Today"}</Title>
           {b && (
-            <Text c="dimmed" size="sm">
-              {b.counts.open} open
-              {b.counts.overdue ? ` · ${b.counts.overdue} overdue` : ""}
-              {b.counts.closed_today ? ` · ${b.counts.closed_today} closed in the last day` : ""}
-            </Text>
+            <Group gap={6} wrap="wrap">
+              <Badge size="sm" variant="default" className="wb-tabular">
+                {b.counts.open} open
+              </Badge>
+              {b.counts.overdue > 0 && (
+                <Badge size="sm" variant="light" color="red" className="wb-tabular">
+                  {b.counts.overdue} overdue
+                </Badge>
+              )}
+              {b.counts.closed_today > 0 && (
+                <Badge size="sm" variant="light" color="teal" className="wb-tabular">
+                  {b.counts.closed_today} done in last 24h
+                </Badge>
+              )}
+            </Group>
           )}
-        </div>
+        </Stack>
         <Stack gap={4} align="flex-end">
           <RunStatus />
         </Stack>
@@ -492,7 +529,7 @@ export function TodayPage() {
 
       <QuickAdd />
 
-      {brief.isPending && <Loader />}
+      {brief.isPending && <Loader size="sm" />}
       {brief.error && <Alert color="red">{brief.error.message}</Alert>}
 
       {b && (
@@ -534,12 +571,12 @@ export function TodayPage() {
             </Group>
           </Group>
 
-          <Tabs value={tab} onChange={(v) => setTab(v || "focus")} variant="outline" radius="md">
+          <Tabs value={tab} onChange={(v) => setTab(v || "focus")} variant="unstyled" className="wb-tabs">
             <Tabs.List mb="md">
               <Tabs.Tab
                 value="focus"
                 rightSection={
-                  <Badge size="xs" variant="light" color="indigo">
+                  <Badge size="xs" variant="light" color="brand" className="wb-tabular">
                     {buckets.focusNow.length + buckets.directToday.length + buckets.trackedToday.length}
                   </Badge>
                 }
@@ -549,7 +586,7 @@ export function TodayPage() {
               <Tabs.Tab
                 value="direct"
                 rightSection={
-                  <Badge size="xs" variant="light" color="violet">
+                  <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                     {buckets.directAsks.length}
                   </Badge>
                 }
@@ -563,6 +600,7 @@ export function TodayPage() {
                     size="xs"
                     variant={buckets.followUpReviews.length ? "filled" : "light"}
                     color={buckets.followUpReviews.length ? "teal" : "gray"}
+                    className="wb-tabular"
                   >
                     {buckets.prReviews.length}
                   </Badge>
@@ -573,7 +611,7 @@ export function TodayPage() {
               <Tabs.Tab
                 value="tracked"
                 rightSection={
-                  <Badge size="xs" variant="light" color="blue">
+                  <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                     {buckets.trackedWork.length}
                   </Badge>
                 }
@@ -583,7 +621,7 @@ export function TodayPage() {
               <Tabs.Tab
                 value="later"
                 rightSection={
-                  <Badge size="xs" variant="light" color="gray">
+                  <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                     {buckets.laterAndStale.length}
                   </Badge>
                 }
@@ -593,7 +631,7 @@ export function TodayPage() {
               <Tabs.Tab
                 value="fyi"
                 rightSection={
-                  <Badge size="xs" variant="light" color="gray">
+                  <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                     {waitingAndFyiCount}
                   </Badge>
                 }
@@ -603,15 +641,17 @@ export function TodayPage() {
             </Tabs.List>
 
             <Tabs.Panel value="focus">
-              <Stack gap="md">
+              <Stack gap="lg">
                 {buckets.freshReviewsToday.length > 0 && (
-                  <Paper withBorder p="xs" radius="md" bg="var(--mantine-color-default-hover)">
+                  <Paper px="sm" py="xs" radius="md" className="wb-surface-subtle">
                     <Group justify="space-between" wrap="wrap" gap="xs">
                       <Group gap="xs">
-                        <IconGitPullRequest size={16} />
+                        <IconGitPullRequest size={16} stroke={1.9} style={{ color: "var(--mantine-color-brand-5)" }} />
                         <Text size="sm">
-                          <b>{buckets.freshReviewsToday.length}</b> first-time PR review
-                          {buckets.freshReviewsToday.length === 1 ? "" : "s"} waiting (
+                          <Text span fw={600} className="wb-tabular">
+                            {buckets.freshReviewsToday.length}
+                          </Text>{" "}
+                          first-time PR review{buckets.freshReviewsToday.length === 1 ? "" : "s"} waiting (
                           {groupByProject(buckets.freshReviewsToday)
                             .map(([p, l]) => `${p}: ${l.length}`)
                             .join(", ")}
@@ -629,7 +669,10 @@ export function TodayPage() {
                   buckets.focusAll.length ? (
                     <ProjectAccordions tasks={buckets.focusAll} defaultOpenCount={5} />
                   ) : (
-                    <EmptyBox message="Nothing urgent or scheduled for Focus right now." />
+                    <EmptyState
+                      message="Nothing urgent or scheduled for Focus right now."
+                      icon={<IconSparkles size={18} stroke={1.7} />}
+                    />
                   )
                 ) : (
                   <>
@@ -641,11 +684,11 @@ export function TodayPage() {
                     />
                     <TaskSection
                       title="Direct asks"
-                      badgeColor="indigo"
+                      badgeColor="brand"
                       tasks={buckets.directToday}
                       subtitle="From Chat, Email, or Meetings (not in Jira or GitHub)"
                     />
-                    <TaskSection title="Today (tracked)" badgeColor="blue" tasks={buckets.trackedToday} />
+                    <TaskSection title="Today (tracked)" badgeColor="brand" tasks={buckets.trackedToday} />
                     {buckets.weekItems.length > 0 && (
                       <Accordion
                         variant="separated"
@@ -654,14 +697,16 @@ export function TodayPage() {
                         <Accordion.Item value="week">
                           <Accordion.Control>
                             <Group gap="xs">
-                              <Text fw={600}>This week</Text>
-                              <Badge size="sm" variant="light" color="gray">
+                              <Text fw={600} size="sm">
+                                This week
+                              </Text>
+                              <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                                 {buckets.weekItems.length}
                               </Badge>
                             </Group>
                           </Accordion.Control>
                           <Accordion.Panel>
-                            <Stack gap="xs">
+                            <Stack gap={6}>
                               {buckets.weekItems.map((t) => (
                                 <TaskRow key={t.id} task={t} />
                               ))}
@@ -671,7 +716,10 @@ export function TodayPage() {
                       </Accordion>
                     )}
                     {!buckets.focusAll.length && (
-                      <EmptyBox message="Nothing urgent in Focus. Check PR Reviews, Jira & My PRs, or enjoy the quiet." />
+                      <EmptyState
+                        message="Nothing urgent in Focus. Check PR Reviews, Jira & My PRs, or enjoy the quiet."
+                        icon={<IconSparkles size={18} stroke={1.7} />}
+                      />
                     )}
                   </>
                 )}
@@ -679,9 +727,9 @@ export function TodayPage() {
             </Tabs.Panel>
 
             <Tabs.Panel value="direct">
-              <Stack gap="md">
+              <Stack gap="lg">
                 {!buckets.directAsks.length ? (
-                  <EmptyBox message="No unlinked Chat, Email or Meeting asks matching the current filter." />
+                  <EmptyState message="No unlinked Chat, Email or Meeting asks matching the current filter." />
                 ) : groupMode === "project" ? (
                   <ProjectAccordions tasks={buckets.directAsks} defaultOpenCount={5} />
                 ) : (
@@ -691,7 +739,7 @@ export function TodayPage() {
                       <TaskSection
                         key={tier}
                         title={TIER_LABEL[tier]}
-                        badgeColor={tier === "now" ? "red" : tier === "today" ? "indigo" : "gray"}
+                        badgeColor={tier === "now" ? "red" : tier === "today" ? "brand" : "gray"}
                         tasks={list}
                       />
                     );
@@ -701,9 +749,9 @@ export function TodayPage() {
             </Tabs.Panel>
 
             <Tabs.Panel value="reviews">
-              <Stack gap="md">
+              <Stack gap="lg">
                 {!buckets.prReviews.length ? (
-                  <EmptyBox message="No open PR reviews matching the current filter." />
+                  <EmptyState message="No open PR reviews matching the current filter." />
                 ) : (
                   <>
                     <TaskSection
@@ -714,12 +762,7 @@ export function TodayPage() {
                     />
                     {buckets.firstTimeReviews.length > 0 && (
                       <Stack gap="xs">
-                        <Group gap="xs">
-                          <Title order={5}>First-time reviews</Title>
-                          <Badge size="sm" variant="light" color="gray">
-                            {buckets.firstTimeReviews.length}
-                          </Badge>
-                        </Group>
+                        <SectionHeader title="First-time reviews" count={buckets.firstTimeReviews.length} />
                         <ProjectAccordions tasks={buckets.firstTimeReviews} defaultOpenCount={2} />
                       </Stack>
                     )}
@@ -729,9 +772,9 @@ export function TodayPage() {
             </Tabs.Panel>
 
             <Tabs.Panel value="tracked">
-              <Stack gap="md">
+              <Stack gap="lg">
                 {!buckets.trackedWork.length ? (
-                  <EmptyBox message="No Jira tickets or own PRs matching the current filter." />
+                  <EmptyState message="No Jira tickets or own PRs matching the current filter." />
                 ) : groupMode === "project" ? (
                   <ProjectAccordions tasks={buckets.trackedWork} defaultOpenCount={5} />
                 ) : (
@@ -740,7 +783,7 @@ export function TodayPage() {
                       <TaskSection
                         key={tier}
                         title={TIER_LABEL[tier]}
-                        badgeColor={tier === "now" ? "red" : tier === "today" ? "blue" : "gray"}
+                        badgeColor={tier === "now" ? "red" : tier === "today" ? "brand" : "gray"}
                         tasks={buckets.trackedWork.filter((t) => t.tier === tier)}
                       />
                     ))}
@@ -752,14 +795,16 @@ export function TodayPage() {
                           <Accordion.Item key={tier} value={tier}>
                             <Accordion.Control>
                               <Group gap="xs">
-                                <Text fw={600}>{TIER_LABEL[tier]}</Text>
-                                <Badge size="sm" variant="light" color="gray">
+                                <Text fw={600} size="sm">
+                                  {TIER_LABEL[tier]}
+                                </Text>
+                                <Badge size="xs" variant="light" color="gray" className="wb-tabular">
                                   {list.length}
                                 </Badge>
                               </Group>
                             </Accordion.Control>
                             <Accordion.Panel>
-                              <Stack gap="xs">
+                              <Stack gap={6}>
                                 {list.map((t) => (
                                   <TaskRow key={t.id} task={t} />
                                 ))}
@@ -775,9 +820,9 @@ export function TodayPage() {
             </Tabs.Panel>
 
             <Tabs.Panel value="later">
-              <Stack gap="md">
+              <Stack gap="lg">
                 {!buckets.laterAndStale.length ? (
-                  <EmptyBox message="Nothing deferred, low-priority or stale right now." />
+                  <EmptyState message="Nothing deferred, low-priority or stale right now." />
                 ) : groupMode === "project" ? (
                   <ProjectAccordions tasks={buckets.laterAndStale} defaultOpenCount={4} />
                 ) : (
@@ -800,10 +845,10 @@ export function TodayPage() {
             </Tabs.Panel>
 
             <Tabs.Panel value="fyi">
-              <Stack gap="md">
+              <Stack gap="lg">
                 <WaitingOnOthers items={b.waiting_on_others} />
                 <Notes notes={b.notes} />
-                {waitingAndFyiCount === 0 && <EmptyBox message="No open waiting items or FYI notes right now." />}
+                {waitingAndFyiCount === 0 && <EmptyState message="No open waiting items or FYI notes right now." />}
                 <ClosedNotes items={b.closed_notes ?? []} />
               </Stack>
             </Tabs.Panel>
@@ -825,37 +870,20 @@ function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
   if (!items.length) return null;
   return (
     <Stack gap="xs">
-      <Group gap="xs">
-        <Title order={5}>Waiting on others</Title>
-        <Badge size="sm" variant="light" color="gray">
-          {items.length}
-        </Badge>
-      </Group>
-      {items.map((n) => (
-        <Paper key={n.id} withBorder p="sm" radius="md">
-          <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
-            <Group wrap="nowrap" gap="sm" align="flex-start" style={{ flex: 1, minWidth: 0 }}>
-              <Checkbox
-                mt={2}
-                aria-label={`Mark ${n.id} completed`}
-                checked={false}
-                disabled={complete.isPending}
-                onChange={() => complete.mutate(n.id)}
-              />
-              <Text size="sm">
-                <b>{n.title}</b>
-                {n.who ? ` · ${n.who}` : ""}
-                {n.due ? ` · promised ${day(n.due)}` : ""}
-              </Text>
-            </Group>
-            {n.link && (
-              <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer" style={{ flexShrink: 0 }}>
-                source
-              </Anchor>
-            )}
-          </Group>
-        </Paper>
-      ))}
+      <SectionHeader title="Waiting on others" count={items.length} />
+      <Stack gap={6}>
+        {items.map((n) => (
+          <NoteRow
+            key={n.id}
+            id={n.id}
+            title={n.title}
+            link={n.link}
+            disabled={complete.isPending}
+            meta={[n.who, n.due ? `Promised ${day(n.due)}` : "", n.id].filter(Boolean).join(" · ")}
+            onToggle={() => complete.mutate(n.id)}
+          />
+        ))}
+      </Stack>
     </Stack>
   );
 }
@@ -888,40 +916,23 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
   const present = NOTE_SECTIONS.filter((s) => notes[s.type]?.length);
   if (!present.length) return null;
   return (
-    <Stack gap="md">
+    <Stack gap="lg">
       {present.map(({ type, title, help }) => (
         <Stack key={type} gap="xs">
-          <Group gap="xs" align="baseline">
-            <Title order={5}>{title}</Title>
-            <Badge size="sm" variant="light" color="gray">
-              {notes[type].length}
-            </Badge>
-            <Text size="xs" c="dimmed">
-              {help}
-            </Text>
-          </Group>
-          {notes[type].map((n) => (
-            <Paper key={n.id} withBorder p="sm" radius="md">
-              <Group wrap="nowrap" gap="sm" align="flex-start">
-                <Checkbox
-                  mt={2}
-                  aria-label={`Mark ${n.id} completed`}
-                  checked={false}
-                  disabled={complete.isPending}
-                  onChange={() => complete.mutate(n.id)}
-                />
-                <Text size="sm" style={{ flex: 1 }}>
-                  {n.link ? (
-                    <Anchor href={n.link} target="_blank" rel="noreferrer">
-                      {n.title}
-                    </Anchor>
-                  ) : (
-                    n.title
-                  )}
-                </Text>
-              </Group>
-            </Paper>
-          ))}
+          <SectionHeader title={title} count={notes[type].length} subtitle={help} />
+          <Stack gap={6}>
+            {notes[type].map((n) => (
+              <NoteRow
+                key={n.id}
+                id={n.id}
+                title={n.title}
+                link={n.link}
+                disabled={complete.isPending}
+                meta={n.id}
+                onToggle={() => complete.mutate(n.id)}
+              />
+            ))}
+          </Stack>
         </Stack>
       ))}
     </Stack>
@@ -942,46 +953,28 @@ function ClosedNotes({ items }: { items: ClosedNoteView[] }) {
       <Accordion.Item value="closed">
         <Accordion.Control>
           <Group gap="xs">
-            <Text fw={600}>Completed (last 30 days)</Text>
-            <Badge size="sm" variant="light" color="gray">
+            <Text fw={600} size="sm">
+              Completed (last 30 days)
+            </Text>
+            <Badge size="xs" variant="light" color="gray" className="wb-tabular">
               {items.length}
             </Badge>
           </Group>
         </Accordion.Control>
         <Accordion.Panel>
-          <Stack gap="xs">
+          <Stack gap={6}>
             {items.map((n) => (
-              <Paper key={n.id} withBorder p="sm" radius="md">
-                <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
-                  <Group wrap="nowrap" gap="sm" align="flex-start" style={{ flex: 1, minWidth: 0 }}>
-                    <Checkbox
-                      mt={2}
-                      aria-label={`Reopen ${n.id}`}
-                      checked
-                      disabled={reopen.isPending}
-                      onChange={() => reopen.mutate(n.id)}
-                    />
-                    <Stack gap={2} style={{ minWidth: 0 }}>
-                      <Group gap={6} wrap="wrap">
-                        <Text size="sm" td="line-through" c="dimmed">
-                          {n.title}
-                        </Text>
-                        <Badge size="xs" variant="light" color="gray">
-                          {CLOSED_NOTE_TYPE_LABEL[n.type]}
-                        </Badge>
-                      </Group>
-                      <Text size="xs" c="dimmed">
-                        {[n.who, `completed ${day(n.closed_at)}`, n.id].filter(Boolean).join(" · ")}
-                      </Text>
-                    </Stack>
-                  </Group>
-                  {n.link && (
-                    <Anchor size="sm" href={n.link} target="_blank" rel="noreferrer" style={{ flexShrink: 0 }}>
-                      source
-                    </Anchor>
-                  )}
-                </Group>
-              </Paper>
+              <NoteRow
+                key={n.id}
+                id={n.id}
+                title={n.title}
+                link={n.link}
+                checked
+                disabled={reopen.isPending}
+                badge={CLOSED_NOTE_TYPE_LABEL[n.type]}
+                meta={[n.who, `Completed ${day(n.closed_at)}`, n.id].filter(Boolean).join(" · ")}
+                onToggle={() => reopen.mutate(n.id)}
+              />
             ))}
           </Stack>
         </Accordion.Panel>

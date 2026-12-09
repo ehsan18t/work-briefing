@@ -1,6 +1,28 @@
-import { AppShell, Burger, Button, Center, Group, Loader, NavLink, Stack, Text, Title } from "@mantine/core";
+import {
+  AppShell,
+  Avatar,
+  Box,
+  Burger,
+  Button,
+  Center,
+  Divider,
+  Group,
+  Loader,
+  NavLink,
+  Paper,
+  Stack,
+  Text,
+  Title,
+} from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { IconChecklist, IconListDetails, IconLogout, IconSettings, IconSun } from "@tabler/icons-react";
+import {
+  IconBrandGoogle,
+  IconChecklist,
+  IconListDetails,
+  IconLogout,
+  IconSettings,
+  IconSun,
+} from "@tabler/icons-react";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -11,28 +33,54 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { ApiError, api, bindAccount } from "./api";
+import { ThemeSwitcher, ThemeToggleIcon } from "./components/ThemeToggle";
 import { RunPage } from "./pages/Run";
 import { SettingsPage } from "./pages/Settings";
 import { TasksPage } from "./pages/Tasks";
 import { TodayPage } from "./pages/Today";
 
+function initials(email: string): string {
+  const local = email.split("@")[0] ?? "";
+  const parts = local.split(/[._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
+  return local.slice(0, 2).toUpperCase() || "WB";
+}
+
 function SignIn() {
   return (
-    <Center h="100vh" p="md">
-      <Stack align="center" gap="md" maw={420}>
-        <IconChecklist size={48} />
-        <Title order={2}>Work briefing</Title>
-        <Text c="dimmed" ta="center">
-          Your work requests from mail, chat, meetings, GitHub and Jira, ranked into one daily brief.
-        </Text>
-        <Button component="a" href="/auth/google/start?mode=signin" size="md">
-          Sign in with Google
-        </Button>
-        <Text size="xs" c="dimmed" ta="center">
-          A proof of concept for invited accounts.
-        </Text>
-      </Stack>
-    </Center>
+    <Box className="wb-signin-bg" style={{ position: "relative" }}>
+      <Box style={{ position: "absolute", top: 16, right: 16 }}>
+        <ThemeToggleIcon />
+      </Box>
+      <Center mih="100vh" p="md">
+        <Paper p="xl" radius="lg" className="wb-card" maw={420} w="100%">
+          <Stack align="center" gap="md">
+            <div className="wb-brand-mark wb-brand-mark-lg">
+              <IconChecklist size={28} stroke={2} />
+            </div>
+            <Stack align="center" gap={6}>
+              <Title order={2}>Work briefing</Title>
+              <Text c="dimmed" size="sm" ta="center" lh={1.55}>
+                Your work requests from mail, chat, meetings, GitHub and Jira, ranked into one daily brief.
+              </Text>
+            </Stack>
+            <Button
+              component="a"
+              href="/auth/google/start?mode=signin"
+              size="md"
+              fullWidth
+              mt="xs"
+              leftSection={<IconBrandGoogle size={18} stroke={2} />}
+            >
+              Sign in with Google
+            </Button>
+            <Text size="xs" c="dimmed" ta="center">
+              Private workspace for invited accounts.
+            </Text>
+          </Stack>
+        </Paper>
+      </Center>
+    </Box>
   );
 }
 
@@ -46,17 +94,24 @@ function Shell() {
   if (me.isPending)
     return (
       <Center h="100vh">
-        <Loader />
+        <Loader size="sm" />
       </Center>
     );
   if (me.error instanceof ApiError && me.error.status === 401) return <SignIn />;
   if (me.error)
     return (
-      <Center h="100vh">
-        <Stack align="center">
-          <Text>Could not reach the server: {me.error.message}</Text>
-          <Button onClick={() => me.refetch()}>Try again</Button>
-        </Stack>
+      <Center h="100vh" p="md">
+        <Paper p="lg" radius="lg" className="wb-card" maw={420} w="100%">
+          <Stack align="center" gap="sm">
+            <Title order={4}>Connection problem</Title>
+            <Text size="sm" c="dimmed" ta="center">
+              Could not reach the server: {me.error.message}
+            </Text>
+            <Button size="sm" onClick={() => me.refetch()}>
+              Try again
+            </Button>
+          </Stack>
+        </Paper>
       </Center>
     );
 
@@ -74,22 +129,38 @@ function Shell() {
   return (
     <AppShell
       header={{ height: 56 }}
-      navbar={{ width: 220, breakpoint: "sm", collapsed: { mobile: !opened } }}
-      padding="md"
+      navbar={{ width: 228, breakpoint: "sm", collapsed: { mobile: !opened } }}
+      padding={{ base: "md", sm: "lg" }}
     >
-      <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between">
-          <Group gap="xs">
+      <AppShell.Header className="wb-header" withBorder={false}>
+        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+          <Group gap="xs" wrap="nowrap">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Menu" />
-            <IconChecklist size={22} />
-            <Text fw={700}>Work briefing</Text>
+            <Link to="/" style={{ textDecoration: "none", color: "inherit" }}>
+              <Group gap={10} wrap="nowrap">
+                <div className="wb-brand-mark">
+                  <IconChecklist size={16} stroke={2.2} />
+                </div>
+                <Text fw={650} size="sm" style={{ letterSpacing: "-0.015em" }}>
+                  Work briefing
+                </Text>
+              </Group>
+            </Link>
           </Group>
-          <Text size="sm" c="dimmed" visibleFrom="sm">
-            {me.data.user.email}
-          </Text>
+          <Group gap="xs" wrap="nowrap">
+            <ThemeToggleIcon />
+            <Group gap={8} wrap="nowrap" visibleFrom="sm" pl={4}>
+              <Avatar size={26} radius="xl" color="brand" variant="light">
+                {initials(me.data.user.email)}
+              </Avatar>
+              <Text size="xs" fw={500} c="dimmed">
+                {me.data.user.email}
+              </Text>
+            </Group>
+          </Group>
         </Group>
       </AppShell.Header>
-      <AppShell.Navbar p="sm">
+      <AppShell.Navbar p="sm" className="wb-sidebar" withBorder={false}>
         <Stack gap={4} style={{ flex: 1 }}>
           {nav.map((n) => (
             <NavLink
@@ -97,15 +168,20 @@ function Shell() {
               component={Link}
               to={n.to}
               label={n.label}
-              leftSection={<n.icon size={18} />}
+              leftSection={<n.icon size={17} stroke={1.8} />}
               active={n.to === "/" ? path === "/" : path.startsWith(n.to)}
+              variant="light"
               onClick={close}
             />
           ))}
         </Stack>
-        <NavLink label="Sign out" leftSection={<IconLogout size={18} />} onClick={logout} />
+        <Stack gap="xs">
+          <ThemeSwitcher />
+          <Divider color="var(--wb-border)" />
+          <NavLink label="Sign out" leftSection={<IconLogout size={17} stroke={1.8} />} onClick={logout} c="dimmed" />
+        </Stack>
       </AppShell.Navbar>
-      <AppShell.Main>
+      <AppShell.Main className="wb-main">
         <Outlet />
       </AppShell.Main>
     </AppShell>

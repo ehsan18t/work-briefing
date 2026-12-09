@@ -1,9 +1,24 @@
-import { Alert, Anchor, Badge, Code, Group, Loader, Paper, ScrollArea, Stack, Table, Text, Title } from "@mantine/core";
-import { IconArrowLeft } from "@tabler/icons-react";
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Button,
+  Code,
+  Group,
+  Loader,
+  Paper,
+  ScrollArea,
+  Stack,
+  Table,
+  Text,
+  Title,
+} from "@mantine/core";
+import { IconArrowLeft, IconExternalLink } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ACTIVE_RUN, api } from "../api";
 import { CancelRunButton } from "../components/RunStatus";
+import { StatTile } from "../components/ui";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
 
 const route = getRouteApi("/runs/$runId");
@@ -29,24 +44,31 @@ export function RunPage() {
   const active = run ? ACTIVE_RUN.includes(run.state) : false;
 
   return (
-    <Stack gap="md" maw={1000}>
-      <Anchor size="sm" renderRoot={(props) => <Link {...props} to="/settings" search={{ tab: "connections" }} />}>
+    <Stack gap="md" maw={980}>
+      <Anchor
+        size="sm"
+        fw={500}
+        c="dimmed"
+        renderRoot={(props) => <Link {...props} to="/settings" search={{ tab: "connections" }} />}
+      >
         <Group gap={4}>
-          <IconArrowLeft size={14} /> All runs
+          <IconArrowLeft size={14} stroke={2} /> All runs
         </Group>
       </Anchor>
-      {q.isPending && <Loader />}
+      {q.isPending && <Loader size="sm" />}
       {q.error && <Alert color="red">{q.error.message}</Alert>}
       {run && (
         <>
-          <Group justify="space-between" align="flex-start">
-            <Stack gap={4}>
-              <Title order={2}>Refresh {when(run.created_at)}</Title>
-              <Group gap="xs">
+          <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
+            <Stack gap={6}>
+              <Title order={2} className="wb-tabular">
+                Refresh {when(run.created_at)}
+              </Title>
+              <Group gap="xs" wrap="wrap">
                 <Badge color={RUN_COLOR[run.state] ?? "gray"} variant="light">
                   {RUN_LABEL[run.state] ?? run.state}
                 </Badge>
-                <Text size="sm" c="dimmed">
+                <Text size="sm" c="dimmed" className="wb-tabular">
                   {run.trigger}
                   {run.debug ? " · debug" : ""}
                   {run.backfill_days ? ` · ${run.backfill_days}-day backfill` : ""}
@@ -57,9 +79,17 @@ export function RunPage() {
               </Group>
             </Stack>
             {run.log_url && (
-              <Anchor size="sm" href={run.log_url} target="_blank" rel="noreferrer">
+              <Button
+                size="xs"
+                variant="default"
+                component="a"
+                href={run.log_url}
+                target="_blank"
+                rel="noreferrer"
+                rightSection={<IconExternalLink size={14} stroke={1.9} />}
+              >
                 GitHub Actions run
-              </Anchor>
+              </Button>
             )}
           </Group>
 
@@ -69,12 +99,20 @@ export function RunPage() {
             </Alert>
           )}
 
+          {Object.keys(run.counts).length > 0 && (
+            <Group gap="sm" wrap="wrap">
+              {Object.entries(run.counts).map(([k, v]) => (
+                <StatTile key={k} label={COUNT_LABEL[k] ?? k} value={v} />
+              ))}
+            </Group>
+          )}
+
           {Object.keys(run.sources).length > 0 && (
-            <Paper withBorder p="md">
-              <Title order={4} mb="xs">
+            <Paper p="md" radius="md" className="wb-card">
+              <Title order={4} mb="sm">
                 Sources
               </Title>
-              <Table>
+              <Table highlightOnHover>
                 <Table.Tbody>
                   {Object.entries(run.sources).map(([name, s]) => (
                     <Table.Tr key={name}>
@@ -91,6 +129,7 @@ export function RunPage() {
                       <Table.Td>
                         <Text
                           size="sm"
+                          className="wb-tabular"
                           {...(s.state === "ok" ? { c: "dimmed" } : {})}
                           style={{ wordBreak: "break-word" }}
                         >
@@ -104,29 +143,16 @@ export function RunPage() {
             </Paper>
           )}
 
-          {Object.keys(run.counts).length > 0 && (
-            <Group gap="lg">
-              {Object.entries(run.counts).map(([k, v]) => (
-                <Stack key={k} gap={0}>
-                  <Text size="xs" c="dimmed">
-                    {COUNT_LABEL[k] ?? k}
-                  </Text>
-                  <Text fw={600}>{v.toLocaleString()}</Text>
-                </Stack>
-              ))}
-            </Group>
-          )}
-
-          <Paper withBorder p="md">
-            <Group justify="space-between" mb="xs">
+          <Paper p="md" radius="md" className="wb-card">
+            <Group justify="space-between" mb="sm" wrap="wrap" gap="xs">
               <Title order={4}>Log</Title>
               <Text size="xs" c="dimmed">
-                Stages and problems only, in your own database. Times are UTC.
+                Stages and problems only, stored in your database. Times are UTC.
               </Text>
             </Group>
             {run.log ? (
               <ScrollArea.Autosize mah={520}>
-                <Code block style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                <Code block style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "0.8rem" }}>
                   {run.log}
                 </Code>
               </ScrollArea.Autosize>

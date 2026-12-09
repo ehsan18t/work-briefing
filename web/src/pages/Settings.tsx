@@ -29,7 +29,16 @@ import {
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
-import { IconPlus, IconTrash } from "@tabler/icons-react";
+import {
+  IconAdjustments,
+  IconCpu,
+  IconFolder,
+  IconPlugConnected,
+  IconPlus,
+  IconStack2,
+  IconTrash,
+  IconUser,
+} from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
@@ -50,17 +59,18 @@ const TIMEZONES = typeof Intl.supportedValuesOf === "function" ? Intl.supportedV
 
 function Section({ title, children, description }: { title: string; description?: string; children: ReactNode }) {
   return (
-    <Paper withBorder p="md">
-      <Stack gap="sm">
+    <Paper p="md" radius="md" className="wb-card">
+      <Stack gap="md">
         <div>
           <Title order={4}>{title}</Title>
           {description && (
-            <Text size="sm" c="dimmed">
+            <Text size="xs" c="dimmed" mt={2}>
               {description}
             </Text>
           )}
         </div>
-        {children}
+        <Divider color="var(--wb-border)" />
+        <Stack gap="sm">{children}</Stack>
       </Stack>
     </Paper>
   );
@@ -183,7 +193,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
       setVersion(d.version);
       form.setValues(d.settings);
       form.resetDirty(d.settings);
-      notifications.show({ color: "green", message: "Settings saved. They apply from the next refresh." });
+      notifications.show({ color: "teal", message: "Settings saved. They apply from the next refresh." });
       qc.invalidateQueries({ queryKey: ["me"] });
       qc.invalidateQueries({ queryKey: ["brief"] });
     },
@@ -202,11 +212,16 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
 
   const projectKeys = v.projects.map((p) => p.shorthand || p.name).filter(Boolean);
   const saveBar = (
-    <Group justify="flex-end">
-      <Button onClick={() => save.mutate()} loading={save.isPending}>
-        Save settings
-      </Button>
-    </Group>
+    <Paper px="md" py="xs" radius="md" className="wb-save-bar">
+      <Group justify="space-between" align="center">
+        <Text size="xs" c="dimmed">
+          Changes apply from the next refresh.
+        </Text>
+        <Button size="sm" onClick={() => save.mutate()} loading={save.isPending}>
+          Save settings
+        </Button>
+      </Group>
+    </Paper>
   );
 
   return (
@@ -253,7 +268,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               const siteStatusOpts = (host ? opts[`jira_status:${host}`] : undefined) ?? opts.jira_status ?? [];
               return (
                 // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their position
-                <Paper key={i} withBorder p="sm">
+                <Paper key={i} p="md" radius="md" className="wb-surface-subtle">
                   <Stack gap="xs">
                     <Group align="flex-end">
                       <TextInput label="Name" style={{ flex: 2 }} {...form.getInputProps(`projects.${i}.name`)} />
@@ -624,7 +639,7 @@ function Reveal({
         </Code>
         <CopyButton value={value}>
           {({ copied, copy }) => (
-            <Button onClick={copy} color={copied ? "green" : "indigo"}>
+            <Button onClick={copy} color={copied ? "teal" : "brand"}>
               {copied ? "Copied" : "Copy"}
             </Button>
           )}
@@ -652,7 +667,7 @@ function Connections() {
     mutationFn: () => api.saveRunner(repo, token),
     onSuccess: () => {
       setToken("");
-      notifications.show({ color: "green", message: "Runner repository connected." });
+      notifications.show({ color: "teal", message: "Runner repository connected." });
       done();
     },
     onError,
@@ -724,7 +739,7 @@ function Connections() {
         description="Read-only access to the sources you turned on. The website keeps the grant; refreshes get short-lived tokens."
       >
         <Group>
-          <Badge color={m.google.status === "connected" ? "green" : "orange"} variant="light">
+          <Badge color={m.google.status === "connected" ? "teal" : "orange"} variant="light">
             {m.google.status.replace("_", " ")}
           </Badge>
           {m.google.email && <Text size="sm">{m.google.email}</Text>}
@@ -753,7 +768,7 @@ function Connections() {
         </Anchor>
         {m.runner && (
           <Group>
-            <Badge color={m.runner.status === "ok" ? "green" : "orange"} variant="light">
+            <Badge color={m.runner.status === "ok" ? "teal" : "orange"} variant="light">
               {m.runner.status === "ok" ? "connected" : "reconnect"}
             </Badge>
             <Anchor href={`https://github.com/${m.runner.repo}/actions`} target="_blank" rel="noreferrer" size="sm">
@@ -868,19 +883,14 @@ function Connections() {
           <Code style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{m.mcp_url}</Code>
           <CopyButton value={m.mcp_url}>
             {({ copied, copy }) => (
-              <Button
-                size="xs"
-                variant={copied ? "filled" : "light"}
-                color={copied ? "green" : "indigo"}
-                onClick={copy}
-              >
+              <Button size="xs" variant={copied ? "filled" : "light"} color={copied ? "teal" : "brand"} onClick={copy}>
                 {copied ? "Copied" : "Copy URL"}
               </Button>
             )}
           </CopyButton>
         </Group>
         <Group gap="xs">
-          <Badge color={m.keys.bot_key_at ? "green" : "gray"} variant="light">
+          <Badge color={m.keys.bot_key_at ? "teal" : "gray"} variant="light">
             {m.keys.bot_key_at ? "on" : "off"}
           </Badge>
           <Text size="sm">
@@ -1043,18 +1053,36 @@ export function SettingsPage() {
   });
   const tab = search.tab ?? "profile";
   return (
-    <Stack maw={900}>
+    <Stack gap="md" maw={940}>
       <Title order={2}>Settings</Title>
-      <Tabs value={tab} onChange={(t) => navigate({ to: "/settings", search: { tab: t ?? "profile" } })} keepMounted>
+      <Tabs
+        value={tab}
+        onChange={(t) => navigate({ to: "/settings", search: { tab: t ?? "profile" } })}
+        keepMounted
+        variant="unstyled"
+        className="wb-tabs"
+      >
         <Tabs.List mb="md">
-          <Tabs.Tab value="profile">Profile</Tabs.Tab>
-          <Tabs.Tab value="projects">Projects</Tabs.Tab>
-          <Tabs.Tab value="sources">Sources</Tabs.Tab>
-          <Tabs.Tab value="model">Model</Tabs.Tab>
-          <Tabs.Tab value="brief">Brief</Tabs.Tab>
-          <Tabs.Tab value="connections">Connections</Tabs.Tab>
+          <Tabs.Tab value="profile" leftSection={<IconUser size={15} stroke={1.8} />}>
+            Profile
+          </Tabs.Tab>
+          <Tabs.Tab value="projects" leftSection={<IconFolder size={15} stroke={1.8} />}>
+            Projects
+          </Tabs.Tab>
+          <Tabs.Tab value="sources" leftSection={<IconStack2 size={15} stroke={1.8} />}>
+            Sources
+          </Tabs.Tab>
+          <Tabs.Tab value="model" leftSection={<IconCpu size={15} stroke={1.8} />}>
+            Model
+          </Tabs.Tab>
+          <Tabs.Tab value="brief" leftSection={<IconAdjustments size={15} stroke={1.8} />}>
+            Brief
+          </Tabs.Tab>
+          <Tabs.Tab value="connections" leftSection={<IconPlugConnected size={15} stroke={1.8} />}>
+            Connections
+          </Tabs.Tab>
         </Tabs.List>
-        {settings.isPending && <Loader />}
+        {settings.isPending && <Loader size="sm" />}
         {settings.error && <Alert color="red">{settings.error.message}</Alert>}
         {settings.data?.invalid && (
           <Alert color="red" title="Your saved settings could not be read">
@@ -1067,7 +1095,6 @@ export function SettingsPage() {
           <Connections />
         </Tabs.Panel>
       </Tabs>
-      <Divider />
     </Stack>
   );
 }

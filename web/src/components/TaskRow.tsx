@@ -1,7 +1,17 @@
 import { ActionIcon, Anchor, Badge, Checkbox, Group, Menu, Paper, Stack, Text, Tooltip } from "@mantine/core";
 import { DatePicker } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
-import { IconCalendarEvent, IconDots, IconExternalLink, IconFlag, IconFlagFilled } from "@tabler/icons-react";
+import {
+  IconCalendarEvent,
+  IconCheck,
+  IconClock,
+  IconDots,
+  IconExternalLink,
+  IconFlag,
+  IconFlagFilled,
+  IconFolder,
+  IconUser,
+} from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import dayjs from "dayjs";
@@ -54,6 +64,14 @@ function nextWeekday(targetDay: number): string {
   return today.add(diff, "day").format("YYYY-MM-DD");
 }
 
+function rowAccent(task: TaskView, closed: boolean): "urgent" | "high" | "followup" | undefined {
+  if (closed) return undefined;
+  if (task.priority === "urgent" || task.overdue) return "urgent";
+  if (task.kind === "review" && task.re_review) return "followup";
+  if (task.priority === "high") return "high";
+  return undefined;
+}
+
 export function TaskRow({
   task,
   showReason = true,
@@ -76,9 +94,18 @@ export function TaskRow({
   };
   const priMeta = task.priority ? PRIORITY_META[task.priority] : null;
   const originTag = !task.source_id ? ORIGIN_LABEL[task.origin] : "";
+  const accent = rowAccent(task, closed);
 
   return (
-    <Paper withBorder p="sm" radius="md">
+    <Paper
+      px="sm"
+      py={10}
+      pl={accent ? 14 : "sm"}
+      radius="md"
+      className="wb-row"
+      data-closed={closed ? "true" : undefined}
+    >
+      {accent && <span className="wb-row-accent" data-accent={accent} aria-hidden="true" />}
       <Group wrap="nowrap" align="flex-start" gap="sm">
         <Checkbox
           mt={2}
@@ -87,24 +114,22 @@ export function TaskRow({
           disabled={status.isPending}
           onChange={() => status.mutate({ task, action: closed ? "reopen" : "complete" })}
         />
-        <Stack gap={4} style={{ flex: 1, minWidth: 0 }}>
-          <Group gap={6} wrap="wrap">
+        <Stack gap={5} style={{ flex: 1, minWidth: 0 }}>
+          <Group gap={6} wrap="wrap" align="center">
             <Anchor
               component="button"
-              fw={600}
-              c="var(--mantine-color-text)"
+              className="wb-row-title"
               td={closed ? "line-through" : undefined}
               onClick={() => navigate({ to: "/tasks", search: { id: task.id } })}
-              style={{ textAlign: "left" }}
             >
               {task.title}
             </Anchor>
             {task.kind === "review" && task.re_review && (
-              <Badge size="xs" color="teal" variant="filled">
+              <Badge size="xs" color="teal" variant="light">
                 Follow-up
               </Badge>
             )}
-            {priMeta && (
+            {priMeta && task.priority !== "medium" && (
               <Badge
                 size="xs"
                 color={priMeta.color}
@@ -112,21 +137,6 @@ export function TaskRow({
                 title={task.source_priority ? `App priority (Jira: ${task.source_priority})` : "App priority"}
               >
                 {priMeta.label}
-              </Badge>
-            )}
-            {showProject && task.project && task.project !== "General" && (
-              <Badge size="xs" variant="outline" color="gray">
-                {task.project}
-              </Badge>
-            )}
-            {originTag && (
-              <Badge size="xs" variant="dot" color="indigo">
-                {originTag}
-              </Badge>
-            )}
-            {KIND[task.kind] && !(task.kind === "review" && task.re_review) && (
-              <Badge size="xs" variant="light">
-                {KIND[task.kind]}
               </Badge>
             )}
             {!priMeta && task.source_priority === "Highest" && (
@@ -140,39 +150,76 @@ export function TaskRow({
               </Badge>
             ))}
           </Group>
-          <Group gap="xs" wrap="wrap">
+
+          <Group gap={8} wrap="wrap" align="center">
+            {showProject && task.project && task.project !== "General" && (
+              <Badge
+                size="xs"
+                variant="default"
+                color="gray"
+                leftSection={<IconFolder size={10} stroke={2} />}
+                styles={{ root: { fontWeight: 500 } }}
+              >
+                {task.project}
+              </Badge>
+            )}
+            {originTag && (
+              <Badge size="xs" variant="light" color="brand">
+                {originTag}
+              </Badge>
+            )}
+            {KIND[task.kind] && !(task.kind === "review" && task.re_review) && (
+              <Badge size="xs" variant="light" color="gray">
+                {KIND[task.kind]}
+              </Badge>
+            )}
             {showReason && task.reason && (
-              <Text size="sm" c={task.overdue ? "red" : "dimmed"}>
+              <Text size="xs" fw={task.overdue ? 600 : 400} c={task.overdue ? "red" : "dimmed"}>
                 {task.reason}
               </Text>
             )}
             {task.due_date && (
-              <Text size="sm" c="dimmed">
-                · due {day(task.due_date)}
-              </Text>
+              <Group gap={3} wrap="nowrap">
+                <IconClock size={12} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />
+                <Text size="xs" c={task.overdue ? "red" : "dimmed"} className="wb-tabular">
+                  Due {day(task.due_date)}
+                </Text>
+              </Group>
             )}
             {task.planned_date && (
-              <Text size="sm" c="indigo">
-                · planned {day(task.planned_date)}
-              </Text>
+              <Group gap={3} wrap="nowrap">
+                <IconCalendarEvent size={12} stroke={1.8} style={{ color: "var(--mantine-color-brand-5)" }} />
+                <Text size="xs" c="brand" fw={500} className="wb-tabular">
+                  {day(task.planned_date)}
+                </Text>
+              </Group>
             )}
             {task.requester && (
-              <Text size="sm" c="dimmed">
-                · {task.requester}
-              </Text>
+              <Group gap={3} wrap="nowrap">
+                <IconUser size={12} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />
+                <Text size="xs" c="dimmed">
+                  {task.requester}
+                </Text>
+              </Group>
             )}
-            <Text size="xs" c="dimmed">
+            <Text size="xs" c="dimmed" className="wb-mono" style={{ opacity: 0.7 }}>
               {task.id}
             </Text>
           </Group>
         </Stack>
-        <Group gap={2} wrap="nowrap">
+
+        <Group gap={2} wrap="nowrap" className="wb-row-actions">
           {!closed && (
             <Menu position="bottom-end" withinPortal>
               <Menu.Target>
                 <Tooltip label={priMeta ? `Priority: ${priMeta.label}` : "Set priority"}>
-                  <ActionIcon variant="subtle" color={priMeta ? priMeta.color : "gray"} aria-label="Set priority">
-                    {priMeta ? <IconFlagFilled size={17} /> : <IconFlag size={17} />}
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color={priMeta ? priMeta.color : "gray"}
+                    aria-label="Set priority"
+                  >
+                    {priMeta ? <IconFlagFilled size={15} /> : <IconFlag size={15} stroke={1.8} />}
                   </ActionIcon>
                 </Tooltip>
               </Menu.Target>
@@ -184,12 +231,13 @@ export function TaskRow({
                   return (
                     <Menu.Item
                       key={lvl}
+                      leftSection={<IconFlagFilled size={13} />}
+                      rightSection={active ? <IconCheck size={14} /> : undefined}
                       {...(meta?.color ? { color: meta.color } : {})}
-                      {...(active ? { fw: 700 } : {})}
+                      {...(active ? { fw: 600 } : {})}
                       onClick={() => setPriority(lvl)}
                     >
                       {meta?.label ?? lvl}
-                      {active ? " ✓" : ""}
                     </Menu.Item>
                   );
                 })}
@@ -205,23 +253,30 @@ export function TaskRow({
           {task.link && (
             <Tooltip label="Open source">
               <ActionIcon
+                size="sm"
                 variant="subtle"
+                color="gray"
                 component="a"
                 href={task.link}
                 target="_blank"
                 rel="noreferrer"
                 aria-label="Open source"
               >
-                <IconExternalLink size={18} />
+                <IconExternalLink size={16} stroke={1.8} />
               </ActionIcon>
             </Tooltip>
           )}
           {!closed && (
             <Menu opened={planOpen} onChange={setPlanOpen} position="bottom-end" withinPortal>
               <Menu.Target>
-                <Tooltip label="Schedule / defer">
-                  <ActionIcon variant="subtle" aria-label="Plan a day">
-                    <IconCalendarEvent size={18} />
+                <Tooltip label="Schedule or defer">
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color={task.planned_date ? "brand" : "gray"}
+                    aria-label="Plan a day"
+                  >
+                    <IconCalendarEvent size={16} stroke={1.8} />
                   </ActionIcon>
                 </Tooltip>
               </Menu.Target>
@@ -243,8 +298,8 @@ export function TaskRow({
           )}
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon variant="subtle" aria-label="More">
-                <IconDots size={18} />
+              <ActionIcon size="sm" variant="subtle" color="gray" aria-label="More">
+                <IconDots size={16} stroke={1.8} />
               </ActionIcon>
             </Menu.Target>
             <Menu.Dropdown>

@@ -31,7 +31,7 @@ export function meetingTime(start: string, end: string, tz: string, allDay: bool
 export const PRIORITY_META: Record<string, { label: string; color: string }> = {
   urgent: { label: "Urgent", color: "red" },
   high: { label: "High", color: "orange" },
-  medium: { label: "Medium", color: "blue" },
+  medium: { label: "Medium", color: "brand" },
   low: { label: "Low", color: "gray" },
 };
 
@@ -62,9 +62,9 @@ export const RUN_LABEL: Record<string, string> = {
 
 export const RUN_COLOR: Record<string, string> = {
   queued: "gray",
-  dispatched: "blue",
-  running: "blue",
-  succeeded: "green",
+  dispatched: "brand",
+  running: "brand",
+  succeeded: "teal",
   partial: "yellow",
   failed: "red",
   needs_update: "orange",
@@ -82,7 +82,7 @@ export const SOURCE_LABEL: Record<string, string> = {
 };
 
 export const SOURCE_STATE: Record<string, { label: string; color: string }> = {
-  ok: { label: "OK", color: "green" },
+  ok: { label: "OK", color: "teal" },
   off: { label: "Off", color: "gray" },
   failed: { label: "Failed", color: "red" },
   needs_reconnection: { label: "Reconnect", color: "orange" },

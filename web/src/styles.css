@@ -1,0 +1,336 @@
+/* Global design tokens, surfaces, and subtle interactive polish. */
+
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background-color: var(--wb-canvas);
+  color: var(--mantine-color-text);
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
+}
+
+/* Crisp heading tracking and tabular numerals */
+h1,
+h2,
+h3,
+h4,
+.mantine-Title-root {
+  letter-spacing: -0.02em;
+}
+
+.wb-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-mono {
+  font-family: var(--wb-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* App shell surfaces */
+.wb-header {
+  background-color: var(--wb-header-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--wb-border);
+}
+
+.wb-sidebar {
+  background-color: var(--wb-sidebar-bg);
+  border-right: 1px solid var(--wb-border);
+}
+
+.wb-main {
+  background-color: var(--wb-canvas);
+  min-height: 100vh;
+}
+
+/* Brand mark */
+.wb-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--mantine-color-brand-5), var(--mantine-color-brand-7));
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(41, 87, 229, 0.32);
+  flex-shrink: 0;
+}
+
+.wb-brand-mark-lg {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+}
+
+/* Standard elevated card */
+.wb-card {
+  background-color: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  box-shadow: var(--wb-row-shadow);
+}
+
+/* Subtle nested / callout surface */
+.wb-surface-subtle {
+  background-color: var(--wb-surface-subtle);
+  border: 1px solid var(--wb-border);
+}
+
+/* Interactive task / note row */
+.wb-row {
+  position: relative;
+  background-color: var(--wb-surface);
+  border: 1px solid var(--wb-border);
+  box-shadow: var(--wb-row-shadow);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.wb-row:hover {
+  background-color: var(--wb-surface-hover);
+  border-color: var(--wb-border-strong);
+  box-shadow: var(--wb-row-shadow-hover);
+}
+
+.wb-row[data-closed="true"] {
+  opacity: 0.72;
+}
+
+.wb-row[data-closed="true"]:hover {
+  opacity: 0.92;
+}
+
+/* Left accent indicator for priority / follow-up rows */
+.wb-row-accent {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+}
+
+.wb-row-accent[data-accent="urgent"] {
+  background-color: var(--mantine-color-red-5);
+}
+
+.wb-row-accent[data-accent="high"] {
+  background-color: var(--mantine-color-orange-5);
+}
+
+.wb-row-accent[data-accent="followup"] {
+  background-color: var(--mantine-color-teal-5);
+}
+
+/* Calm action cluster that brightens on hover or focus */
+.wb-row-actions {
+  opacity: 0.58;
+  transition: opacity 140ms ease;
+}
+
+.wb-row:hover .wb-row-actions,
+.wb-row:focus-within .wb-row-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .wb-row-actions {
+    opacity: 1;
+  }
+}
+
+/* Task title button inside row */
+.wb-row-title {
+  color: var(--mantine-color-text);
+  font-weight: 500;
+  font-size: 0.915rem;
+  line-height: 1.4;
+  text-align: left;
+  text-decoration: none;
+  transition: color 120ms ease;
+}
+
+.wb-row-title:hover {
+  color: var(--mantine-color-brand-5);
+  text-decoration: none;
+}
+
+[data-mantine-color-scheme="light"] .wb-row-title:hover {
+  color: var(--mantine-color-brand-6);
+}
+
+/* Clean pill tabs */
+.wb-tabs .mantine-Tabs-list {
+  gap: 4px;
+  border-bottom: 1px solid var(--wb-border);
+  padding-bottom: 10px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+}
+
+.wb-tabs .mantine-Tabs-list::-webkit-scrollbar {
+  display: none;
+}
+
+.wb-tabs .mantine-Tabs-tab {
+  font-weight: 500;
+  font-size: 0.84rem;
+  padding: 6px 11px;
+  border-radius: var(--mantine-radius-md);
+  color: var(--wb-text-muted);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+  white-space: nowrap;
+}
+
+.wb-tabs .mantine-Tabs-tab:hover {
+  background-color: var(--wb-surface-subtle);
+  color: var(--mantine-color-text);
+}
+
+.wb-tabs .mantine-Tabs-tab[data-active] {
+  background-color: var(--wb-accent-soft);
+  color: var(--mantine-color-brand-6);
+  font-weight: 600;
+}
+
+[data-mantine-color-scheme="dark"] .wb-tabs .mantine-Tabs-tab[data-active] {
+  color: var(--mantine-color-brand-3);
+}
+
+/* Refined Accordion items */
+.mantine-Accordion-item {
+  background-color: var(--wb-surface);
+  border-color: var(--wb-border);
+}
+
+.mantine-Accordion-control:hover {
+  background-color: var(--wb-surface-hover);
+}
+
+/* Refined Inputs & Selects */
+.mantine-Input-input {
+  background-color: var(--wb-surface);
+  border-color: var(--wb-border-strong);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.mantine-Input-input:focus,
+.mantine-Input-input:focus-within {
+  border-color: var(--mantine-color-brand-5);
+  box-shadow: 0 0 0 3px var(--wb-accent-soft);
+}
+
+/* SegmentedControl polish */
+.mantine-SegmentedControl-root {
+  background-color: var(--wb-surface-subtle);
+  border: 1px solid var(--wb-border);
+  padding: 2px;
+}
+
+.mantine-SegmentedControl-indicator {
+  background-color: var(--wb-surface);
+  box-shadow: var(--wb-row-shadow);
+}
+
+/* Drawer & Modal surfaces */
+.mantine-Drawer-content,
+.mantine-Modal-content {
+  background-color: var(--wb-surface);
+}
+
+.mantine-Drawer-header,
+.mantine-Modal-header {
+  background-color: var(--wb-surface);
+  border-bottom: 1px solid var(--wb-border);
+}
+
+/* Menu dropdowns */
+.mantine-Menu-dropdown {
+  background-color: var(--wb-surface);
+  border-color: var(--wb-border-strong);
+}
+
+/* Code blocks */
+.mantine-Code-root {
+  background-color: var(--wb-code-bg);
+  font-family: var(--wb-font-mono);
+}
+
+/* Table row hover & border */
+.mantine-Table-tr {
+  border-color: var(--wb-border);
+}
+
+/* Live pulsing status dot for active runs */
+@keyframes wb-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.wb-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.wb-live-dot[data-active="true"] {
+  animation: wb-pulse 1.5s ease-in-out infinite;
+}
+
+/* Sign-in backdrop */
+.wb-signin-bg {
+  min-height: 100vh;
+  background: radial-gradient(circle at 50% 0%, var(--wb-accent-soft), transparent 58%), var(--wb-canvas);
+}
+
+/* Meeting row hover */
+.wb-meeting-row {
+  border-radius: var(--mantine-radius-sm);
+  padding: 6px 8px;
+  transition: background-color 120ms ease;
+}
+
+.wb-meeting-row:hover {
+  background-color: var(--wb-surface-subtle);
+}
+
+/* Empty state */
+.wb-empty {
+  background-color: var(--wb-surface-subtle);
+  border: 1px dashed var(--wb-border-strong);
+}
+
+/* Sticky settings save bar */
+.wb-save-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 20;
+  background-color: var(--wb-header-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--wb-border-strong);
+  box-shadow: var(--mantine-shadow-md);
+}
