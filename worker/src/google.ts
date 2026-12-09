@@ -223,11 +223,17 @@ export async function options(env: Env, ws: Db, user: User, kind: string, q: str
         const name = String(s.displayName ?? "").trim();
         const id = String(s.name ?? "");
         const isGroup = s.spaceType === "GROUP_CHAT";
-        if (!name && !id) continue;
-        const shortId = id.split("/").pop() ?? id;
+        // Skip Google Meet continuous meeting chats (always UNTHREADED_MESSAGES spaces),
+        // unnamed ad-hoc group chats, and 1-person notification bot group chats.
+        if (!name || !id) continue;
+        if (s.spaceThreadingState === "UNTHREADED_MESSAGES") continue;
+        const mc = (s.membershipCount as Record<string, unknown> | undefined) ?? {};
+        const humans = Number(mc.joinedDirectHumanUserCount ?? 0);
+        const groups = Number(mc.joinedGroupCount ?? 0);
+        if (isGroup && humans <= 1 && groups === 0) continue;
         out.push({
-          value: name || id,
-          label: name ? `${name} (${isGroup ? "Group chat" : "Space"})` : `Group chat (${shortId})`,
+          value: name,
+          label: `${name} (${isGroup ? "Group chat" : "Space"})`,
           detail: id,
         });
       }

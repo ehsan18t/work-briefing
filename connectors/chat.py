@@ -313,6 +313,11 @@ def sync_chat(
     seen_users: dict[str, str] = {}
 
     for space in spaces:
+        # Google Meet continuous meeting chats are unthreaded SPACEs; skip them so
+        # substring allowlist rules never accidentally pull ephemeral meeting chats.
+        if space.get("spaceType") == "SPACE" and space.get("spaceThreadingState") == "UNTHREADED_MESSAGES":
+            stats["spaces_not_in_allowlist"] += 1
+            continue
         role = resolve_chat_role(
             chat_cfg,
             space_type=space.get("spaceType"),
