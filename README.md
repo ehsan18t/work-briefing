@@ -13,6 +13,7 @@ A free-tier hosted version runs the same engine with the laptop off: a website a
 * **[Runner setup (`docs/RUNNER_SETUP.md`)](docs/RUNNER_SETUP.md)**: fork, add secrets, connect the repository, refresh.
 * **[Cloud plan (`docs/CLOUD_IMPLEMENTATION_PLAN.md`)](docs/CLOUD_IMPLEMENTATION_PLAN.md)**: design, status and what still needs checking.
 * **[Decision log (`docs/DECISIONS.md`)](docs/DECISIONS.md)**: what was chosen on purpose and why, and the open findings. Check it before reporting something as a bug.
+* **[Processing the AI backlog by hand (`docs/MANUAL_AI.md`)](docs/MANUAL_AI.md)**: when the Gemini model is unavailable, process waiting items with an assistant such as Gemini CLI.
 
 | Part | Where | Checks |
 | --- | --- | --- |

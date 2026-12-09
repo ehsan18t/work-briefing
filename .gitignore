@@ -21,3 +21,6 @@ node_modules/
 worker/src/migrations.gen.ts
 dist/
 .dev.vars
+
+# Manual AI processing (jobs/manual.py): private work data
+manual/

@@ -1,0 +1,165 @@
+"""Process the AI backlog by hand: you (or an assistant such as Gemini CLI) write the replies.
+
+The hosted job sends waiting items to the Gemini API. When that model is unavailable, this does
+the same work locally, one chunk at a time, with the same prompts, the same reply checks and the
+same safe write-back the runner uses.
+
+  python -m jobs.manual pull EMAIL        # copy the workspace to manual/ (refuses while a refresh runs)
+  python -m jobs.manual next              # write the next prompt to manual/prompt.txt
+  python -m jobs.manual apply REPLY.json  # check the reply and save its tasks locally
+  python -m jobs.manual status            # items still waiting
+  python -m jobs.manual push              # send the results to the workspace
+
+Needs the owner's .env (TURSO_API_TOKEN, TURSO_ORG). manual/ is git-ignored: it holds
+private work data, so delete it when done.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from jobs import snapshot
+from jobs.admin import Platform, control
+
+WORK = Path("manual")
+STATE = WORK / "state.json"
+LOCAL, BASE = WORK / "local.db", WORK / "base.db"
+PROMPT = WORK / "prompt.txt"
+ACTIVE = ("queued", "dispatched", "running")
+# Smaller than the hosted model's chunk, so each prompt is comfortable for an assistant.
+DEFAULT_TOKENS = 40_000
+
+
+def _state() -> dict[str, Any]:
+    if not STATE.exists():
+        sys.exit("Run `python -m jobs.manual pull EMAIL` first.")
+    return json.loads(STATE.read_text(encoding="utf-8"))
+
+
+def _remote(state: dict[str, Any]) -> Any:
+    return Platform().group_db(state["db_url"])
+
+
+def _no_active_run(ws: Any) -> None:
+    marks = ", ".join("?" for _ in ACTIVE)
+    if ws.execute(f"SELECT 1 FROM runs WHERE state IN ({marks}) LIMIT 1", ACTIVE):
+        sys.exit("A refresh is running for this workspace. Wait for it to finish (or cancel it), then try again.")
+
+
+def _open() -> tuple[Any, dict[str, Any], Any]:
+    from core.db import WorkspaceDB
+    from core.models import load_profile
+    from jobs.settings import build_config
+
+    state = _state()
+    config = build_config(state["settings"], WORK)
+    db = WorkspaceDB(LOCAL, WORK / "backups")
+    spec = load_profile(config)["briefing"]
+    return db, config, spec
+
+
+def _pending(db: Any) -> int:
+    summary = db.get_status_summary()
+    return sum(summary["unprocessed_raw"].values()) + summary["transcripts_by_status"].get("extracted", 0)
+
+
+def cmd_pull(args: argparse.Namespace) -> None:
+    from jobs.settings import validate
+
+    p = Platform()
+    rows = control(p).execute("SELECT db_url FROM users WHERE email = ?", (args.email.lower(),))
+    if not rows:
+        sys.exit(f"No user {args.email}.")
+    ws = p.group_db(rows[0]["db_url"])
+    _no_active_run(ws)
+    if WORK.exists() and LOCAL.exists() and not args.force:
+        sys.exit("manual/ already holds a pulled copy. Push it first, or pull again with --force to discard it.")
+    shutil.rmtree(WORK, ignore_errors=True)
+    WORK.mkdir()
+    snapshot.download(ws, LOCAL)
+    snapshot.copy(LOCAL, BASE)
+    settings = ws.execute("SELECT data_json FROM settings WHERE id = 1")
+    if not settings:
+        sys.exit("This workspace has no saved settings.")
+    clean = validate(json.loads(settings[0]["data_json"]), drop_unknown=True)
+    STATE.write_text(json.dumps({"db_url": rows[0]["db_url"], "settings": clean}), encoding="utf-8")
+    db, _config, _spec = _open()
+    print(f"Pulled. {_pending(db)} item(s) wait for the AI. Next: python -m jobs.manual next")
+
+
+def cmd_next(args: argparse.Namespace) -> None:
+    from app import chunk_budget
+    from core.extract import fit_chunk, get_batch
+    from core.groups import build_groups, estimate_tokens, next_chunk
+
+    db, config, spec = _open()
+    limit = min(args.tokens, spec.chunk_input)
+    chunk = next_chunk(build_groups(db), chunk_budget(db, config, spec), spec.chunk_output)
+    if chunk is None:
+        print("Nothing left to process. Next: python -m jobs.manual push")
+        return
+    batch_id, prompt = fit_chunk(db, config, chunk, limit=limit, count_tokens=estimate_tokens)
+    PROMPT.write_text(prompt, encoding="utf-8")
+    items = len(get_batch(db, batch_id))
+    print(f"Wrote {PROMPT} ({batch_id}: {items} item(s), about {estimate_tokens(prompt):,} tokens).")
+    print(f"{_pending(db)} item(s) wait in total. Reply with ONE JSON object as the prompt says, save it,")
+    print("then: python -m jobs.manual apply <reply file>")
+
+
+def cmd_apply(args: argparse.Namespace) -> None:
+    from app import print_report
+    from core.extract import PatchError, apply
+
+    db, config, _spec = _open()
+    text = Path(args.file).read_text(encoding="utf-8")
+    try:
+        report = apply(db, config, text, salvage=args.salvage)
+    except PatchError as exc:
+        print(f"Rejected, nothing saved. Fix the reply and apply it again:\n{exc}")
+        sys.exit(1)
+    print_report(report)
+    print(f"Saved locally. {_pending(db)} item(s) still wait. Next: python -m jobs.manual next")
+
+
+def cmd_status(_args: argparse.Namespace) -> None:
+    db, _config, _spec = _open()
+    print(f"{_pending(db)} item(s) wait for the AI.")
+
+
+def cmd_push(_args: argparse.Namespace) -> None:
+    state = _state()
+    ws = _remote(state)
+    _no_active_run(ws)
+    result = snapshot.write_back(ws, BASE, LOCAL)
+    print(f"Pushed: {result.changes} change(s), {sum(result.kept_remote.values())} website edit(s) kept.")
+    if result.renumbered:
+        print(f"Renumbered to avoid clashes: {result.renumbered}")
+    print("Done. Delete manual/ when you no longer need it: it holds private work data.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("pull")
+    p.add_argument("email")
+    p.add_argument("--force", action="store_true", help="Discard an earlier pulled copy that was not pushed.")
+    p.set_defaults(func=cmd_pull)
+    p = sub.add_parser("next")
+    p.add_argument("--tokens", type=int, default=DEFAULT_TOKENS, help="Prompt size limit.")
+    p.set_defaults(func=cmd_next)
+    p = sub.add_parser("apply")
+    p.add_argument("file")
+    p.add_argument("--salvage", action="store_true", help="Keep the valid part of a reply that has errors.")
+    p.set_defaults(func=cmd_apply)
+    sub.add_parser("status").set_defaults(func=cmd_status)
+    sub.add_parser("push").set_defaults(func=cmd_push)
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

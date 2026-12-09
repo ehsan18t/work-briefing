@@ -1150,3 +1150,63 @@ class AdminImport(unittest.TestCase):
         self.run_import()
         row = self.ws.execute("SELECT title, planned_date FROM tasks WHERE id = 'T-001'")[0]
         self.assertEqual((row["title"], row["planned_date"]), ("Imported task", "2026-12-15"))
+
+
+class ManualProcessing(unittest.TestCase):
+    """jobs.manual: the by-hand path for the AI backlog, against a fake workspace."""
+
+    def setUp(self):
+        from jobs import manual
+
+        self.manual = manual
+        self.tmp = Path(tempfile.mkdtemp())
+        self.remote = workspace(self.tmp)
+        add_task(self.remote, "T-001", "Review the plan")
+        self.remote.execute(
+            "INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, 'x')", (json.dumps(DEFAULTS),)
+        )
+        work = self.tmp / "manual"
+        self.patches = [
+            mock.patch.object(manual, "WORK", work),
+            mock.patch.object(manual, "STATE", work / "state.json"),
+            mock.patch.object(manual, "LOCAL", work / "local.db"),
+            mock.patch.object(manual, "BASE", work / "base.db"),
+            mock.patch.object(manual, "PROMPT", work / "prompt.txt"),
+            mock.patch.object(manual, "Platform", lambda: mock.Mock(group_db=lambda url: self.remote)),
+            mock.patch.object(manual, "control", lambda p: mock.Mock(execute=lambda *a: [{"db_url": "https://x"}])),
+        ]
+        for p in self.patches:
+            p.start()
+        self.addCleanup(mock.patch.stopall)
+
+    def call(self, name: str, **kw: Any) -> str:
+        out = io.StringIO()
+        with redirect_stdout(out):
+            getattr(self.manual, f"cmd_{name}")(mock.Mock(**kw))
+        return out.getvalue()
+
+    def test_pull_then_push_sends_local_changes_and_keeps_website_edits(self):
+        self.assertIn("wait for the AI", self.call("pull", email="me@example.com", force=False))
+        with closing(sqlite3.connect(self.manual.LOCAL)) as conn:
+            conn.execute("UPDATE tasks SET notes = 'from the manual run' WHERE id = 'T-001'")
+            conn.commit()
+        self.remote.execute("UPDATE tasks SET planned_date = '2026-12-11', revision = 2 WHERE id = 'T-001'")
+        self.assertIn("Pushed", self.call("push"))
+        row = self.remote.execute("SELECT notes, planned_date FROM tasks WHERE id = 'T-001'")[0]
+        self.assertEqual((row["notes"], row["planned_date"]), ("from the manual run", "2026-12-11"))
+
+    def test_refuses_while_a_refresh_runs_and_will_not_overwrite_an_unpushed_copy(self):
+        self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES ('r', 'web', 'running', 'x')")
+        with self.assertRaises(SystemExit):
+            self.call("pull", email="me@example.com", force=False)
+        self.remote.execute("UPDATE runs SET state = 'succeeded'")
+        self.call("pull", email="me@example.com", force=False)
+        with self.assertRaises(SystemExit):
+            self.call("pull", email="me@example.com", force=False)
+
+    def test_a_bad_reply_is_rejected_and_saves_nothing(self):
+        self.call("pull", email="me@example.com", force=False)
+        reply = self.tmp / "reply.json"
+        reply.write_text('{"oops": true}', encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.call("apply", file=str(reply), salvage=False)
