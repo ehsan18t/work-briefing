@@ -203,6 +203,7 @@ class Job:
         self.base = workdir / "base.db"
         self.ai_done = True
         self.initial_days = 0
+        self.discover_sources: dict[str, bool] | None = None
 
     def guard(self) -> tuple[str, list[Any]]:
         return (
@@ -322,6 +323,11 @@ class Job:
                     "state": "blocked",
                     "detail": f"The Jira site in Settings ({chosen or 'none'}) is not the runner's JIRA_SITE ({pinned}); the token was not sent.",
                 }
+        # Record discovery eligibility before empty-repos disables GitHub sync; Jira stays pinned to JIRA_SITE.
+        self.discover_sources = {
+            "github": bool(config["github"].get("enabled")),
+            "jira": bool(config["jira"].get("enabled")),
+        }
         if config["github"].get("enabled") and not config["github"].get("repos"):
             config["github"]["enabled"] = False
             self.sources["github"] = {"state": "not_configured", "detail": "Choose repositories on the website."}
@@ -344,16 +350,21 @@ class Job:
             self.log.event(run=self.run_id, stage="sync", source=name, state=info["state"])
 
     def save_discovered(self, config: dict[str, Any]) -> None:
-        from jobs.discover import discover
+        from jobs.discover import KINDS, discover
 
-        from jobs.discover import KINDS
-
-        found = discover(config)
+        enabled = self.discover_sources or {
+            source: bool((config.get(source) or {}).get("enabled")) for source in KINDS
+        }
+        discover_config = {
+            **config,
+            **{source: {**(config.get(source) or {}), "enabled": enabled.get(source, False)} for source in KINDS},
+        }
+        found = discover(discover_config)
         stmts: list[tuple[str, list[Any]]] = []
         now = utc_now()
         # A source that is off, or has lost its token, offers nothing.
         for source, kinds in KINDS.items():
-            if not config[source].get("enabled"):
+            if not enabled.get(source, False):
                 stmts += [("DELETE FROM discovered_options WHERE kind = ?", [k]) for k in kinds]
         for kind, values in found.items():
             for value, label in values[:500]:

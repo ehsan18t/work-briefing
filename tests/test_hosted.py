@@ -766,6 +766,29 @@ class Discovery(unittest.TestCase):
                 mock.patch.object(discover, "jira_options", side_effect=AssertionError("called")):
             self.assertEqual(discover.discover(self.config(False, False)), {})
 
+    def test_github_with_no_repos_chosen_still_discovers_repos(self):
+        from jobs import discover
+
+        settings = validate({
+            "user": {**DEFAULTS["user"], "name": "Test User", "email": "test@example.com"},
+            "github": {**DEFAULTS["github"], "enabled": True, "repos": []},
+            "jira": {**DEFAULTS["jira"], "enabled": True, "base_url": "https://evil.example.com"},
+        })
+        config = build_config(settings, "/tmp/w")
+        job = refresh.Job(self.remote, "r1", 1, refresh.Log(False, io.StringIO()), Path(tempfile.mkdtemp()))
+        env = {"GITHUB_TOKEN": "gh", "JIRA_API_TOKEN": "jt", "JIRA_SITE": "https://acme.atlassian.net"}
+        with mock.patch.dict("os.environ", env):
+            job.mark_unconfigured(config)
+            self.assertFalse(config["github"]["enabled"])
+            self.assertEqual(job.sources["github"]["state"], "not_configured")
+            self.assertEqual(job.sources["jira"]["state"], "blocked")
+            with mock.patch.object(discover, "github_repos", return_value=[("acme/web", "Main app")]), \
+                    mock.patch.object(discover, "jira_options", side_effect=AssertionError("blocked jira called")):
+                job.save_discovered(config)
+        got = {(r["kind"], r["value"]) for r in self.remote.execute("SELECT kind, value FROM discovered_options")}
+        self.assertIn(("github_repo", "acme/web"), got)
+        self.assertNotIn(("jira_project", "OLD"), got)
+
 
 class AdminImport(unittest.TestCase):
     def setUp(self):
