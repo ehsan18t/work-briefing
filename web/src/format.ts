@@ -21,7 +21,7 @@ export function meetingTime(start: string, end: string, tz: string, allDay: bool
       hour12: true,
     });
     const s = fmt.format(new Date(start));
-    if (end && end.length > 10) return `${s} – ${fmt.format(new Date(end))}`;
+    if (end && end.length > 10) return `${s} - ${fmt.format(new Date(end))}`;
     return s;
   } catch {
     return dayjs(start).format("HH:mm");

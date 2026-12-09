@@ -637,15 +637,15 @@ export function TodayPage() {
                       title="Now & follow-ups"
                       badgeColor="red"
                       tasks={buckets.focusNow}
-                      subtitle="Overdue, urgent, due soon, or follow-up PR reviews"
+                      subtitle="Overdue, urgent, due soon, or follow-up reviews"
                     />
                     <TaskSection
-                      title="Direct asks (untracked)"
+                      title="Direct asks"
                       badgeColor="indigo"
                       tasks={buckets.directToday}
-                      subtitle="From Chat, Email or Meetings — not linked to Jira or GitHub"
+                      subtitle="From Chat, Email, or Meetings (not in Jira or GitHub)"
                     />
-                    <TaskSection title="Today — tracked" badgeColor="blue" tasks={buckets.trackedToday} />
+                    <TaskSection title="Today (tracked)" badgeColor="blue" tasks={buckets.trackedToday} />
                     {buckets.weekItems.length > 0 && (
                       <Accordion
                         variant="separated"
@@ -707,10 +707,10 @@ export function TodayPage() {
                 ) : (
                   <>
                     <TaskSection
-                      title="Follow-up reviews (highest priority)"
+                      title="Follow-up reviews"
                       badgeColor="teal"
                       tasks={buckets.followUpReviews}
-                      subtitle="PRs you already reviewed once — quick wins to unblock merge"
+                      subtitle="PRs you already reviewed once"
                     />
                     {buckets.firstTimeReviews.length > 0 && (
                       <Stack gap="xs">
@@ -786,13 +786,13 @@ export function TodayPage() {
                       title="Still relevant?"
                       badgeColor="yellow"
                       tasks={buckets.staleItems}
-                      subtitle="Quiet or possibly finished — confirm, complete or drop"
+                      subtitle="Quiet or possibly finished"
                     />
                     <TaskSection
                       title="Later & deferred"
                       badgeColor="gray"
                       tasks={buckets.laterItems}
-                      subtitle="Low priority, future-planned, or undated backlog"
+                      subtitle="Low priority, scheduled later, or undated"
                     />
                   </>
                 )}
@@ -864,10 +864,10 @@ const NOTE_SECTIONS: { type: NoteType; title: string; help: string }[] = [
   {
     type: "info",
     title: "Info",
-    help: "Worth keeping up with. Check off once handled — stays in Completed for 30 days.",
+    help: "Check off when handled. Stays in Completed for 30 days.",
   },
-  { type: "announcement", title: "Worth knowing", help: "Recent decisions and changes." },
-  { type: "learning", title: "Learning", help: "Shared articles, videos and tools." },
+  { type: "announcement", title: "Worth knowing", help: "Decisions and team updates." },
+  { type: "learning", title: "Learning", help: "Shared links, docs, and tools." },
 ];
 
 const CLOSED_NOTE_TYPE_LABEL: Record<ClosedNoteView["type"], string> = {
