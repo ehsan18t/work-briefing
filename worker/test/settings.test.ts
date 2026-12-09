@@ -33,3 +33,12 @@ test("Google scopes follow the enabled sources", () => {
   assert.ok(!scopes.includes("https://www.googleapis.com/auth/gmail.readonly"));
   assert.ok(scopes.includes("https://www.googleapis.com/auth/calendar.readonly"));
 });
+
+test("timezone validation matches Python ZoneInfo", () => {
+  for (const ok of ["Asia/Dhaka", "UTC", "GMT", "US/Eastern", "Etc/GMT-6"]) {
+    assert.equal(validate({ user: { timezone: ok } }).user.timezone, ok);
+  }
+  for (const bad of ["+05:30", "PST", "asia/dhaka", "Mars/Base"]) {
+    assert.throws(() => validate({ user: { timezone: bad } }), SettingsError, bad);
+  }
+});

@@ -128,6 +128,13 @@ class Settings(unittest.TestCase):
         self.assertNotIn("https://www.googleapis.com/auth/gmail.readonly", scopes)
         self.assertIn("https://www.googleapis.com/auth/calendar.readonly", scopes)
 
+    def test_timezone_validation_matches_worker(self):
+        for ok in ("Asia/Dhaka", "UTC", "GMT", "US/Eastern", "Etc/GMT-6"):
+            self.assertEqual(validate({"user": {"timezone": ok}})["user"]["timezone"], ok)
+        for bad in ("+05:30", "PST", "asia/dhaka", "Mars/Base"):
+            with self.subTest(tz=bad), self.assertRaises(SettingsError):
+                validate({"user": {"timezone": bad}})
+
 
 class Snapshot(unittest.TestCase):
     def setUp(self):

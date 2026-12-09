@@ -19,7 +19,7 @@ A full backfill writes far more than a normal refresh: it splits its write into 
 | [V-01](#v-01) | P1 | Write-back | A runner task can overwrite a task just added on the website or by the bot | Fixed |
 | [V-02/26](#v-0226) | P1 | Write-back | A retry after a partial write duplicates tasks | Fixed |
 | [IMP-01](#imp-01) | P1 (admin only) | Import | Import into a populated workspace overwrites unrelated tasks | Fixed |
-| [V-03](#v-03) | P2 | Settings | The website accepts timezones the runner rejects | Open |
+| [V-03](#v-03) | P2 | Settings | The website accepts timezones the runner rejects | Fixed |
 | [V-06/07](#v-0607) | P2 | Public logs | Some runner output and errors escape quiet mode | Fixed |
 | [V-08](#v-08) | P2 | Snapshot | A task added during the download makes the refresh fail | Fixed |
 | [V-10](#v-10) | P2 | Discovery | GitHub with no repositories chosen can never list any | Fixed |
@@ -396,3 +396,4 @@ Add a line for each change: date, IDs, commit, and anything a later reader needs
 | 2026-12-09 | V-13 | this commit | Stop `extract_pending_transcripts` on model `RuntimeError` (keep skipping `TranscriptError`), and catch `chunk_budget` `ValueError` in `Job.extract` as a partial run with synced data kept. |
 | 2026-12-09 | V-11 | this commit | Count unprocessed raw items and unbundled extracted transcripts in `Job.pending`, and mark AI `partial` when any remain after normal extraction. |
 | 2026-12-09 | V-06/07 | this commit | Wrap the entire `refresh.main` in nestable quiet-mode redirection (`os.devnull`) and a top-level `try` that logs only the error category. |
+| 2026-12-09 | V-03 | this commit | Require canonical IANA timezone names (`UTC`, `GMT`, or `Area/Location`) in `worker/src/settings.ts` to match Python `ZoneInfo`, with shared tests in both suites. |

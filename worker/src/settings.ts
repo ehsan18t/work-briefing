@@ -45,9 +45,14 @@ function int(v: unknown, r: Rule, at: string): number {
   return v;
 }
 
+const IANA_TZ = /^(UTC|GMT|[A-Za-z_][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+)$/;
+
 export function validTimezone(tz: string): boolean {
+  if (!IANA_TZ.test(tz)) return false;
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    const canonical = new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
+    // Python's ZoneInfo is case-sensitive on IANA names (e.g. rejects "asia/dhaka").
+    if (canonical.toLowerCase() === tz.toLowerCase() && canonical !== tz) return false;
     return true;
   } catch {
     return false;
