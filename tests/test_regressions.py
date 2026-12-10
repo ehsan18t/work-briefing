@@ -702,6 +702,78 @@ class IngestionAndPromptFixes(Base):
         drive_only = _describe_doc("doc789", "Design Review", modified_time="2026-12-07T14:05:00Z")
         self.assertEqual(drive_only, '[2026-12-07 14:05] "Design Review" (doc789)')
 
+    def test_late_shared_and_multi_attachment_transcripts_are_synced(self):
+        from googleapiclient.errors import HttpError
+        from connectors.drive import DOC_MIME, sync_drive_transcripts
+
+        now = datetime.now(timezone.utc)
+        last_sync = (now - timedelta(hours=2)).replace(microsecond=0).isoformat()
+        self.db.set_sync_value("last_sync_drive", last_sync)
+
+        late_mtime = (now - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        already_mtime = (now - timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ancient_mtime = (now - timedelta(days=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        self.db.upsert_transcript("doc_already", "Standup - already saved", already_mtime, "existing notes " * 15)
+
+        files_by_id = {
+            "doc_late": {"id": "doc_late", "name": "Standup - Notes by Gemini", "mimeType": DOC_MIME, "modifiedTime": late_mtime, "trashed": False},
+            "doc_already": {"id": "doc_already", "name": "Standup - already saved", "mimeType": DOC_MIME, "modifiedTime": already_mtime, "trashed": False},
+            "doc_ancient": {"id": "doc_ancient", "name": "Old series notes", "mimeType": DOC_MIME, "modifiedTime": ancient_mtime, "trashed": False},
+        }
+        exported: list[str] = []
+
+        class _Exec:
+            def __init__(self, fn):
+                self._fn = fn
+            def execute(self):
+                return self._fn()
+
+        class _Files:
+            def list(self, **_kwargs):
+                return _Exec(lambda: {"files": [files_by_id["doc_already"]]})
+
+            def get(self, fileId, **_kwargs):
+                def _run():
+                    if fileId == "doc_missing":
+                        raise HttpError(SimpleNamespace(status=404, reason="Not Found"), b"not found")
+                    return files_by_id[fileId]
+                return _Exec(_run)
+
+            def export(self, fileId, **_kwargs):
+                def _run():
+                    exported.append(fileId)
+                    return ("Substantive meeting discussion about launch tasks and owners. " * 4).encode("utf-8")
+                return _Exec(_run)
+
+        drive_svc = SimpleNamespace(files=lambda: _Files())
+        cfg = {
+            **self.config,
+            "drive_transcripts": {
+                "enabled": True,
+                "include_calendar_attachments": True,
+                "folder_ids": [],
+                "title_keywords": ["Notes by Gemini"],
+                "exclude_title_keywords": [],
+                "min_substantive_chars": 80,
+            },
+            "storage": {**self.config.get("storage", {}), "transcripts_dir": str(self.root / "transcripts")},
+        }
+        cal_meta = {
+            "doc_missing": {"event_title": "ENS standup", "doc_title": "Notes - ENS standup", "event_start": late_mtime},
+            "doc_late": {"event_title": "ENS standup", "doc_title": "Notes by Gemini", "event_start": late_mtime},
+            "doc_ancient": {"event_title": "ENS standup", "doc_title": "Old series notes", "event_start": late_mtime},
+        }
+        with mock.patch("builtins.print"):
+            stats = sync_drive_transcripts(drive_svc, None, self.db, cfg, calendar_doc_meta=cal_meta)
+
+        self.assertEqual(exported, ["doc_late"])
+        self.assertEqual(stats["inserted"], 1)
+        self.assertEqual(stats["unchanged"], 1)
+        self.assertEqual(stats["inaccessible"], 1)
+        self.assertEqual(self.db.get_transcript_modified_time("doc_late"), late_mtime)
+        self.assertIsNone(self.db.get_transcript_modified_time("doc_ancient"))
+
 
 del Base
 

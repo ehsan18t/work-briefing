@@ -325,6 +325,7 @@ def sync_drive_transcripts(
         }
 
     now = datetime.now(timezone.utc)
+    explicit_since = since_dt is not None
     if since_dt is None:
         saved = db.get_sync_value("last_sync_drive")
         since_dt = (
@@ -332,8 +333,17 @@ def sync_drive_transcripts(
             if saved
             else now - timedelta(days=7)
         )
+    else:
+        saved = None
 
     since_iso = since_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Sharing a Drive doc does not always update modifiedTime; on incremental runs,
+    # look back 14 days for docs not yet saved in transcripts (unchanged docs skip export locally).
+    if not explicit_since and saved:
+        catchup_dt = min(since_dt, now - timedelta(days=14))
+        catchup_iso = catchup_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    else:
+        catchup_iso = since_iso
     excluded_titles: list[str] = list(cfg.get("exclude_title_keywords") or [])
     min_chars = int(cfg.get("min_substantive_chars", 80))
     transcripts_dir = config.get("storage", {}).get("transcripts_dir", "data/transcripts")
@@ -374,7 +384,7 @@ def sync_drive_transcripts(
         if fid:
             _query_drive(
                 f"'{fid}' in parents and mimeType = '{DOC_MIME}' "
-                f"and trashed = false and modifiedTime >= '{since_iso}'"
+                f"and trashed = false and modifiedTime >= '{catchup_iso}'"
             )
 
     keywords = [str(k).strip() for k in (cfg.get("title_keywords") or []) if str(k).strip()]
@@ -384,7 +394,7 @@ def sync_drive_transcripts(
         )
         _query_drive(
             f"({kw_expr}) and mimeType = '{DOC_MIME}' "
-            f"and trashed = false and modifiedTime >= '{since_iso}'"
+            f"and trashed = false and modifiedTime >= '{catchup_iso}'"
         )
 
     if cfg.get("include_calendar_attachments", True) and calendar_doc_meta:
@@ -410,10 +420,15 @@ def sync_drive_transcripts(
                     cost=1,
                     label="drive",
                 )
+                mtime = meta.get("modifiedTime", "")
+                recently_modified = mtime >= since_iso
+                late_shared_missing = (
+                    db.get_transcript_modified_time(doc_id) is None and mtime >= catchup_iso
+                )
                 if (
                     not meta.get("trashed")
                     and meta.get("mimeType") == DOC_MIME
-                    and meta.get("modifiedTime", "") >= since_iso
+                    and (recently_modified or late_shared_missing)
                 ):
                     candidates[doc_id] = meta
             except HttpError as exc:
