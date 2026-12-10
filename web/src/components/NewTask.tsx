@@ -40,8 +40,9 @@ export function NewTask() {
 
   return (
     <>
-      <Button leftSection={<IconPlus size={18} stroke={2} />} onClick={open}>
-        New task
+      <Button className="wb-global-add" aria-label="New task" onClick={open}>
+        <IconPlus size={17} stroke={2} />
+        <span>New task</span>
       </Button>
       <Modal
         opened={opened}

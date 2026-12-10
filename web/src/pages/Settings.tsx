@@ -28,17 +28,9 @@ import {
   Title,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
+import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import {
-  IconAdjustments,
-  IconCpu,
-  IconFolder,
-  IconPlugConnected,
-  IconPlus,
-  IconStack2,
-  IconTrash,
-  IconUser,
-} from "@tabler/icons-react";
+import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
@@ -60,20 +52,19 @@ const TIMEZONES = typeof Intl.supportedValuesOf === "function" ? Intl.supportedV
 
 function Section({ title, children, description }: { title: string; description?: string; children: ReactNode }) {
   return (
-    <Paper component="section" className="wb-card wb-settings-section">
+    <section className="wb-settings-section">
       <Stack gap="md">
         <div>
-          <Title order={3}>{title}</Title>
+          <Title order={2}>{title}</Title>
           {description && (
             <Text size="sm" c="dimmed" mt={4}>
               {description}
             </Text>
           )}
         </div>
-        <Divider color="var(--wb-border)" />
         <Stack gap="sm">{children}</Stack>
       </Stack>
-    </Paper>
+    </section>
   );
 }
 
@@ -1054,6 +1045,15 @@ function Connections() {
   );
 }
 
+const settingSections = [
+  { value: "profile", label: "Profile" },
+  { value: "projects", label: "Projects" },
+  { value: "sources", label: "Sources" },
+  { value: "model", label: "Model" },
+  { value: "brief", label: "Brief" },
+  { value: "connections", label: "Connections" },
+];
+
 export function SettingsPage() {
   const search = route.useSearch();
   const navigate = useNavigate();
@@ -1064,55 +1064,59 @@ export function SettingsPage() {
     enabled: Boolean(me.data),
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const tab = search.tab ?? "profile";
+  const tab = settingSections.find(({ value }) => value === search.tab)?.value ?? "profile";
+  const chooseSection = (t: string | null) => navigate({ to: "/settings", search: { tab: t ?? "profile" } });
+  const useSectionPicker = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
   return (
-    <div className="wb-page wb-inner-page">
+    <div className="wb-page wb-settings">
       <PageHeader title="Settings" />
       <Tabs
         value={tab}
-        onChange={(t) => navigate({ to: "/settings", search: { tab: t ?? "profile" } })}
+        onChange={chooseSection}
         keepMounted
         variant="unstyled"
-        className="wb-tabs wb-settings-tabs"
+        orientation="vertical"
+        className="wb-settings-tabs"
       >
-        <Tabs.List mb="md" aria-label="Settings sections">
-          <Tabs.Tab value="profile" leftSection={<IconUser size={15} stroke={1.8} />}>
-            Profile
-          </Tabs.Tab>
-          <Tabs.Tab value="projects" leftSection={<IconFolder size={15} stroke={1.8} />}>
-            Projects
-          </Tabs.Tab>
-          <Tabs.Tab value="sources" leftSection={<IconStack2 size={15} stroke={1.8} />}>
-            Sources
-          </Tabs.Tab>
-          <Tabs.Tab value="model" leftSection={<IconCpu size={15} stroke={1.8} />}>
-            Model
-          </Tabs.Tab>
-          <Tabs.Tab value="brief" leftSection={<IconAdjustments size={15} stroke={1.8} />}>
-            Brief
-          </Tabs.Tab>
-          <Tabs.Tab value="connections" leftSection={<IconPlugConnected size={15} stroke={1.8} />}>
-            Connections
-          </Tabs.Tab>
-        </Tabs.List>
-        {settings.isPending && <Loader size="sm" />}
-        {settings.error && <Alert color="red">{settings.error.message}</Alert>}
-        {settings.data?.invalid && (
-          <Alert color="red" title="Your saved settings could not be read">
-            {settings.data.invalid} The form shows the defaults, and the brief uses them for now. Saving replaces your
-            saved settings with what the form shows, so check every tab first.
-          </Alert>
-        )}
-        {settings.data && (
-          <SettingsForm
-            initial={settings.data.settings}
-            version={settings.data.version}
-            needsSave={me.data?.settings_saved === false || Boolean(settings.data.invalid)}
-          />
-        )}
-        <Tabs.Panel value="connections">
-          <Connections />
-        </Tabs.Panel>
+        <div className="wb-view-index">
+          <Tabs.List aria-label="Settings sections">
+            {settingSections.map(({ value, label }) => (
+              <Tabs.Tab key={value} value={value}>
+                {label}
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
+        </div>
+        <div className="wb-settings-content">
+          {useSectionPicker && (
+            <Select
+              className="wb-settings-picker"
+              aria-label="Settings section"
+              value={tab}
+              onChange={chooseSection}
+              data={settingSections}
+              allowDeselect={false}
+            />
+          )}
+          {settings.isPending && <Loader size="sm" />}
+          {settings.error && <Alert color="red">{settings.error.message}</Alert>}
+          {settings.data?.invalid && (
+            <Alert color="red" title="Your saved settings could not be read">
+              {settings.data.invalid} The form shows the defaults, and the brief uses them for now. Saving replaces your
+              saved settings with what the form shows, so check every tab first.
+            </Alert>
+          )}
+          {settings.data && (
+            <SettingsForm
+              initial={settings.data.settings}
+              version={settings.data.version}
+              needsSave={me.data?.settings_saved === false || Boolean(settings.data.invalid)}
+            />
+          )}
+          <Tabs.Panel value="connections">
+            <Connections />
+          </Tabs.Panel>
+        </div>
       </Tabs>
     </div>
   );

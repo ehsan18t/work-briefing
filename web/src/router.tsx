@@ -1,7 +1,6 @@
 import { Avatar, Box, Button, Center, Loader, Menu, Paper, Stack, Text, Title, VisuallyHidden } from "@mantine/core";
 import {
   IconBrandGoogle,
-  IconChevronRight,
   IconInbox,
   IconLogout,
   IconSearch,
@@ -21,6 +20,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { ApiError, api, bindAccount } from "./api";
+import { NewTask } from "./components/NewTask";
 import { TaskDrawer } from "./components/TaskDrawer";
 import { ThemeMenuItems, ThemeToggleIcon } from "./components/ThemeToggle";
 
@@ -72,39 +72,27 @@ function Brand() {
   );
 }
 
-function AccountMenu({
-  email,
-  name,
-  logout,
-  mobile = false,
-}: {
-  email: string;
-  name: string;
-  logout: () => Promise<void>;
-  mobile?: boolean;
-}) {
+function AccountMenu({ email, name, logout }: { email: string; name: string; logout: () => Promise<void> }) {
   return (
-    <Menu width={224} position={mobile ? "bottom-end" : "top-start"} offset={8} shadow="md">
+    <Menu width={235} position="bottom-end" offset={8} shadow="md">
       <Menu.Target>
-        <button type="button" className={mobile ? "wb-mobile-account" : "wb-account"}>
-          <Avatar size={34} radius="xl" className="wb-account-avatar" aria-hidden={!mobile || undefined}>
+        <button type="button" className="wb-account">
+          <Avatar size={30} radius="xl" className="wb-account-avatar">
             {initials(email)}
           </Avatar>
-          {mobile ? (
-            <VisuallyHidden>Account and appearance</VisuallyHidden>
-          ) : (
-            <>
-              <span className="wb-account-info">
-                <strong>{name || email.split("@")[0]}</strong>
-                <span>{email}</span>
-              </span>
-              <IconChevronRight size={14} stroke={1.8} />
-            </>
-          )}
+          <VisuallyHidden>Account and appearance</VisuallyHidden>
         </button>
       </Menu.Target>
       <Menu.Dropdown>
-        {mobile && <Menu.Label className="wb-wrap">{email}</Menu.Label>}
+        <Menu.Label className="wb-wrap">
+          {name && (
+            <Text size="sm" fw={650}>
+              {name}
+            </Text>
+          )}
+          {email}
+        </Menu.Label>
+        <Menu.Divider />
         <ThemeMenuItems />
         <Menu.Divider />
         <Menu.Item leftSection={<IconLogout size={16} stroke={1.8} />} onClick={logout}>
@@ -193,70 +181,47 @@ function Shell() {
     window.location.href = "/";
   };
   const { email, name } = me.data.user;
-  const page = nav.find(({ to }) => (to === "/" ? path === "/" : path.startsWith(to)))?.label ?? "Refresh details";
-
   return (
     <div className="wb-shell">
       <a className="wb-skip-link" href="#main-content">
         Skip to content
       </a>
-      <aside className="wb-sidebar">
-        <Brand />
-        <div className="wb-sidebar-navigation">
-          <Text component="p" className="wb-nav-label">
-            Workspace
-          </Text>
-          <Navigation path={path} />
-        </div>
-        <div className="wb-sidebar-footer">
-          <AccountMenu email={email} name={name} logout={logout} />
-        </div>
-      </aside>
       <header className="wb-header">
         <div className="wb-header-inner">
-          <div className="wb-breadcrumb">
-            <Link to="/">Workspace</Link>
-            <IconChevronRight size={14} stroke={1.7} aria-hidden="true" />
-            <span>{page}</span>
-          </div>
-          <div className="wb-mobile-brand">
-            <Brand />
-          </div>
+          <Brand />
+          <Navigation path={path} />
           <div className="wb-header-actions">
-            <Link to="/tasks" className="wb-search-link" aria-label="Search tasks">
+            <Link to="/tasks" hash="task-search" className="wb-search-link" aria-label="Search tasks">
               <IconSearch size={18} stroke={1.8} />
-              <span>Search tasks</span>
             </Link>
-            <div className="wb-desktop-theme">
-              <ThemeToggleIcon />
-            </div>
-            <div className="wb-mobile-profile">
-              <AccountMenu email={email} name={name} logout={logout} mobile />
-            </div>
+            <NewTask />
+            <AccountMenu email={email} name={name} logout={logout} />
           </div>
         </div>
       </header>
-      <main className="wb-main" id="main-content" tabIndex={-1}>
-        <Outlet />
-      </main>
+      <div className="wb-work-area">
+        <main className="wb-main" id="main-content" tabIndex={-1}>
+          <Outlet />
+        </main>
+        {openTaskId && (
+          <TaskDrawer
+            key={openTaskId}
+            id={openTaskId}
+            onClose={() =>
+              navigate({
+                to: ".",
+                search: (prev) => {
+                  const { id: _id, ...rest } = prev;
+                  return rest;
+                },
+                replace: true,
+                resetScroll: false,
+              })
+            }
+          />
+        )}
+      </div>
       <Navigation path={path} mobile />
-      {openTaskId && (
-        <TaskDrawer
-          key={openTaskId}
-          id={openTaskId}
-          onClose={() =>
-            navigate({
-              to: ".",
-              search: (prev) => {
-                const { id: _id, ...rest } = prev;
-                return rest;
-              },
-              replace: true,
-              resetScroll: false,
-            })
-          }
-        />
-      )}
     </div>
   );
 }

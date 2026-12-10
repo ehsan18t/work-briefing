@@ -1,5 +1,5 @@
 import { ActionIcon, Anchor, Badge, Checkbox, Group, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { IconExternalLink, IconInbox } from "@tabler/icons-react";
+import { IconExternalLink } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 
 export function PageHeader({ title, action }: { title: string; action?: ReactNode }) {
@@ -13,26 +13,9 @@ export function PageHeader({ title, action }: { title: string; action?: ReactNod
   );
 }
 
-export function SectionHeader({
-  title,
-  count,
-  badgeColor = "gray",
-  subtitle,
-  icon,
-}: {
-  title: string;
-  count?: number;
-  badgeColor?: string;
-  subtitle?: string;
-  icon?: ReactNode;
-}) {
+export function SectionHeader({ title, count, subtitle }: { title: string; count?: number; subtitle?: string }) {
   return (
     <div className="wb-section-heading">
-      {icon && (
-        <span className="wb-section-icon" data-tone={badgeColor}>
-          {icon}
-        </span>
-      )}
       <div>
         <Group gap={8}>
           <Title order={3}>{title}</Title>
@@ -48,10 +31,9 @@ export function SectionHeader({
   );
 }
 
-export function EmptyState({ message, icon, action }: { message: string; icon?: ReactNode; action?: ReactNode }) {
+export function EmptyState({ message, action }: { message: string; action?: ReactNode }) {
   return (
     <div className="wb-empty">
-      <span className="wb-empty-icon">{icon ?? <IconInbox size={23} stroke={1.7} />}</span>
       <Text c="dimmed" size="sm">
         {message}
       </Text>
@@ -80,7 +62,7 @@ export function NoteRow({
   onToggle: () => void;
 }) {
   return (
-    <div className="wb-row" data-closed={checked ? "true" : undefined}>
+    <li className="wb-row" data-closed={checked ? "true" : undefined}>
       <div className="wb-row-layout">
         <Checkbox
           className="wb-row-check"
@@ -145,7 +127,7 @@ export function NoteRow({
           </Group>
         )}
       </div>
-    </div>
+    </li>
   );
 }
 

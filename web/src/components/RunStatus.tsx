@@ -1,6 +1,6 @@
 import { Anchor, Button, Group, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconArrowRight, IconHistory, IconPlayerStop, IconRefresh } from "@tabler/icons-react";
+import { IconArrowRight, IconPlayerStop, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
@@ -85,12 +85,15 @@ export function RefreshBriefButton({ latest, refresh }: Pick<ReturnType<typeof u
   const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
   return (
     <Button
+      className="wb-refresh-button"
+      aria-label={active ? "Refreshing" : "Refresh"}
+      size="sm"
       variant="default"
       leftSection={<IconRefresh size={17} stroke={1.9} />}
       loading={refresh.isPending || active}
       onClick={() => refresh.mutate({})}
     >
-      {active ? "Refreshing…" : "Refresh"}
+      <span className="wb-refresh-label">{active ? "Refreshing…" : "Refresh"}</span>
     </Button>
   );
 }
@@ -105,15 +108,9 @@ export function RunStatus({
   error: Error | null;
 }) {
   const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
-  const attention = active || !!latest?.problem || !!error;
   return (
-    <section className="wb-card wb-refresh-card" data-attention={attention || undefined}>
-      <div className="wb-rail-heading">
-        <span className="wb-section-icon" data-tone="neutral">
-          <IconHistory size={19} stroke={1.75} />
-        </span>
-        <Title order={2}>Latest refresh</Title>
-      </div>
+    <section className="wb-refresh-status-block">
+      <Title order={2}>Latest refresh</Title>
       {latest ? (
         <>
           <div className="wb-refresh-status" role="status">

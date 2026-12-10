@@ -1,13 +1,12 @@
-import { Alert, Button, CloseButton, Loader, Paper, SegmentedControl, Select, Text, TextInput } from "@mantine/core";
+import { Alert, Button, CloseButton, Loader, SegmentedControl, Select, Text, TextInput } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { IconFilter, IconSearch } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { getRouteApi, useNavigate, useRouterState } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type Indexed, index, rank } from "../../../shared/search";
 import { PRIORITY_LEVELS, type TaskView } from "../../../shared/types";
 import { api } from "../api";
-import { NewTask } from "../components/NewTask";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, PageHeader } from "../components/ui";
 import { PRIORITY_META } from "../format";
@@ -23,6 +22,11 @@ function indexTask(t: TaskView): Indexed {
 export function TasksPage() {
   const search = route.useSearch();
   const navigate = useNavigate();
+  const hash = useRouterState({ select: (state) => state.location.hash });
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (hash === "task-search") searchInput.current?.focus({ preventScroll: true });
+  }, [hash]);
   const [q, setQ] = useState(search.q ?? "");
   const [debounced] = useDebouncedValue(q.trim(), 300);
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
@@ -58,10 +62,12 @@ export function TasksPage() {
   const searchingOlder = truncated && q.trim() !== "" && (debounced !== q.trim() || remote.isFetching);
 
   return (
-    <div className="wb-page">
-      <PageHeader title="All tasks" action={<NewTask />} />
-      <Paper className="wb-card wb-task-toolbar">
+    <div className="wb-page wb-all-tasks">
+      <PageHeader title="All tasks" />
+      <div className="wb-task-toolbar">
         <TextInput
+          id="task-search"
+          ref={searchInput}
           type="search"
           aria-label="Search tasks"
           className="wb-task-search"
@@ -95,7 +101,7 @@ export function TasksPage() {
             { value: "all", label: "All" },
           ]}
         />
-      </Paper>
+      </div>
 
       {all.isPending && (
         <div className="wb-loading" role="status">
@@ -111,8 +117,8 @@ export function TasksPage() {
         </Alert>
       )}
       {shown && (
-        <section aria-label="Task results" aria-busy={searchingOlder}>
-          <Text size="sm" c="dimmed" mb="sm" role="status" className="wb-tabular">
+        <section className="wb-inbox" aria-label="Task results" aria-busy={searchingOlder}>
+          <Text size="sm" c="dimmed" role="status" className="wb-results-count wb-tabular">
             {shown.length} {shown.length === 1 ? "task" : "tasks"}
             {searchingOlder ? " · Searching older tasks…" : ""}
           </Text>
@@ -124,11 +130,11 @@ export function TasksPage() {
             </Alert>
           )}
           {shown.length > 0 ? (
-            <div className="wb-row-list">
+            <ul className="wb-row-list">
               {shown.map((t) => (
                 <TaskRow key={t.id} task={t} />
               ))}
-            </div>
+            </ul>
           ) : (
             !searchingOlder && (
               <EmptyState

@@ -3,6 +3,7 @@ import {
   Anchor,
   Badge,
   Button,
+  CloseButton,
   Drawer,
   Group,
   Loader,
@@ -18,6 +19,7 @@ import {
 } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { useForm } from "@mantine/form";
+import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { IconCheck, IconEdit, IconExternalLink } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -97,7 +99,7 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
 
   return (
     <>
-      <Drawer.Body>
+      <div className="wb-task-drawer-body">
         <Title order={2} className="wb-drawer-title" mb="md" tabIndex={-1} ref={heading}>
           Edit task
         </Title>
@@ -174,7 +176,7 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
             />
           </Stack>
         </form>
-      </Drawer.Body>
+      </div>
       <div className="wb-drawer-actions">
         <Button variant="default" onClick={onDone} disabled={save.isPending}>
           Cancel
@@ -207,7 +209,7 @@ function TaskReadView({
   ];
   return (
     <>
-      <Drawer.Body>
+      <div className="wb-task-drawer-body">
         <Stack gap="lg">
           <div className="wb-drawer-summary">
             <Title order={2} className="wb-drawer-title">
@@ -331,7 +333,7 @@ function TaskReadView({
             {d.task.revision}
           </Text>
         </Stack>
-      </Drawer.Body>
+      </div>
       <div className="wb-drawer-actions">
         {!closed && (
           <Button
@@ -362,8 +364,81 @@ function TaskReadView({
 export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const detail = useQuery({ queryKey: ["task", id], queryFn: () => api.task(id) });
   const d = detail.data;
-  const [editing, setEditing] = useState(false);
+
+  const [editingIn, setEditingIn] = useState<"inspector" | "drawer" | null>(null);
+  const wide = useMediaQuery("(min-width: 70em)", false, { getInitialValueInEffect: false });
+  const inline = editingIn ? editingIn === "inspector" : wide;
   const editButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<Element | null>(null);
+
+  useEffect(() => {
+    if (inline) {
+      trigger.current = document.activeElement;
+      closeButton.current?.focus({ preventScroll: true });
+    }
+  }, [inline]);
+
+  const closeInspector = () => {
+    onClose();
+    const previous = trigger.current;
+    if (previous instanceof HTMLElement) requestAnimationFrame(() => previous.focus({ preventScroll: true }));
+  };
+  const caption = (
+    <Group gap="xs">
+      <Text fw={650}>Task details</Text>
+      <Text size="xs" c="dimmed" className="wb-mono">
+        {id}
+      </Text>
+      {d && (
+        <Badge size="xs" variant={d.task.status === "completed" ? "light" : "default"} color="teal">
+          {d.task.status.replaceAll("_", " ")}
+        </Badge>
+      )}
+    </Group>
+  );
+  const content = d ? (
+    editingIn ? (
+      <TaskEditor
+        task={d.task}
+        onDone={() => {
+          setEditingIn(null);
+          requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
+        }}
+      />
+    ) : (
+      <TaskReadView detail={d} editButton={editButton} onEdit={() => setEditingIn(inline ? "inspector" : "drawer")} />
+    )
+  ) : (
+    <div className="wb-task-drawer-body">
+      {detail.isPending && <Loader size="sm" role="status" aria-label="Loading task details" />}
+      {detail.error && (
+        <Alert color="red" title="Task unavailable">
+          {detail.error.message}
+          <Button variant="light" color="red" size="xs" mt="xs" onClick={() => detail.refetch()}>
+            Try again
+          </Button>
+        </Alert>
+      )}
+    </div>
+  );
+
+  if (inline)
+    return (
+      <aside
+        className="wb-task-drawer wb-task-inspector"
+        aria-label={`Task details ${id}`}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !editingIn) closeInspector();
+        }}
+      >
+        <header className="wb-task-drawer-header">
+          {caption}
+          <CloseButton ref={closeButton} onClick={closeInspector} aria-label="Close task details" />
+        </header>
+        {content}
+      </aside>
+    );
 
   return (
     <Drawer.Root
@@ -371,55 +446,15 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
       onClose={onClose}
       position="right"
       size="min(100%, 35rem)"
-      classNames={{
-        content: "wb-task-drawer",
-        header: "wb-task-drawer-header",
-        body: "wb-task-drawer-body",
-      }}
+      classNames={{ content: "wb-task-drawer", header: "wb-task-drawer-header" }}
     >
       <Drawer.Overlay backgroundOpacity={0.42} />
       <Drawer.Content>
         <Drawer.Header>
-          <Drawer.Title>
-            <Group gap="xs">
-              <Text fw={650}>Task details</Text>
-              <Text size="xs" c="dimmed" className="wb-mono">
-                {id}
-              </Text>
-              {d && (
-                <Badge size="xs" variant={d.task.status === "completed" ? "light" : "default"} color="teal">
-                  {d.task.status.replaceAll("_", " ")}
-                </Badge>
-              )}
-            </Group>
-          </Drawer.Title>
+          <Drawer.Title>{caption}</Drawer.Title>
           <Drawer.CloseButton aria-label="Close task details" />
         </Drawer.Header>
-        {d ? (
-          editing ? (
-            <TaskEditor
-              task={d.task}
-              onDone={() => {
-                setEditing(false);
-                requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
-              }}
-            />
-          ) : (
-            <TaskReadView detail={d} onEdit={() => setEditing(true)} editButton={editButton} />
-          )
-        ) : (
-          <Drawer.Body>
-            {detail.isPending && <Loader size="sm" role="status" aria-label="Loading task details" />}
-            {detail.error && (
-              <Alert color="red" title="Task unavailable">
-                {detail.error.message}
-                <Button variant="light" color="red" size="xs" mt="xs" onClick={() => detail.refetch()}>
-                  Try again
-                </Button>
-              </Alert>
-            )}
-          </Drawer.Body>
-        )}
+        {content}
       </Drawer.Content>
     </Drawer.Root>
   );

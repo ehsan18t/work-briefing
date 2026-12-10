@@ -5,10 +5,11 @@ import {
   Anchor,
   Badge,
   Button,
+  Drawer,
   Group,
   Loader,
+  Menu,
   Paper,
-  SegmentedControl,
   Select,
   Stack,
   Tabs,
@@ -16,26 +17,21 @@ import {
   Title,
   Tooltip,
   UnstyledButton,
+  VisuallyHidden,
 } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
+import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
-  IconArrowRight,
-  IconBolt,
   IconCalendarEvent,
   IconChevronDown,
-  IconCircleCheck,
-  IconClockExclamation,
   IconExternalLink,
   IconFilter,
   IconFolder,
   IconGitPullRequest,
-  IconListCheck,
-  IconSparkles,
   IconVideo,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import dayjs from "dayjs";
 import { useMemo, useRef, useState } from "react";
 import {
@@ -49,7 +45,6 @@ import {
   type UpcomingMeeting,
 } from "../../../shared/types";
 import { api } from "../api";
-import { NewTask } from "../components/NewTask";
 import { RefreshBriefButton, RunStatus, useLatestRun } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, NoteRow, SectionHeader } from "../components/ui";
@@ -70,18 +65,17 @@ function dayHeading(d: string, today: string): string {
   return day(d);
 }
 
-function UpcomingMeetingsCard({
+function Agenda({
   meetings,
   today,
   timezone,
+  showTitle = true,
 }: {
   meetings: UpcomingMeeting[];
   today: string;
   timezone: string;
+  showTitle?: boolean;
 }) {
-  const [expanded, setExpanded] = useState<boolean>();
-  const wide = useMediaQuery("(min-width: 67.5em)", false, { getInitialValueInEffect: false });
-  const open = expanded ?? wide;
   const byDay = useMemo(() => {
     const map = new Map<string, UpcomingMeeting[]>();
     for (const m of meetings) {
@@ -93,25 +87,12 @@ function UpcomingMeetingsCard({
   }, [meetings]);
 
   return (
-    <section className="wb-card wb-agenda">
-      <Title order={2} className="wb-agenda-title">
-        <UnstyledButton
-          className="wb-rail-heading wb-agenda-toggle"
-          aria-expanded={open}
-          aria-controls="upcoming-meetings"
-          onClick={() => setExpanded(!open)}
-        >
-          <span className="wb-section-icon" data-tone="brand">
-            <IconCalendarEvent size={19} stroke={1.75} />
-          </span>
-          <span className="wb-agenda-label">
-            <span>Upcoming meetings</span>
-            <small>{meetings.length} in the next 4 days</small>
-          </span>
-          <IconChevronDown className="wb-agenda-chevron" size={17} stroke={1.8} />
-        </UnstyledButton>
-      </Title>
-      <div id="upcoming-meetings" hidden={!open} className="wb-agenda-body">
+    <section className="wb-agenda">
+      {showTitle && <Title order={2}>Agenda</Title>}
+      <Text size="xs" c="dimmed" className="wb-agenda-range">
+        Next 4 days
+      </Text>
+      <div className="wb-agenda-body">
         {meetings.length ? (
           <>
             {byDay.map(([d, list]) => (
@@ -120,21 +101,21 @@ function UpcomingMeetingsCard({
                 {list.map((m) => (
                   <div key={m.id} className="wb-meeting-row">
                     <div className="wb-meeting-content">
-                      <Text size="xs" fw={600} className="wb-meeting-time wb-tabular">
+                      <Text className="wb-meeting-time wb-tabular" size="xs" c="dimmed">
                         {meetingTime(m.start, m.end, timezone, m.all_day)}
                       </Text>
-                      <Text size="sm" fw={600} className="wb-wrap">
+                      <Text size="sm" fw={650} className="wb-wrap">
                         {m.title}
                       </Text>
                       {m.rsvp === "needsAction" && (
-                        <Badge size="xs" color="yellow" variant="light">
+                        <Text size="xs" className="wb-meeting-rsvp">
                           Needs RSVP
-                        </Badge>
+                        </Text>
                       )}
                       {m.rsvp === "tentative" && (
-                        <Badge size="xs" color="gray" variant="light">
+                        <Text size="xs" c="dimmed">
                           Tentative
-                        </Badge>
+                        </Text>
                       )}
                     </div>
                     <Group gap={4} wrap="nowrap" className="wb-meeting-actions">
@@ -273,13 +254,11 @@ function groupByProject(tasks: TaskView[]): [string, TaskView[]][] {
 
 function TaskSection({
   title,
-  badgeColor = "gray",
   tasks,
   subtitle,
   showProject = true,
 }: {
   title: string;
-  badgeColor?: string;
   tasks: TaskView[];
   subtitle?: string;
   showProject?: boolean;
@@ -287,18 +266,12 @@ function TaskSection({
   if (!tasks.length) return null;
   return (
     <section className="wb-task-section">
-      <SectionHeader
-        title={title}
-        count={tasks.length}
-        badgeColor={badgeColor}
-        icon={badgeColor === "red" ? <IconBolt size={18} stroke={1.8} /> : <IconListCheck size={18} stroke={1.8} />}
-        {...(subtitle ? { subtitle } : {})}
-      />
-      <div className="wb-row-list">
+      <SectionHeader title={title} count={tasks.length} {...(subtitle ? { subtitle } : {})} />
+      <ul className="wb-row-list">
         {tasks.map((t) => (
           <TaskRow key={t.id} task={t} showProject={showProject} />
         ))}
-      </div>
+      </ul>
     </section>
   );
 }
@@ -322,11 +295,11 @@ function ProjectAccordions({ tasks, defaultOpenCount = 3 }: { tasks: TaskView[];
             </Group>
           </Accordion.Control>
           <Accordion.Panel>
-            <div className="wb-row-list">
+            <ul className="wb-row-list">
               {list.map((t) => (
                 <TaskRow key={t.id} task={t} showProject={false} />
               ))}
-            </div>
+            </ul>
           </Accordion.Panel>
         </Accordion.Item>
       ))}
@@ -343,7 +316,14 @@ export function TodayPage() {
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
   const [groupMode, setGroupMode] = useState<"urgency" | "project">("urgency");
   const [showFilters, setShowFilters] = useState(false);
-  const reviewsTab = useRef<HTMLButtonElement>(null);
+  const [agendaOpen, agenda] = useDisclosure(false);
+  const wide = useMediaQuery("(min-width: 70em)", false, { getInitialValueInEffect: false });
+  const taskOpen = useRouterState({ select: (s) => Boolean(s.location.search.id) });
+  const withAgenda = wide && !taskOpen;
+  const mobile = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
+  const viewHeading = useRef<HTMLHeadingElement>(null);
+  const viewSelector = useRef<HTMLButtonElement>(null);
+  const canGroup = tab !== "reviews" && tab !== "fyi";
 
   const allTasks = useMemo(() => {
     if (!b) return [] as TaskView[];
@@ -417,7 +397,7 @@ export function TodayPage() {
     ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
     : 0;
   const activeFilters =
-    Number(projectFilter !== null) + Number(priorityFilter !== "ALL") + Number(groupMode === "project");
+    Number(projectFilter !== null) + Number(priorityFilter !== "ALL") + Number(canGroup && groupMode === "project");
   const tabs = [
     {
       id: "focus",
@@ -429,113 +409,144 @@ export function TodayPage() {
     { id: "tracked", label: "Jira & my PRs", count: buckets.trackedWork.length },
     { id: "later", label: "Later & stale", count: buckets.laterAndStale.length },
     { id: "fyi", label: "Waiting & FYI", count: waitingAndFyiCount },
-  ];
-  const stats = [
-    { label: "Open tasks", value: b?.counts.open, tone: "neutral", icon: IconListCheck },
-    {
-      label: "Overdue",
-      value: b?.counts.overdue,
-      tone: b?.counts.overdue ? "red" : "neutral",
-      icon: IconClockExclamation,
-    },
-    { label: "Done in 24h", value: b?.counts.closed_today, tone: "neutral", icon: IconCircleCheck },
-  ];
+  ] as const;
+  const currentView = tabs.find(({ id }) => id === tab) ?? tabs[0];
+  const stats = b
+    ? [
+        { label: "open", value: b.counts.open },
+        { label: "overdue", value: b.counts.overdue },
+        { label: "done in 24h", value: b.counts.closed_today },
+      ]
+    : [];
+  const status = <RunStatus latest={run.latest} loading={run.loading} error={run.error} />;
+  const firstReviews = buckets.freshReviewsToday.length;
+  const emptyFocus = activeFilters ? "No tasks match these filters." : "Nothing needs attention today.";
+  const openReviews = () => {
+    setTab("reviews");
+    requestAnimationFrame(() => (mobile ? viewSelector : viewHeading).current?.focus({ preventScroll: true }));
+  };
 
   return (
-    <div className="wb-page wb-today">
-      <header className="wb-page-heading wb-brief-heading">
+    <div className="wb-today">
+      <header className="wb-day-header">
         <div>
+          <Title order={1} className="wb-page-title">
+            Today
+          </Title>
           {b && (
             <time className="wb-brief-date" dateTime={b.today}>
-              {dayjs(b.today).format("dddd, D MMMM YYYY")}
+              {dayjs(b.today).format("dddd, D MMMM")}
             </time>
           )}
-          <Title order={1} className="wb-page-title">
-            Today’s brief
-          </Title>
         </div>
-        <div className="wb-brief-actions">
-          <NewTask />
+        <div className="wb-day-actions">
+          {!withAgenda && (
+            <Button
+              size="sm"
+              variant="default"
+              onClick={agenda.open}
+              leftSection={<IconCalendarEvent size={16} stroke={1.8} />}
+            >
+              Agenda
+            </Button>
+          )}
           <RefreshBriefButton latest={run.latest} refresh={run.refresh} />
         </div>
+        {b && (
+          <dl className="wb-task-summary" aria-label="Task summary">
+            {stats.map(({ label, value }) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd className="wb-tabular">{value.toLocaleString()}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
       </header>
-
-      {b && (
-        <dl className="wb-card wb-stats" aria-label="Task summary">
-          {stats.map(({ label, value, tone, icon: Icon }) => (
-            <div className="wb-stat" data-tone={tone} key={label}>
-              <span className="wb-section-icon" data-tone={tone} aria-hidden="true">
-                <Icon size={18} stroke={1.8} />
-              </span>
-              <dt>{label}</dt>
-              <dd className="wb-tabular">{value?.toLocaleString()}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
 
       <SetupHints />
       <SourceProblems />
 
-      <div className="wb-today-grid">
-        <section className="wb-queue" aria-labelledby="task-queue-title">
-          <div className="wb-queue-heading">
-            <Title order={2} id="task-queue-title">
-              Task queue
-            </Title>
-            <Anchor className="wb-inline-link wb-queue-all" renderRoot={(props) => <Link {...props} to="/tasks" />}>
-              All tasks <IconArrowRight size={15} stroke={1.8} />
-            </Anchor>
-            {b && (
-              <Button
-                className="wb-filter-toggle"
-                variant={activeFilters ? "light" : "default"}
-                size="xs"
-                leftSection={<IconFilter size={16} stroke={1.7} />}
-                aria-expanded={showFilters}
-                aria-controls="queue-filters"
-                onClick={() => setShowFilters(!showFilters)}
-              >
-                Filters{activeFilters ? ` (${activeFilters})` : ""}
-              </Button>
-            )}
-          </div>
-          {brief.isPending && (
-            <div className="wb-loading" role="status">
-              <Loader size="sm" /> Loading brief…
+      {brief.isPending && (
+        <div className="wb-loading" role="status">
+          <Loader size="sm" /> Loading brief…
+        </div>
+      )}
+      {brief.error && (
+        <Alert color="red" title="Brief unavailable">
+          <Text size="sm">{brief.error.message}</Text>
+          <Button variant="light" color="red" size="xs" mt="xs" onClick={() => brief.refetch()}>
+            Try again
+          </Button>
+        </Alert>
+      )}
+
+      <div className="wb-brief-workspace" data-agenda={withAgenda || undefined}>
+        {b && (
+          <Tabs
+            value={tab}
+            onChange={(v) => setTab(v || "focus")}
+            variant="unstyled"
+            orientation="vertical"
+            className="wb-brief-views"
+          >
+            <div className="wb-view-index">
+              <Tabs.List aria-label="Brief views">
+                {tabs.map(({ id, label, count }) => (
+                  <Tabs.Tab
+                    key={id}
+                    value={id}
+                    rightSection={<span className="wb-view-count wb-tabular">{count}</span>}
+                  >
+                    {label}
+                  </Tabs.Tab>
+                ))}
+              </Tabs.List>
             </div>
-          )}
-          {brief.error && (
-            <Alert color="red" title="Brief unavailable">
-              <Text size="sm">{brief.error.message}</Text>
-              <Button variant="light" color="red" size="xs" mt="xs" onClick={() => brief.refetch()}>
-                Try again
-              </Button>
-            </Alert>
-          )}
-          {b && (
-            <Tabs
-              value={tab}
-              onChange={(v) => setTab(v || "focus")}
-              variant="unstyled"
-              className="wb-tabs wb-queue-tabs"
-            >
-              <div className="wb-card wb-queue-controls">
-                <Tabs.List aria-label="Task views">
-                  {tabs.map(({ id, label, count }) => (
-                    <Tabs.Tab
-                      key={id}
-                      value={id}
-                      ref={id === "reviews" ? reviewsTab : undefined}
-                      rightSection={<span className="wb-count wb-tabular">{count}</span>}
-                    >
-                      {label}
-                    </Tabs.Tab>
-                  ))}
-                </Tabs.List>
-                <div className="wb-queue-filters" id="queue-filters" data-expanded={showFilters || undefined}>
+            <div className="wb-brief-content">
+              <div className="wb-view-toolbar">
+                <Title order={2} tabIndex={-1} ref={viewHeading} className="wb-view-heading">
+                  {currentView.label}
+                </Title>
+                <Menu position="bottom-start" width={215} withinPortal>
+                  <Menu.Target>
+                    <UnstyledButton ref={viewSelector} className="wb-view-picker">
+                      <VisuallyHidden>Brief view</VisuallyHidden>
+                      {currentView.label}
+                      <span className="wb-view-count wb-tabular">{currentView.count}</span>
+                      <IconChevronDown size={16} stroke={1.75} />
+                    </UnstyledButton>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    <Menu.RadioGroup value={tab} onChange={setTab}>
+                      {tabs.map(({ id, label, count }) => (
+                        <Menu.RadioItem key={id} value={id}>
+                          <span className="wb-view-option">
+                            {label}
+                            <span className="wb-tabular">{count}</span>
+                          </span>
+                        </Menu.RadioItem>
+                      ))}
+                    </Menu.RadioGroup>
+                  </Menu.Dropdown>
+                </Menu>
+                {tab !== "fyi" && (
+                  <Button
+                    size="sm"
+                    variant={showFilters || activeFilters ? "light" : "subtle"}
+                    leftSection={<IconFilter size={16} stroke={1.7} />}
+                    aria-expanded={showFilters}
+                    aria-controls="queue-filters"
+                    onClick={() => setShowFilters(!showFilters)}
+                  >
+                    Filters{activeFilters ? ` (${activeFilters})` : ""}
+                  </Button>
+                )}
+              </div>
+              {tab !== "fyi" && showFilters && (
+                <div className="wb-queue-filters" id="queue-filters">
                   <Select
-                    aria-label="Filter by project"
+                    label="Project"
                     placeholder="All projects"
                     leftSection={<IconFolder size={16} stroke={1.7} />}
                     value={projectFilter}
@@ -546,8 +557,7 @@ export function TodayPage() {
                     nothingFoundMessage="No matching projects"
                   />
                   <Select
-                    aria-label="Filter by priority"
-                    leftSection={<IconFilter size={16} stroke={1.7} />}
+                    label="Priority"
                     value={priorityFilter}
                     onChange={(v) => setPriorityFilter(v || "ALL")}
                     data={[
@@ -556,79 +566,58 @@ export function TodayPage() {
                       { value: "auto", label: "Auto / unset" },
                     ]}
                   />
-                  <SegmentedControl
-                    aria-label="Group tasks"
-                    size="sm"
-                    value={groupMode}
-                    onChange={(v) => setGroupMode(v as "urgency" | "project")}
-                    data={[
-                      { value: "urgency", label: "By urgency" },
-                      { value: "project", label: "By project" },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <Tabs.Panel value="focus">
-                <Stack gap="lg">
-                  {groupMode === "urgency" && (
-                    <TaskSection
-                      title="Now & follow-ups"
-                      badgeColor="red"
-                      tasks={buckets.focusNow}
-                      subtitle="Urgent or due soon, plus follow-ups"
+                  {canGroup && (
+                    <Select
+                      label="Group by"
+                      value={groupMode}
+                      onChange={(v) => setGroupMode(v === "project" ? "project" : "urgency")}
+                      allowDeselect={false}
+                      data={[
+                        { value: "urgency", label: "Urgency" },
+                        { value: "project", label: "Project" },
+                      ]}
                     />
                   )}
-                  {buckets.freshReviewsToday.length > 0 && (
-                    <Paper className="wb-card wb-review-callout">
-                      <span className="wb-section-icon" data-tone="brand">
-                        <IconGitPullRequest size={20} stroke={1.75} />
-                      </span>
-                      <div>
-                        <Text size="sm">
-                          <Text span fw={600} className="wb-tabular">
-                            {buckets.freshReviewsToday.length}
-                          </Text>{" "}
-                          first-time PR review{buckets.freshReviewsToday.length === 1 ? "" : "s"} waiting
-                        </Text>
-                        <Text size="xs" c="dimmed">
-                          {groupByProject(buckets.freshReviewsToday)
-                            .map(([p, l]) => `${p} (${l.length})`)
-                            .join(" · ")}
-                        </Text>
-                      </div>
-                      <Button
-                        className="wb-review-action"
-                        size="xs"
-                        variant="light"
-                        onClick={() => {
-                          setTab("reviews");
-                          reviewsTab.current?.focus();
-                        }}
-                      >
-                        Open reviews
-                      </Button>
-                    </Paper>
+                  {activeFilters > 0 && (
+                    <Button
+                      variant="subtle"
+                      onClick={() => {
+                        setProjectFilter(null);
+                        setPriorityFilter("ALL");
+                        if (canGroup) setGroupMode("urgency");
+                      }}
+                    >
+                      Clear filters
+                    </Button>
                   )}
-
+                </div>
+              )}
+              <Tabs.Panel value="focus">
+                {firstReviews > 0 && (
+                  <button className="wb-review-notice" type="button" onClick={openReviews}>
+                    <IconGitPullRequest size={16} stroke={1.8} />
+                    <span>
+                      {firstReviews} first-time PR {firstReviews === 1 ? "review" : "reviews"} waiting
+                    </span>
+                    <span>Open reviews</span>
+                  </button>
+                )}
+                <Stack gap="md">
+                  {groupMode === "urgency" && <TaskSection title="Needs attention" tasks={buckets.focusNow} />}
                   {groupMode === "project" ? (
                     buckets.focusAll.length ? (
                       <ProjectAccordions tasks={buckets.focusAll} defaultOpenCount={5} />
                     ) : (
-                      <EmptyState
-                        message="Nothing urgent or scheduled for Focus right now."
-                        icon={<IconSparkles size={18} stroke={1.7} />}
-                      />
+                      <EmptyState message={emptyFocus} />
                     )
                   ) : (
                     <>
                       <TaskSection
                         title="Direct asks"
-                        badgeColor="brand"
                         tasks={buckets.directToday}
                         subtitle="Requests from chat, email, or meetings"
                       />
-                      <TaskSection title="Today (tracked)" badgeColor="brand" tasks={buckets.trackedToday} />
+                      <TaskSection title="Tracked for today" tasks={buckets.trackedToday} />
                       {buckets.weekItems.length > 0 && (
                         <Accordion
                           key={JSON.stringify([projectFilter, priorityFilter])}
@@ -653,21 +642,16 @@ export function TodayPage() {
                               </Group>
                             </Accordion.Control>
                             <Accordion.Panel>
-                              <div className="wb-row-list">
+                              <ul className="wb-row-list">
                                 {buckets.weekItems.map((t) => (
                                   <TaskRow key={t.id} task={t} />
                                 ))}
-                              </div>
+                              </ul>
                             </Accordion.Panel>
                           </Accordion.Item>
                         </Accordion>
                       )}
-                      {!buckets.focusAll.length && (
-                        <EmptyState
-                          message="Nothing urgent in Focus. Check PR Reviews, Jira & My PRs, or enjoy the quiet."
-                          icon={<IconSparkles size={18} stroke={1.7} />}
-                        />
-                      )}
+                      {!buckets.focusAll.length && <EmptyState message={emptyFocus} />}
                     </>
                   )}
                 </Stack>
@@ -682,14 +666,7 @@ export function TodayPage() {
                   ) : (
                     TIER_NAMES.map((tier) => {
                       const list = buckets.directAsks.filter((t) => t.tier === tier);
-                      return (
-                        <TaskSection
-                          key={tier}
-                          title={TIER_LABEL[tier]}
-                          badgeColor={tier === "now" ? "red" : tier === "today" ? "brand" : "gray"}
-                          tasks={list}
-                        />
-                      );
+                      return <TaskSection key={tier} title={TIER_LABEL[tier]} tasks={list} />;
                     })
                   )}
                 </Stack>
@@ -703,7 +680,6 @@ export function TodayPage() {
                     <>
                       <TaskSection
                         title="Follow-up reviews"
-                        badgeColor="teal"
                         tasks={buckets.followUpReviews}
                         subtitle="PRs you already reviewed once"
                       />
@@ -730,7 +706,6 @@ export function TodayPage() {
                         <TaskSection
                           key={tier}
                           title={TIER_LABEL[tier]}
-                          badgeColor={tier === "now" ? "red" : tier === "today" ? "brand" : "gray"}
                           tasks={buckets.trackedWork.filter((t) => t.tier === tier)}
                         />
                       ))}
@@ -751,11 +726,11 @@ export function TodayPage() {
                                 </Group>
                               </Accordion.Control>
                               <Accordion.Panel>
-                                <div className="wb-row-list">
+                                <ul className="wb-row-list">
                                   {list.map((t) => (
                                     <TaskRow key={t.id} task={t} />
                                   ))}
-                                </div>
+                                </ul>
                               </Accordion.Panel>
                             </Accordion.Item>
                           );
@@ -776,13 +751,11 @@ export function TodayPage() {
                     <>
                       <TaskSection
                         title="Still relevant?"
-                        badgeColor="yellow"
                         tasks={buckets.staleItems}
                         subtitle="Quiet or possibly finished"
                       />
                       <TaskSection
                         title="Later & deferred"
-                        badgeColor="gray"
                         tasks={buckets.laterItems}
                         subtitle="Low priority, scheduled later, or undated"
                       />
@@ -799,14 +772,30 @@ export function TodayPage() {
                   <ClosedNotes items={b.closed_notes ?? []} />
                 </Stack>
               </Tabs.Panel>
-            </Tabs>
-          )}
-        </section>
-        <aside className="wb-today-rail" aria-label="Meetings and refresh status">
-          {b && <UpcomingMeetingsCard meetings={b.upcoming_meetings ?? []} today={b.today} timezone={b.timezone} />}
-          <RunStatus latest={run.latest} loading={run.loading} error={run.error} />
-        </aside>
+            </div>
+          </Tabs>
+        )}
+        {withAgenda && (
+          <aside className="wb-agenda-pane" aria-label="Agenda and refresh history">
+            {b && <Agenda meetings={b.upcoming_meetings ?? []} today={b.today} timezone={b.timezone} />}
+            {status}
+          </aside>
+        )}
       </div>
+      {!withAgenda && (
+        <Drawer
+          opened={agendaOpen}
+          onClose={agenda.close}
+          position="right"
+          size={mobile ? "100%" : "24rem"}
+          title="Agenda"
+          closeButtonProps={{ "aria-label": "Close agenda" }}
+          classNames={{ body: "wb-agenda-sheet" }}
+        >
+          {b && <Agenda meetings={b.upcoming_meetings ?? []} today={b.today} timezone={b.timezone} showTitle={false} />}
+          {status}
+        </Drawer>
+      )}
     </div>
   );
 }
@@ -823,7 +812,7 @@ function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
   return (
     <Stack gap="xs">
       <SectionHeader title="Waiting on others" count={items.length} />
-      <div className="wb-row-list">
+      <ul className="wb-row-list">
         {items.map((n) => (
           <NoteRow
             key={n.id}
@@ -835,7 +824,7 @@ function WaitingOnOthers({ items }: { items: Brief["waiting_on_others"] }) {
             onToggle={() => complete.mutate(n.id)}
           />
         ))}
-      </div>
+      </ul>
     </Stack>
   );
 }
@@ -872,7 +861,7 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
       {present.map(({ type, title, help }) => (
         <Stack key={type} gap="xs">
           <SectionHeader title={title} count={notes[type].length} subtitle={help} />
-          <div className="wb-row-list">
+          <ul className="wb-row-list">
             {notes[type].map((n) => (
               <NoteRow
                 key={n.id}
@@ -884,7 +873,7 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
                 onToggle={() => complete.mutate(n.id)}
               />
             ))}
-          </div>
+          </ul>
         </Stack>
       ))}
     </Stack>
@@ -914,7 +903,7 @@ function ClosedNotes({ items }: { items: ClosedNoteView[] }) {
           </Group>
         </Accordion.Control>
         <Accordion.Panel>
-          <div className="wb-row-list">
+          <ul className="wb-row-list">
             {items.map((n) => (
               <NoteRow
                 key={n.id}
@@ -928,7 +917,7 @@ function ClosedNotes({ items }: { items: ClosedNoteView[] }) {
                 onToggle={() => reopen.mutate(n.id)}
               />
             ))}
-          </div>
+          </ul>
         </Accordion.Panel>
       </Accordion.Item>
     </Accordion>

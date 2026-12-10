@@ -1,4 +1,4 @@
-import { ActionIcon, Anchor, Badge, Checkbox, Group, Menu, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Checkbox, Group, Menu, Tooltip } from "@mantine/core";
 import { DatePicker } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
 import {
@@ -6,19 +6,16 @@ import {
   IconCalendarEvent,
   IconCheck,
   IconChevronRight,
-  IconClock,
   IconDots,
   IconExternalLink,
   IconFlag,
   IconFlagFilled,
-  IconFolder,
   IconLayoutSidebarRight,
   IconRotateClockwise,
   IconTrash,
-  IconUser,
 } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import dayjs from "dayjs";
 import { useEffect, useRef, useState } from "react";
 import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
@@ -69,14 +66,6 @@ function nextWeekday(targetDay: number): string {
   return today.add(diff, "day").format("YYYY-MM-DD");
 }
 
-function rowAccent(task: TaskView, closed: boolean): "urgent" | "high" | "followup" | undefined {
-  if (closed) return undefined;
-  if (task.priority === "urgent" || task.overdue) return "urgent";
-  if (task.kind === "review" && task.re_review) return "followup";
-  if (task.priority === "high") return "high";
-  return undefined;
-}
-
 export function TaskRow({
   task,
   showReason = true,
@@ -88,6 +77,7 @@ export function TaskRow({
 }) {
   const { status, edit } = useTaskActions();
   const navigate = useNavigate();
+  const selected = useRouterState({ select: (s) => s.location.search.id === task.id });
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<"actions" | "priority" | "schedule">("actions");
   const firstItem = useRef<HTMLButtonElement>(null);
@@ -109,7 +99,14 @@ export function TaskRow({
     : task.source_id?.startsWith("github:") || task.source_id?.startsWith("review:")
       ? "GitHub"
       : ORIGIN_LABEL[task.origin] || (task.created_by === "website" ? "Manual" : "");
-  const accent = rowAccent(task, closed);
+  const followUp = task.kind === "review" && task.re_review;
+  const context = [
+    showProject && task.project !== "General" ? task.project : "",
+    originTag,
+    followUp ? "" : KIND[task.kind],
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const showRequester =
     task.requester && !(showReason && task.reason?.toLowerCase().includes(task.requester.toLowerCase()));
 
@@ -121,7 +118,7 @@ export function TaskRow({
     });
 
   return (
-    <div className="wb-row" data-closed={closed || undefined} data-accent={accent}>
+    <li className="wb-row wb-task-row" data-closed={closed || undefined} data-selected={selected || undefined}>
       <div className="wb-row-layout">
         <Checkbox
           className="wb-row-check"
@@ -131,96 +128,61 @@ export function TaskRow({
           disabled={status.isPending}
           onChange={() => status.mutate({ task, action: closed ? "reopen" : "complete" })}
         />
-        <Stack gap={6} className="wb-row-content">
+
+        <div className="wb-row-content">
           <Anchor
             component="button"
+            aria-expanded={selected}
             className="wb-row-title"
             td={closed ? "line-through" : undefined}
             onClick={openDetails}
           >
             {task.title}
           </Anchor>
-          <Group gap={7} wrap="wrap" align="center" className="wb-row-meta">
-            {task.kind === "review" && task.re_review && (
-              <Badge size="xs" color="brand" variant="light">
+          <div className="wb-row-meta">
+            {followUp && (
+              <span className="wb-task-signal" data-tone="followup">
                 Follow-up
-              </Badge>
+              </span>
             )}
             {priMeta && task.priority !== "medium" && (
-              <Badge
-                size="xs"
-                color={priMeta.color}
-                variant={task.priority === "urgent" ? "filled" : "light"}
+              <span
+                className="wb-task-signal"
+                data-tone={task.priority}
                 title={task.source_priority ? `App priority (Jira: ${task.source_priority})` : "App priority"}
               >
                 {priMeta.label}
-              </Badge>
+              </span>
             )}
             {!priMeta && task.source_priority === "Highest" && (
-              <Badge size="xs" color="red" variant="light">
+              <span className="wb-task-signal" data-tone="urgent">
                 Jira Highest
-              </Badge>
+              </span>
             )}
-            {task.flags.map((f) => (
-              <Badge key={f} size="xs" color="orange" variant="light">
-                {f}
-              </Badge>
+            {task.flags.map((flag) => (
+              <span className="wb-task-signal" data-tone="high" key={flag}>
+                {flag}
+              </span>
             ))}
-            {showProject && task.project && task.project !== "General" && (
-              <Badge
-                size="xs"
-                variant="default"
-                color="gray"
-                leftSection={<IconFolder size={10} stroke={2} />}
-                styles={{ root: { fontWeight: 500 } }}
-              >
-                {task.project}
-              </Badge>
-            )}
-            {originTag && (
-              <Badge size="xs" variant="light" color="brand" className="wb-source-tag">
-                {originTag}
-              </Badge>
-            )}
-            {KIND[task.kind] && !(task.kind === "review" && task.re_review) && (
-              <Badge size="xs" variant="light" color="gray">
-                {KIND[task.kind]}
-              </Badge>
-            )}
-            {task.due_date && (
-              <Group gap={3} wrap="nowrap">
-                <IconClock size={12} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />
-                <Text size="xs" c={task.overdue ? "red" : "dimmed"} className="wb-tabular">
-                  Due {day(task.due_date)}
-                </Text>
-              </Group>
-            )}
-            {task.planned_date && (
-              <Group gap={3} wrap="nowrap">
-                <IconCalendarEvent size={12} stroke={1.8} style={{ color: "var(--mantine-color-brand-5)" }} />
-                <Text size="xs" c="brand" fw={500} className="wb-tabular">
-                  {day(task.planned_date)}
-                </Text>
-              </Group>
-            )}
-            {showReason && task.reason && (
-              <Text size="xs" fw={task.overdue ? 600 : 400} c={task.overdue ? "red" : "dimmed"}>
-                {task.reason}
-              </Text>
-            )}
-            {showRequester && (
-              <Group gap={3} wrap="nowrap">
-                <IconUser size={12} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />
-                <Text size="xs" c="dimmed">
-                  {task.requester}
-                </Text>
-              </Group>
-            )}
-            <Text size="xs" c="dimmed" className="wb-mono">
-              {task.id}
-            </Text>
-          </Group>
-        </Stack>
+            {context && <span>{context}</span>}
+            {showReason && task.reason && <span data-overdue={Boolean(task.overdue) || undefined}>{task.reason}</span>}
+            {showRequester && <span>{task.requester}</span>}
+            <span className="wb-row-id wb-tabular">{task.id}</span>
+          </div>
+        </div>
+
+        <div className="wb-task-dates wb-tabular">
+          {task.due_date && (
+            <span data-overdue={Boolean(task.overdue) || undefined}>
+              Due <time dateTime={task.due_date.slice(0, 10)}>{day(task.due_date)}</time>
+            </span>
+          )}
+          {task.planned_date && (
+            <span className="wb-task-planned">
+              Planned <time dateTime={task.planned_date}>{day(task.planned_date)}</time>
+            </span>
+          )}
+        </div>
 
         <Group gap={2} wrap="nowrap" className="wb-row-actions">
           {task.link && (
@@ -386,6 +348,6 @@ export function TaskRow({
           </Menu>
         </Group>
       </div>
-    </div>
+    </li>
   );
 }
