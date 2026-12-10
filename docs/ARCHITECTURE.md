@@ -1,86 +1,182 @@
-# Architecture
+# Architecture & Specification
 
-**The AI extracts facts. Code keeps identity and state, ranks, and writes the page.**
+**Core principle: The AI extracts facts from unstructured communication. Deterministic code owns task identity, live API state, ranking, checklists, recurrence, notifications, and search.**
+
+---
+
+## 1. System Overview
+
+In hosted mode, Work Briefing splits responsibilities across three free-tier services so everything keeps running while your laptop is off:
 
 ```text
-Google, GitHub, Jira -> connectors -> raw_items, transcripts
-                                        |
-   calendar, github, jira               |   chat, email, meetings
-   core/structured.py (no AI)           |   core/groups.py -> core/extract.py <-> AI
-                  \                     |     /
-                   +------------->   tasks, notes
-                                        |
-                        core/ranking.py -> core/page.py -> briefings/LATEST.md
-                                        ^                        |
-                                        +---- your page edits ---+
+                    +-------------------------------------------+
+                    |             Cloudflare Worker             |
+                    |  - Web App (React/Mantine static assets)  |
+                    |  - REST API (/api/*) & Auth (/auth/*)     |
+                    |  - MCP Server (/mcp, 23 tools)            |
+                    |  - Google OAuth Token Broker              |
+                    |  - Telegram Webhook (/api/telegram/...)   |
+                    |  - 1-Minute Cron Trigger:                 |
+                    |      * Every 1m: alerts, reminders, EOD   |
+                    |      * Every 5m: live Calendar sync       |
+                    |      * Every 15m: morning refresh trigger |
+                    +-------------+---------------+-------------+
+                                  |               |
+                +-----------------+               +------------------+
+                v                                                    v
+   +-------------------------+                        +-----------------------------+
+   |          Turso          |                        |   GitHub Actions Runner     |
+   |  - wb-control (Worker)  |<--- snapshot & merge --|  .github/workflows/         |
+   |  - wb-u-<id> per user   |                        |     refresh.yml             |
+   +-------------------------+                        |  jobs/refresh.py -> Python  |
+                                                      |  connectors + AI extraction |
+                                                      +--------------+--------------+
+                                                                     |
+                                         +---------------------------+---------------------------+
+                                         v                           v                           v
+                                  Google Workspace                 GitHub                    Jira Cloud
+                              (Gmail, Calendar, Chat,         (PRs & reviews)           (Single or multi-site)
+                                 Drive, Meet Docs)
 ```
 
-## Identity
+In local CLI mode (`app.py`), the same Python `connectors/` and `core/` modules read and write a local SQLite file (`workspace.db`) and render `briefings/LATEST.md`.
 
-Every raw item has its platform ID. A task from a ticket, review request, PR or invite has a permanent `source_id` (`jira:KEY`, `review:owner/repo#N`, `github:owner/repo#N`, `rsvp:series`). An edited message updates the task it created. The same review or QA ask from two channels is one task.
+---
 
-## Closing
+## 2. Database Tenancy and Data Model
 
-- A source that was not read completely opens and closes nothing. Missing data is never evidence.
-- Structured items close on their live state. What you closed or dropped returns only when the source changes.
-- A review requested in a repository that is not synced opens from GitHub's notification email and closes on its Merged or Closed email. Your own review sends no email, so it needs a tick.
-- Reviews and QA asked for in messages close when every PR or issue they name is finished. A bare `#N` in the title blocks this, because numbers repeat across repositories.
-- Other asks close when a message proves it, by a tick, or with `close`.
+### Multi-Tenant Isolation
+* **Control database (`wb-control`):** Accessed only by the Cloudflare Worker. Stores allowlisted users (`email`, Google `sub`, `db_name`, `db_url`), hashed browser sessions, hashed MCP bearer keys, hashed runner job keys, and each user's encrypted GitHub runner dispatch token.
+* **Per-user workspace database (`wb-u-xxxxxxxx`):** Each user gets their own Turso SQLite database. The GitHub Actions runner holds a database-scoped token (`TURSO_AUTH_TOKEN`) that can access only that single user's workspace database.
 
-## Chunks
+### Primary Entities and ID Formats
 
-A chat thread, a direct-message conversation (gaps under 4 hours), an email thread and a meeting are groups and stay whole. Groups naming the same PR or issue form a cluster of up to 25% of a chunk. Clusters are ordered by their latest message. One that does not fit starts the next chunk. Only a group larger than an empty chunk is cut, between messages, with the earlier part as context. Both the input and output token budgets of the model apply. The finished prompt is counted by the provider before sending, and whole clusters are removed until it fits.
+| Prefix | Table | Purpose |
+| :--- | :--- | :--- |
+| `T-xxx` | `tasks` | Work and personal tasks (from live APIs, AI extraction, web UI, MCP, or Telegram). Supports `scope` (`work` / `personal`), `priority` (`urgent` / `high` / `medium` / `low` / unset), `due_date`, `planned_date`, `repeat_rule`, markdown checklists in `notes`, `revision` optimistic locking, and `closed_token` reopen protection. |
+| `F-xxx`, `L-xxx`, `W-xxx` | `notes` | Extracted non-task items: FYI/announcements (`F-`), learning/updates (`L-`), and waiting-on-others commitments (`W-`). |
+| `P-xxx` | `personal_notes` | Standalone pinned personal lists and notes (for example, shopping lists, medicine lists, or reference notes) with interactive checklist parsing. |
+| `R-xxx` | `reminders` | Timed one-off or recurring reminders scheduled in UTC (`remind_at`), optionally linked to a `task_id`. |
+| *(internal)* | `raw_items` | Collected emails, chat messages, calendar events, PRs, and Jira issues, keyed by platform ID (`source_key`). |
+| *(internal)* | `transcripts` | Cached Google Meet Docs notes and transcripts, extracted once per document revision. |
+| *(internal)* | `details` | Ticket and PR body descriptions stored separately from `raw_items` so editing a description never reopens a closed task. |
+| *(internal)* | `settings` | Single JSON document validated against `schema/settings.json` (shared between Web UI, Worker, and Python). |
+| *(internal)* | `telegram_connection`, `notification_log` | Linked Telegram `chat_id` and deduplication log (`dedupe_key`) so alerts never fire twice. |
+| *(internal)* | `task_trigrams` | SQLite trigger-maintained trigram index enabling fast, typo-tolerant search across all historical tasks inside the Worker's 10 ms CPU budget. |
 
-## Ticket and PR descriptions
+### Safe Concurrent Edits and Write-Back
+The GitHub Actions runner downloads a local SQLite snapshot of the user's workspace database, runs the Python engine locally, and writes only changed rows back to Turso in transactional checkpoints.
+* User-owned columns (`user_title`, `planned_date`, `priority`, `notes`, `scope`, `repeat_rule`, manual status) are protected by conditional updates and `revision` checks so a background refresh never overwrites edits you just made in the web app, Telegram, or MCP.
+* The web UI and MCP use optimistic concurrency (`revision`): stale updates return HTTP `409 Conflict` with the latest task state.
 
-`details` holds the text of each ticket and PR, apart from `raw_items`, so an edited description never reopens a closed task. A PR is matched to its ticket by the key in its title. Tickets named in PR titles or messages but older than the sync window are read by key. A PR without a described ticket uses its own description, without unticked boxes and without lines that five or more PRs of its repository share (its template).
+---
 
-Each chunk carries an `about` list for the PRs and tickets its messages name, up to 8% of the chunk. Descriptions are shortened first, then dropped, so titles stay. A bare `#N` counts only when exactly one synced repository has that PR, and is marked. The review gets the same for each ask. Descriptions are context: they never create tasks and never prove that something is done. PRs of repositories that are not synced have no details.
+## 3. Sources, Project Bindings, and Collection
 
-## Replies
+### Project-Centric Configuration
+Instead of mixing all repositories and chats into one global bucket, **Settings -> Projects** lets you define named projects. Each project can bind:
+* Shorthand and matching keywords
+* Specific Google Chat spaces and group chats (picked from discovered spaces in the UI, excluding noise/meeting-only chats you do not select)
+* Specific GitHub repositories (`owner/repo`)
+* A dedicated Jira Cloud site (`https://<site>.atlassian.net`), email, project keys, and handed-off statuses (for example `QA` or `In Review`)
 
-One JSON object, checked in `core/extract.py`:
+This gives both the deterministic connectors and the AI extraction prompt clear boundaries between separate projects and clients.
 
-- Every alias appears as evidence or under an ignore reason.
-- A due date needs words found verbatim in its evidence.
-- Task IDs and aliases must exist. Tasks tracked by code cannot be resolved by the AI.
-- A rejected reply is sent back with its errors. After the last retry the valid part is applied and the rest stays pending.
+### Deterministic vs. AI-Extracted Items
+* **Tracked directly by code (`core/structured.py`, no AI):**
+  * Jira issues assigned to you (`jira:KEY`)
+  * GitHub PR review requests (`review:owner/repo#N`) and your own open PRs needing work (`github:owner/repo#N`)
+  * Unanswered Google Calendar invitations (`rsvp:series`)
+  * These open and close automatically based on live API state. If you manually close a review request, it only reopens if a new review request occurs after closure.
+* **Extracted by AI (`core/groups.py`, `core/extract.py`, `core/review.py`):**
+  * Google Chat threads and DMs (with parent-message context when older threads wake up)
+  * Gmail threads (with ignored senders, promotions/social excluded, and quoted reply text stripped)
+  * Google Meet Docs notes and transcripts (multi-tab Markdown export)
 
-- A message that addresses me (a mention, a direct message, a request to the whole team, a meeting action item) needs its own answer. `done` needs proof, and bulk ignoring is rejected.
-- An update must come from the task's own conversation or name its work. My own requests are not my tasks. Meeting promises count only when they name me.
-- Who is waiting is read from the chat: a mention or direct message without a reply. "Today" in such a request sets the date.
+### Multi-Attachment and Late-Shared Meeting Transcripts
+Google Meet can attach multiple Docs to a single meeting (for example, when transcription is toggled off and back on) or share notes hours after the meeting ends.
+* The Drive connector reads **every** Doc attachment on a calendar event rather than stopping at the first error or missing file.
+* Events from the last **3 days** are re-checked on subsequent syncs so late-shared transcripts are picked up automatically while still skipping empty, brief, or already-extracted docs.
 
-## Review
+### Chunking, Context, and Validation
+* **Whole-conversation groups:** Chat threads, DM sessions (gaps under 4 hours), email threads, and meetings stay intact as atomic groups. Groups referencing the same PR or Jira key are clustered together (up to 25% of a chunk).
+* **PR and ticket context (`about`):** Each chunk includes compact summaries of PRs and Jira tickets mentioned in those messages (up to 8% of the chunk) so the AI understands what is being discussed without creating duplicate tasks.
+* **Strict reply verification:** The AI must return one valid JSON object matching `core/prompts.py`. Every input message alias must appear either as evidence for an action or under an explicit ignore reason. Due dates require verbatim wording from the source message. Direct mentions, DMs, and meeting commitments where you are named cannot be bulk-ignored.
+* **Post-extraction review (`core/review.py`):** Checks open asks against newer messages, live PR/ticket states, and calendar events. Closes asks when linked PRs/tickets finish or your own message confirms completion; flags uncertain or stale items into **Still relevant?**.
 
-After extraction, `core/review.py` checks every open ask against later messages, live states and the calendar. It closes an ask only when a PR or ticket it names is finished, or my own message proves it. Anything else it doubts moves to "Still relevant?" with the reason. It can lower an impact and clear a date or a wait, except while a mention is unanswered. The number of asks per request follows the model's chunk size.
+---
 
-## Ranking
+## 4. Ranking, Scopes, and Views
 
-| Tier | First rule that matches |
+Both `core/ranking.py` (Python) and `worker/src/ranking.ts` (TypeScript) implement the exact same deterministic ranking rules (verified by shared fixture tests):
+
+| Tier | Matched when |
 | :--- | :--- |
-| Handed off | Jira status in `jira.handed_off_statuses` with no open PR |
-| Still relevant? | Doubted by the review, overdue by more than 14 days, or undated and quiet for 21 |
-| Now | Overdue, production impact, blocks a release, due today or tomorrow |
-| Today | Someone waits, review requested, CI failing, conflicts or changes requested, blocks someone, Jira Highest, invite within 2 days |
-| This week | Due within 7 days, Jira In Progress, QA asked of you, meeting commitments, other single invites |
-| Later | Everything else, and recurring invites |
+| **Handed off** | Jira status is in `handed_off_statuses` with no open PR waiting on you |
+| **Still relevant?** | Flagged by review, overdue beyond `overdue_stale_days` (default 14), or undated and quiet for `quiet_days` (default 21) |
+| **Now** | Overdue, production impact, blocks a release, due within `due_soon_days` (default 1), or marked `urgent` |
+| **Today** | Someone is waiting on you, review requested, CI failing, merge conflicts or changes requested, blocks someone, Jira Highest, invite within `rsvp_days` (default 2), `planned_date <= today`, or marked `high` |
+| **This week** | Due within `week_days` (default 7), Jira In Progress, QA requested, meeting commitments, or single upcoming invites |
+| **Later** | Everything else, recurring invites, or items explicitly marked `low` priority |
 
-Thresholds are in `config.yaml` under `ranking`.
+Follow-up PR reviews (PRs you already reviewed once) automatically sort ahead of fresh first-time reviews.
 
-## Page edits
+### Work vs. Personal Scope
+* Every task has a `scope` (`work` or `personal`).
+* High-priority, urgent, or due-today personal tasks surface in your **Today -> Focus** view under **Personal priority & today** so important errands are not buried.
+* Switching the scope filter to **Work only** hides personal tasks and pinned personal lists immediately (useful during screen shares).
 
-`pages` stores what each page showed. Before a run, changed pages are compared with it. Deletions are ignored when more than half of the lines are gone, and an ID that still appears anywhere is not a deletion. `undo` re-renders the page, so reverted edits are not applied again.
+---
 
-## Time
+## 5. Live Calendar Sync, Notifications, and Telegram Bot
 
-Timestamps are stored in UTC. Everything shown, and `--from-date` / `--to-date`, uses `user.timezone`.
+The Cloudflare Worker runs a single `* * * * *` (every minute) Cron Trigger (`worker/src/index.ts`):
 
-## Limits
+| Cadence | Task | Behavior |
+| :--- | :--- | :--- |
+| **Every 5 minutes** | `tickCalendarSync` | Calls Google Calendar API directly from the Worker (`now - 2h` to `now + 4d`), updates `raw_items`, and detects rescheduled, cancelled, or newly added (within 24h) timed meetings. Sends a deduplicated Telegram change alert when `calendar_change_alerts` is on. |
+| **Every 1 minute** | `tickNotifications` | Checks upcoming meetings, custom reminders (`R-xxx`), and scheduled daily digests. Right before any meeting reminder fires, `verifyCalendarEventLive` fetches that single event live from Google Calendar; if cancelled, declined, or moved, `raw_items` is updated and the stale alert is suppressed. |
+| **Every 15 minutes** | `scheduled` | Checks whether each user's configured `morning_hour` has passed and dispatches their daily GitHub Actions refresh once per day. |
 
-Each model has its own pacer at 80% of its per-minute limits. Requests per day are counted in `llm_usage.json`, outside the database, so `undo` does not reset them. The count follows midnight Pacific. Google APIs share `connectors/rate_limit.py`.
+### Quiet Hours Rule
+* **Meeting reminders** (default 10m and 1m before start), **calendar change alerts**, and **explicit timed reminders (`R-xxx`)** always fire, even during quiet hours or outside normal work hours.
+* **Automatic daily digests** (morning briefing, midday nudge, end-of-day check-in) respect quiet hours and optional weekday-only toggles.
 
-## Known limits
+### Telegram Natural Language and Voice Capture
+Messages and voice notes (up to 8 MB) sent to the Telegram bot webhook (`/api/telegram/webhook`) are verified with `X-Telegram-Bot-Api-Secret-Token` and parsed using **`gemini-3.5-flash-lite`** (chosen for fast latency and high daily request limits). Supported intents include adding tasks or reminders, updating/toggling checklists on tasks or personal lists, completing tasks, rescheduling today's tasks, updating notification settings, and searching tasks, lists, or meeting context.
 
-- Chat is read by creation time, so an edit to a message older than the last sync is not seen.
-- A newly added Space has no history until `backfill` runs.
-- Jira comments and PR comments are not read.
+---
+
+## 6. MCP Server
+
+The Worker exposes a Streamable HTTP / JSON-RPC MCP endpoint at `/mcp` authenticated via `Authorization: Bearer <bot-key>`.
+
+| Category | Tools (23 total) |
+| :--- | :--- |
+| **Brief & Tasks** | `get_brief`, `search_tasks`, `get_task`, `add_task`, `edit_task`, `bulk_reschedule` |
+| **Notes & Lists** | `dismiss_note`, `reopen_note`, `list_personal_notes`, `save_personal_note`, `edit_personal_note`, `delete_personal_note` |
+| **Context & Memory** | `get_context`, `search_meetings` |
+| **Reminders & Alerts** | `list_reminders`, `add_reminder`, `snooze_reminder`, `complete_reminder`, `delete_reminder`, `get_notification_settings`, `update_notification_settings` |
+| **Refresh Control** | `request_refresh`, `get_refresh_status` |
+
+---
+
+## 7. Security and Privacy Model
+
+* **Credential separation:** Google OAuth client secrets and encrypted user refresh tokens stay strictly inside the Cloudflare Worker (`APP_KEY` AES-GCM encryption). GitHub Actions runners request short-lived Google access tokens via `POST /api/job/google-token` using their per-user `BRIEFING_JOB_KEY`.
+* **Runner secrets stay with the user:** GitHub, Jira, and runner Gemini keys live in each user's own GitHub Actions repository secrets and are never stored in the web app database.
+* **Jira host pinning:** The runner sends Jira API tokens only to hosts explicitly pinned in the repository's `JIRA_SITE` or `JIRA_SITES_JSON` secret.
+* **Quiet public logs:** Because free GitHub Actions runners run on public repositories, `jobs/refresh.py` prints only allowlisted counts, stages, and error categories by default. Debug mode is opt-in for a single run only.
+* **Prompt injection defense:** Raw messages and meeting text are treated as untrusted data. Strict JSON schema validation prevents model output from calling external APIs, changing settings, or closing code-tracked structured tasks.
+
+---
+
+## 8. Known Limits and Future Roadmap
+
+* **Current limits:**
+  * Google Chat API reads messages by creation time; edits to messages older than the previous sync are not detected.
+  * Adding a new Chat Space requires running a backfill to pull historical messages before the current sync cursor.
+  * Jira issue comments and GitHub PR review body threads (beyond review state/requested reviewers) are not yet ingested.
+* **Deferred until dedicated hosting:**
+  * Near-real-time GitHub/Jira webhook sync (beyond scheduled refreshes).
+  * Write-back actions (commenting on Jira/GitHub or replying to emails/calendar invites directly from Work Briefing).

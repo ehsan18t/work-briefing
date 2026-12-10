@@ -1,5 +1,7 @@
 # Cloud work briefing: proof-of-concept plan
 
+> **Historical build plan:** This document records the original hosted proof-of-concept plan from December 2026. For the up-to-date system specification and setup guides (including project bindings, personal/work scopes, live calendar sync, Telegram bot, and MCP tools), see **[Architecture & Specification](ARCHITECTURE.md)**, **[Self-Hosting & Deployment Setup](CREDENTIALS_SETUP.md)**, **[User & GitHub Actions Runner Setup](RUNNER_SETUP.md)**, and **[Telegram Bot & MCP Setup](TELEGRAM_AND_MCP.md)**.
+
 **Goal.** With the laptop off, a new work request appears in the brief, the user moves it to Friday on the website, completes it through the bot, and the next refresh remembers both decisions. Someone who uses only the website can do the whole workflow there.
 
 **Scope: a free-tier proof of concept.** This is a real hosted demo built only on free tiers:

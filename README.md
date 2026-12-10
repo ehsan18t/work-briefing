@@ -1,101 +1,128 @@
-# Work Briefing: Google Workspace Daily Briefing & Task Memory Engine
+# Work Briefing
 
-A local-first Python CLI that collects your workplace activity across **Google Chat**, **Gmail**, **Google Calendar**, **Google Meet Docs (Drive/Docs)**, **GitHub**, and **Jira** into a local SQLite database, lets an AI extract facts from messages and meetings, and writes a priority-first briefing page from the database. PRs, tickets and invites are tracked by code from their APIs, without AI.
+Work Briefing is a personal command center for work and daily life. It collects activity from **Google Chat**, **Gmail**, **Google Calendar**, **Google Meet Docs (Drive/Docs)**, **GitHub**, and **Jira**, extracts actionable tasks and commitments with AI, tracks structured items (PRs, Jira tickets, calendar invites) directly from live APIs, and surfaces everything in a web app, an **MCP server** for AI assistants, and a **Telegram bot** with voice/text capture and live reminders.
 
-Built so you never drop a task, never pay high LLM API token bills, and never suffer from duplicate task bloat across stateless daily chats.
-
----
-
-## Hosted demo
-
-A free-tier hosted version runs the same engine with the laptop off: a website and MCP endpoint on Cloudflare Workers, data in Turso, and refreshes on GitHub Actions in each user's own runner repository.
-
-* **[Runner setup (`docs/RUNNER_SETUP.md`)](docs/RUNNER_SETUP.md)**: fork, add secrets, connect the repository, refresh.
-* **[Cloud plan (`docs/CLOUD_IMPLEMENTATION_PLAN.md`)](docs/CLOUD_IMPLEMENTATION_PLAN.md)**: design, status and what still needs checking.
-* **[Decision log (`docs/DECISIONS.md`)](docs/DECISIONS.md)**: what was chosen on purpose and why, and the open findings. Check it before reporting something as a bug.
-* **[Processing the AI backlog by hand (`docs/MANUAL_AI.md`)](docs/MANUAL_AI.md)**: when the Gemini model is unavailable, process waiting items with an assistant such as Gemini CLI.
-
-| Part | Where | Checks |
-| --- | --- | --- |
-| Worker and web app | `worker/`, `web/`, `shared/`, `wrangler.jsonc` | `npm run check`, `npm run typecheck`, `npm test`, `npm run build` |
-| Refresh job | `jobs/refresh.py`, `.github/workflows/refresh.yml` | `python -m unittest discover -s tests` |
-| Databases | `migrations/`, `python -m jobs.admin migrate` | Applied by the owner, never by forks |
-
-## Documentation
-
-* **[Architecture & Design (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**: How the stateless fresh-chat loop, 3-layer deduplication, 100% source coverage guard, two-stage transcript cache, and API quota pacing work.
-* **[Google Cloud & OAuth Setup (`docs/GOOGLE_SETUP.md`)](docs/GOOGLE_SETUP.md)**: Step-by-step guide to creating your GCP project, enabling the 5 Workspace APIs, and configuring `credentials.json`.
+The AI extracts facts from messages and meetings. Deterministic code owns task identity, live state, ranking, checklists, recurrence, and notifications.
 
 ---
 
-## Key Capabilities
+## How It Works
 
-* **Unified Google Workspace Collector:**
-  * **Google Chat:** Spaces, Group Chats, and DMs, grouped by thread with automatic root-message parent context when older threads wake up.
-  * **Gmail:** Incremental sync with server-side ignored-sender filtering, HTML cleanup, reply-quote stripping, SQLite ID caching, and `threads.get` batching.
-  * **Google Calendar:** Upcoming + modified/cancelled/rescheduled events with explicit change hints and automatic attached Google Doc discovery.
-  * **Google Meet Notes & Transcripts:** Multi-tab Google Docs Markdown export (*Notes* + *Transcript* tabs), one-time extraction cache ("extract once, reuse forever"), and automatic detection of empty, brief, or unsupported-language calls.
-* **GitHub and Jira, Live:** Tickets, review requests, your PRs that need work and unanswered invites open and close by their real state.
-* **Priority by Facts:** The AI never chooses a priority. Code ranks from due dates (with the quoted words that state them), who is waiting, impact and live state, and prints the reason on each line.
-* **Feedback on the Page:** Tick = done, delete the line = drop, edit the title or date to change it.
-* **Nothing Dropped Silently:** Every message sent to the AI must be accounted for in its reply, or it stays pending. Every change is preceded by a backup and reversible with `undo`.
-* **Built-In Quota Resilience:** Shared rolling-window `QuotaPacer` and exponential backoff retries across all Google APIs (tuned for post-May 2026 Gmail 6,000 units/min limits).
+Work Briefing can run in two modes:
+
+1. **Hosted mode (recommended, free tier):**
+   * **Cloudflare Workers** hosts the web app, REST API, Google OAuth token broker, MCP server (`/mcp`), Telegram bot webhook, and a 1-minute Cron Trigger (for meeting reminders, 5-minute live calendar sync, daily digests, and scheduled morning refreshes).
+   * **Turso** stores one control database (`wb-control`) plus one isolated SQLite workspace database per user (`wb-u-xxxxxxxx`).
+   * **GitHub Actions** runs the Python collector and AI extraction pipeline inside each user's own runner repository (the main repo for the owner, or a fork for other users).
+2. **Local CLI mode:**
+   * Runs the same Python collector and extraction engine locally with `app.py`, writing to a local `workspace.db` and `briefings/LATEST.md`.
+
+---
+
+## Key Features
+
+### Daily Focus, Tasks, and Personal Life
+* **Unified Today View:** Organizes work into clear sections (**Focus**, **Personal**, **Direct asks**, **PR reviews**, **Jira & my PRs**, **Later & stale**, **Waiting & FYI**) with upcoming meetings in an Agenda panel.
+* **Work and Personal Scopes:** Keep personal errands, shopping/medicine lists, and daily reminders alongside work tasks. Toggle **Work only** when screen-sharing to hide personal tasks and lists.
+* **Checklists and Pinned Lists (`P-xxx`):** Add interactive markdown checklists to any task or standalone personal list, with progress counts (`3/5`) and one-click ticking.
+* **Recurrence:** Repeat tasks and reminders on `daily`, `weekdays`, `weekly`, `monthly`, or `every:N:days` schedules. Completing a recurring task advances its date and resets its checklist.
+* **Priorities and Planning:** Set `urgent`, `high`, `medium`, or `low` priority overrides, plan dates, bulk-reschedule lower-priority tasks, and inspect tasks in place without losing your scroll position.
+* **Command Palette and Themes:** Press `Ctrl+K` (or `Cmd+K`) to search tasks, lists, or meeting context, or switch between light, dark, and system themes.
+
+### Project-Centric Workspace Connectors
+* **Project Bindings:** Define projects in **Settings -> Projects** and bind each project's Google Chat spaces/groups, GitHub repositories, and Jira Cloud site (supporting multiple separate Jira Cloud sites).
+* **Google Chat:** Reads Spaces, Group Chats, and DMs by thread, pulling parent context when older threads wake up.
+* **Gmail:** Incremental history sync with ignored-sender filtering, HTML cleanup, quote stripping, and `threads.get` batching.
+* **Google Calendar:** Syncs upcoming, modified, rescheduled, and cancelled meetings, plus attached Google Docs.
+* **Google Meet Notes and Transcripts:** Exports multi-tab Google Docs (*Notes* and *Transcript* tabs) as Markdown, caches extracted facts once, skips empty or brief calls automatically, and re-checks meetings for up to 3 days to catch late-shared or multi-attachment transcripts.
+* **GitHub and Jira:** Tracks assigned Jira issues, PR review requests (distinguishing follow-up reviews from first-time reviews), and your open PRs with live open/closed state.
+
+### Context and Memory
+* **Meeting Memory and Commitments:** Tracks what you promised to do, who is waiting on you, who you are waiting on, and key decisions from past meetings.
+* **Instant Topic Lookup:** Ask for context on any person, project, or topic in the web app (`Ctrl+K`), in Telegram (`/context <topic>`), or via MCP (`get_context`, `search_meetings`).
+
+### Live Telegram Bot and Proactive Alerts
+* **Meeting Alerts That Never Miss:** Checked every minute via Cloudflare Cron. Fires configurable reminders (default: **10 minutes** and **1 minute** before start), even during quiet hours or outside work hours, with relevant open tasks and promises attached to the first alert.
+* **Zero False Positives on Reschedules:** Syncs Google Calendar live every 5 minutes directly from the Worker and re-verifies each meeting live right before an alert fires. Rescheduled, cancelled, or newly added meetings trigger an instant Telegram update instead of a stale reminder.
+* **Daily Digests and Custom Reminders (`R-xxx`):** Configurable morning digest, midday urgent/overdue nudge, end-of-day check-in (with one-tap rollover to tomorrow), and one-off or recurring timed reminders with snooze buttons.
+* **Natural Text and Voice Note Capture:** Send a regular text message or voice note to the bot (powered by `gemini-3.5-flash-lite`) to add tasks, set reminders, append to shopping/medicine lists, or query your workspace.
+
+### MCP Server for AI Assistants
+* Exposes **23 MCP tools** at `https://<your-worker>/mcp` authenticated with a per-user `Authorization: Bearer <key>` header. Works with any MCP client that supports custom HTTP headers.
+
+---
+
+## Documentation Guide
+
+Choose the guide that matches what you want to do:
+
+| Guide | Who it is for | What it covers |
+| :--- | :--- | :--- |
+| **[Architecture & Specification](docs/ARCHITECTURE.md)** | Developers & power users | Full system design, data model, extraction/ranking rules, live calendar sync, Telegram pipeline, MCP tools, and security model. |
+| **[Google Cloud & OAuth Setup](docs/GOOGLE_SETUP.md)** | Everyone (hosted & local) | Step-by-step Google Cloud Console setup: enabling the 5 Workspace APIs, Google Chat configuration stub, OAuth consent screen, and creating Web or Desktop OAuth clients. |
+| **[Self-Hosting & Deployment Setup](docs/CREDENTIALS_SETUP.md)** | Instance owners | End-to-end setup for Cloudflare Workers, Turso databases, Worker secrets, Google Web OAuth, and deploying your own hosted instance. |
+| **[User & GitHub Actions Runner Setup](docs/RUNNER_SETUP.md)** | Hosted users | Signing in, connecting Google, configuring Projects, adding GitHub Actions secrets (including multi-site Jira), connecting the runner repository, and troubleshooting refreshes. |
+| **[Telegram Bot & MCP Setup](docs/TELEGRAM_AND_MCP.md)** | Hosted users & owners | Creating a bot with `@BotFather`, registering the webhook, linking your chat ID, configuring notifications, using text/voice capture, and connecting MCP clients. |
+| **[Manual AI Backlog Processing](docs/MANUAL_AI.md)** | Hosted owners | Processing waiting extraction chunks with a local AI assistant if the Gemini API is down or out of quota. |
+| **[Decision Log](docs/DECISIONS.md)** | Maintainers | Deliberate architectural trade-offs and why they were chosen. |
+
+Historical build notes are kept in [docs/CLOUD_IMPLEMENTATION_PLAN.md](docs/CLOUD_IMPLEMENTATION_PLAN.md), [docs/PLAN.md](docs/PLAN.md), and [docs/REVIEW_FINDINGS.md](docs/REVIEW_FINDINGS.md).
 
 ---
 
 ## Quick Start
 
-### 1. Install Dependencies
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-```
+### Option A: Hosted Setup (Recommended)
+1. **Deploy the hosted app (owner, one-time):** Follow **[Self-Hosting & Deployment Setup](docs/CREDENTIALS_SETUP.md)** and **[Google Cloud & OAuth Setup](docs/GOOGLE_SETUP.md)**.
+2. **Connect your runner and sources:** Follow **[User & GitHub Actions Runner Setup](docs/RUNNER_SETUP.md)** to fork or use the repo, add repository secrets, and run your first backfill.
+3. **Turn on Telegram and MCP (optional):** Follow **[Telegram Bot & MCP Setup](docs/TELEGRAM_AND_MCP.md)**.
 
-### 2. Configure Google Workspace & Profile
-1. Follow **[`docs/GOOGLE_SETUP.md`](docs/GOOGLE_SETUP.md)** to create and place `credentials.json` in the project root.
-2. Copy `config.example.yaml` to `config.yaml` (git ignores it, so your details stay local), then edit it with your `user.name`, `user.aliases`, `user.email`, `user.timezone`, your Chat spaces under `chat.channels`, and any ignored email senders or Drive folder/keyword rules.
-3. For GitHub and Jira, fill in the `github` and `jira` sections and set `GITHUB_TOKEN` and `JIRA_API_TOKEN` in `.env`. A blank or disabled section is skipped.
-
-### 3. Initial 30-Day Backfill (One-Time)
-Pull your last 30 days of Workspace data into SQLite:
-```bash
-python app.py backfill --days 30
-```
-Then run `python app.py auto --no-sync`. It splits the history into chronological chunks so no single prompt is overloaded.
-
----
-
-## Everyday Workflow
-
-```bash
-python app.py auto
-```
-
-It reads the edits you made on the page, syncs every source, shows the planned requests against the model's daily limit, extracts new items, and rewrites `briefings/LATEST.md`. Use `--profile real` for one run on another model profile, and `--dry-run` to sync and see the plan without LLM requests or task changes.
-
-Without an API key, `python app.py daily` does the same through the clipboard and any AI chat.
+### Option B: Local CLI Only
+1. Install Python dependencies:
+   ```bash
+   python -m venv .venv
+   # Windows (PowerShell): .venv\Scripts\Activate.ps1
+   # macOS/Linux: source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+2. Follow **[Google Cloud & OAuth Setup](docs/GOOGLE_SETUP.md)** (Desktop app section) and place `credentials.json` in the project root.
+3. Copy `config.example.yaml` to `config.yaml` and `.env.example` to `.env`, then fill in your profile, sources, and API keys (`GEMINI_API_KEY`, plus optional `GITHUB_TOKEN` and `JIRA_API_TOKEN`).
+4. Run an initial 30-day backfill and process it:
+   ```bash
+   python app.py backfill --days 30
+   python app.py auto --no-sync
+   ```
+5. For daily runs:
+   ```bash
+   python app.py auto
+   ```
+   Without a Gemini API key, use `python app.py daily` to run via clipboard with any AI chat.
 
 ---
 
-## CLI Command Reference
+## Local CLI Commands
 
 | Command | Description |
 | :--- | :--- |
-| `auto` | Full run. `--profile`, `--dry-run`, `--no-sync`, `--skip-transcripts`, `--max-transcripts`, `--from-date`, `--to-date`. |
-| `page` | Reads page edits, syncs, and rebuilds the page without AI. `--no-sync` skips the sync. |
-| `daily` | Clipboard version of `auto`. |
-| `export`, `apply` | One chunk to the clipboard, and its JSON reply back. `apply --salvage` keeps the valid part of a faulty reply. |
-| `close` | Completes tasks by ID, or drops them with `--cancel`. |
-| `undo` | Reverts the last change: an AI reply, a sync, page edits, `close` or `reset-tasks`. |
-| `list-spaces` | Chat Spaces and their configured role. `--live` asks Google Chat. |
-| `backfill` | Pulls the past `--days 30`, including the history of a newly added Space. |
-| `reset-tasks` | Clears tasks and notes so the next run rebuilds them from stored data. |
-| `export-transcript`, `apply-transcript`, `skip-transcript`, `recheck-transcripts` | Manual transcript handling. |
-| `status` | Counts of tasks, pending items and transcripts. |
+| `python app.py auto` | Syncs all sources, extracts new items with AI, reviews open asks, and writes `briefings/LATEST.md`. Flags: `--profile`, `--dry-run`, `--no-sync`, `--skip-transcripts`, `--max-transcripts`, `--from-date`, `--to-date`. |
+| `python app.py page` | Reads manual edits from `briefings/LATEST.md`, syncs structured sources, and rebuilds the page without AI. |
+| `python app.py daily` | Clipboard workflow version of `auto` (no API key needed). |
+| `python app.py backfill --days 30` | Pulls historical Workspace, GitHub, and Jira data into SQLite. |
+| `python app.py status` | Shows counts of open tasks, pending raw items, and unprocessed transcripts. |
+| `python app.py close <ID>` | Marks tasks done, or drops them with `--cancel`. |
+| `python app.py undo` | Reverts the last database change and re-renders the page. |
+| `python app.py list-spaces --live` | Lists Google Chat spaces and their configured roles. |
+| `python app.py reset-tasks` | Clears extracted tasks and notes so the next run rebuilds them from stored raw data. |
 
-Run the tests with `python -m unittest discover -s tests`.
+---
+
+## Development & Verification Commands
+
+| Area | Files | Checks |
+| :--- | :--- | :--- |
+| Worker, web UI, shared logic | `worker/`, `web/`, `shared/`, `wrangler.jsonc` | `npm run check`, `npm run typecheck`, `npm test`, `npm run build` |
+| Python engine & hosted runner | `core/`, `connectors/`, `jobs/`, `tests/` | `python -m unittest discover -s tests` |
+| Database migrations | `migrations/`, `jobs/admin.py` | `python -m jobs.admin migrate` |
 
 ---
 
@@ -104,32 +131,44 @@ Run the tests with `python -m unittest discover -s tests`.
 ```text
 work-briefing/
 ├── README.md
-├── docs/
-│   ├── ARCHITECTURE.md       # System design, deduplication & quota architecture
-│   └── GOOGLE_SETUP.md       # Google Cloud & OAuth 2.0 setup guide
-├── config.example.yaml       # Template for your local config.yaml (profile, filters, quotas)
-├── requirements.txt
-├── app.py                    # Unified CLI (`daily`, `export`, `apply`, etc.)
-├── core/
-│   ├── db.py                 # SQLite schema, migrations, backups
-│   ├── models.py             # Models, profiles, pacing, daily request count
-│   ├── llm.py                # Gemini and OpenAI-compatible calls
-│   ├── groups.py             # Context groups and token-based chunks
-│   ├── prompts.py            # Rules and reply schema for the AI
-│   ├── extract.py            # Prompt data, reply validation, applying facts
-│   ├── transcripts.py        # One-time meeting extraction
-│   ├── structured.py         # Tickets, reviews, PRs and invites from live state
-│   ├── ranking.py            # Priority tiers and their reasons
-│   ├── page.py               # Briefing page and reading your edits
-│   └── localtime.py          # Conversions to and from user.timezone
-├── tests/
-└── connectors/
-    ├── auth.py               # OAuth 2.0 login & automatic token refresh
-    ├── rate_limit.py         # Shared QuotaPacer & exponential backoff retry
-    ├── gmail.py              # Quota-aware Gmail sync + reply stripping + thread batching
-    ├── calendar.py           # Event sync + reschedule/cancel detection + Doc links
-    ├── chat.py               # Spaces/DMs/Groups + automatic parent thread context
-    ├── github.py             # Pull requests and your review state
-    ├── jira.py               # Jira Cloud issues and their descriptions
-    └── drive.py              # Multi-tab Docs Markdown export + empty-call auto-skip
+├── .env.example                 # Template for local and deployment credentials
+├── config.example.yaml          # Template for local CLI config.yaml
+├── wrangler.jsonc               # Cloudflare Worker configuration and cron trigger
+├── package.json                 # Web UI and Worker scripts
+├── requirements.txt             # Python collector and engine dependencies
+├── app.py                       # Local CLI entry point
+├── schema/
+│   └── settings.json            # Shared settings schema and defaults (Web + Worker + Python)
+├── migrations/
+│   ├── control/                 # Turso control database migrations
+│   └── workspace/               # Per-user Turso workspace database migrations
+├── web/                         # React + Mantine + TanStack Router/Query frontend
+│   └── src/
+│       ├── pages/               # Today, All tasks, Settings, Run details
+│       └── components/          # TaskDrawer, ContextDrawer, CommandPalette, PersonalNotes, ThemeToggle
+├── worker/                      # Cloudflare Worker backend
+│   ├── src/
+│   │   ├── index.ts             # HTTP router and 1-minute Cron Trigger handler
+│   │   ├── api.ts               # Authenticated web REST API
+│   │   ├── auth.ts              # Google OAuth sign-in, sessions, and CSRF protection
+│   │   ├── google.ts            # Encrypted Google token storage and short-lived token broker
+│   │   ├── calendar_sync.ts     # 5-minute live Google Calendar sync and pre-alert verification
+│   │   ├── notify.ts            # 1-minute meeting alerts, custom reminders, and daily digests
+│   │   ├── telegram.ts          # Telegram webhook, inline buttons, and Gemini 3.5 Flash Lite capture
+│   │   ├── mcp.ts               # MCP JSON-RPC endpoint (23 tools)
+│   │   ├── tasks.ts             # Tasks, checklists, recurrence, bulk reschedule, trigram search
+│   │   ├── personal_notes.ts    # Pinned personal lists and notes (P-xxx)
+│   │   ├── reminders.ts         # One-off and recurring timed reminders (R-xxx)
+│   │   ├── context.ts           # Topic/person context and meeting memory search
+│   │   └── ranking.ts           # Deterministic priority ranking (mirrors core/ranking.py)
+│   └── test/                    # Node test suite for Worker modules
+├── shared/                      # Shared TypeScript types, checklist parser, settings validator
+├── jobs/                        # Hosted GitHub Actions runner and Turso admin tools
+│   ├── refresh.py               # Runner entry point (snapshot, sync, extract, conditional write-back)
+│   ├── admin.py                 # Owner CLI for Turso migrations, provisioning, and tokens
+│   └── manual.py                # Manual AI backlog processing helper
+├── core/                        # Python briefing engine (extraction, review, ranking, transcripts)
+├── connectors/                  # Gmail, Calendar, Chat, Drive/Docs, GitHub, Jira connectors
+├── tests/                       # Python unit and hosted integration tests
+└── docs/                        # Setup guides, architecture spec, and decision log
 ```

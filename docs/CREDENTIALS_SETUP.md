@@ -1,92 +1,214 @@
-# Credentials for building and deploying the proof of concept
+# Self-Hosting & Deployment Setup
 
-This is the one-time setup that lets Claude implement, deploy and test the [cloud plan](CLOUD_IMPLEMENTATION_PLAN.md). Put every value in `.env` in the project root. `.env` is ignored by git, and [`.env.example`](../.env.example) lists every name. **Do not paste values into a chat.** Claude reads them from `.env` and never prints them.
+This guide explains how an **instance owner** deploys their own hosted copy of Work Briefing on free tiers:
 
-Steps were checked against each provider's documentation on 9 December 2026.
+* **Cloudflare Workers** hosts the web app, REST API, MCP endpoint, Telegram webhook, and 1-minute Cron Trigger.
+* **Turso** hosts the control database (`wb-control`) and one isolated SQLite workspace database per user (`wb-u-xxxxxxxx`).
+* **Google Cloud** provides Google Sign-In and read-only Workspace OAuth.
+* **GitHub Actions** runs the Python collector and AI extraction job (configured afterward in [Runner Setup](RUNNER_SETUP.md)).
 
-## Summary
+> If someone else already hosts Work Briefing for you and invited your email, skip this guide and go straight to **[User & GitHub Actions Runner Setup](RUNNER_SETUP.md)**.
 
-| # | What | `.env` name(s) | Needed for | Time |
-| --- | --- | --- | --- | --- |
-| 1 | Cloudflare API token and account ID | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Deploying the Worker | 5 min |
-| 2 | Turso organization slug and Platform API token | `TURSO_ORG`, `TURSO_API_TOKEN` | Creating databases and scoped tokens | 10–15 min (needs WSL) |
-| 3 | GitHub CLI `workflow` scope | none (`gh` login) | Creating the repository, pushing workflows, setting Actions secrets | 2 min |
-| 4 | Google Web OAuth client | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Website sign-in and Google data access | 10 min |
-| 5 | Two answers (below) | none | Repository name and MCP client | 1 min |
-| 6 | Already in `.env` | `GEMINI_API_KEY`, `GITHUB_TOKEN`, `JIRA_API_TOKEN` | The collector | done |
-| 7 | Dispatch token (**later**) | `BRIEFING_DISPATCH_TOKEN` | Starting runs from the website | Claude will ask in phase 1 |
+---
 
-Claude generates the other secrets itself: the encryption key, job keys, bot keys, session secrets and per-database tokens.
+## Prerequisites
 
-## 1. Cloudflare
+* **Node.js 24+** (`node -v`) and `npm`
+* **Python 3.13+** (`python --version`) with `pip install -r requirements.txt`
+* A free **Cloudflare** account, **Turso** account, **Google Cloud** project, and **GitHub** account
+* *(Optional, for Telegram bot and voice capture)* A Telegram account and a free **Google AI Studio** API key (`GEMINI_API_KEY`)
 
-1. **API token.** Open [API Tokens](https://dash.cloudflare.com/profile/api-tokens) (My Profile → API Tokens) and select **Create token**. Choose the **Edit Cloudflare Workers** template, keep its defaults, and select **Create token**. Copy the token into `CLOUDFLARE_API_TOKEN`. Cloudflare shows it only once.
-   - The template grants Workers scripts, routes, KV, R2 and tail access, plus account and user read. [Template reference](https://developers.cloudflare.com/fundamentals/api/reference/template/)
-2. **Account ID.** Open **Workers & Pages** and copy **Account ID** from **Account Details** into `CLOUDFLARE_ACCOUNT_ID`. You can also press Ctrl+K and search "Copy account ID". [Find account ID](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)
-3. **workers.dev subdomain.** On **Workers & Pages**, check that **Your subdomain** is set; if not, select **Change** and choose one. The site will live at `https://work-briefing.ahsan-khan.workers.dev` (deployed 9 December 2026). Tell Claude the subdomain, or Claude reads it with the token. [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+---
 
-Wrangler reads `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for non-interactive deploys. [Wrangler variables](https://developers.cloudflare.com/workers/wrangler/system-environment-variables/)
+## Quick Checklist of Credentials
 
-## 2. Turso
+Copy `.env.example` to `.env` in the repository root. `.env` is ignored by git.
 
-Turso documents creating the first Platform API token **only through its CLI**. On Windows the CLI needs WSL ("Installing the Turso CLI on Windows requires that you have WSL installed"). This machine's only WSL distribution is Docker Desktop's internal one, so install Ubuntu first.
+| Service | Values Needed | Where They Go |
+| :--- | :--- | :--- |
+| **Cloudflare** | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Local `.env` (for `npm run deploy`) |
+| **Turso** | `TURSO_ORG`, `TURSO_API_TOKEN`, group token | Local `.env` + Worker secrets (`TURSO_PLATFORM_TOKEN`, `TURSO_GROUP_TOKEN`) |
+| **Google Cloud** | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Local `.env` + Worker secrets |
+| **Worker App** | `APP_KEY` (32-byte random key), `ALLOWED_EMAILS` | Worker secrets (keep a backup of `APP_KEY` in `.env`!) |
+| **Telegram + Gemini** *(optional)* | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `GEMINI_API_KEY` | Worker secrets (see [Telegram & MCP Setup](TELEGRAM_AND_MCP.md)) |
 
-1. In PowerShell, run `wsl --install -d Ubuntu`, then open **Ubuntu** from the Start menu and create a Linux user.
-2. Inside Ubuntu, install the Turso CLI with the command on [Turso CLI installation](https://docs.turso.tech/cli/installation).
-3. Run `turso auth login` and sign in (or sign up) in the browser.
-4. Run `turso org list` and copy your organization (or personal account) slug into `TURSO_ORG`.
-5. Run `turso auth api-tokens mint work-briefing-dev --org <your-slug>` and copy the token into `TURSO_API_TOKEN`. Turso shows it only once. [Mint API tokens](https://docs.turso.tech/cli/auth/api-tokens/mint)
+---
 
-With this token, Claude uses Turso's Platform API to do the rest:
+## Step 1: Clone the Repository and Install Dependencies
 
-- create the group in the location closest to you;
-- create the control and workspace databases;
-- mint per-database tokens: [create database token](https://docs.turso.tech/api-reference/databases/create-token), [create group](https://docs.turso.tech/api-reference/groups/create).
+```bash
+git clone https://github.com/<your-github-username>/work-briefing.git
+cd work-briefing
+npm install
+pip install -r requirements.txt
+cp .env.example .env
+```
 
-You can revoke the API token in Turso after the demo.
+---
 
-## 3. GitHub CLI
+## Step 2: Set Up Cloudflare
 
-`gh` is already logged in on this machine as your personal account (`ehsan18t`), with the `repo` scope. Pushing workflow files needs one more scope: GitHub's `workflow` scope "grants the ability to add and update GitHub Actions workflow files". [OAuth scopes](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)
+### 2.1 Choose Your `workers.dev` Subdomain
+1. Log in to the [Cloudflare Dashboard](https://dash.cloudflare.com/).
+2. In the left sidebar, open **Compute (Workers) -> Workers & Pages** (or **Workers & Pages**).
+3. On the right side under **Account Details**, check **Your subdomain**. If none is set, click **Change** and pick one.
+   * Your hosted app URL will be `https://work-briefing.<your-subdomain>.workers.dev`.
+4. From the same **Account Details** panel, copy your **Account ID** and put it in `.env` as `CLOUDFLARE_ACCOUNT_ID`.
 
-1. Make sure the personal account is active by running `gh auth switch --user ehsan18t`.
-2. Run `gh auth refresh --hostname github.com --scopes workflow` and approve it in the browser. [gh auth refresh](https://cli.github.com/manual/gh_auth_refresh)
+### 2.2 Create a Cloudflare API Token
+1. Click the profile icon at the top right -> **My Profile -> API Tokens** (or open [API Tokens](https://dash.cloudflare.com/profile/api-tokens)).
+2. Click **Create Token**.
+3. Find the **Edit Cloudflare Workers** template and click **Use template**.
+4. Under **Account Resources**, select your account. Leave the default permissions as-is, click **Continue to summary**, then **Create Token**.
+5. Copy the token into `.env` as `CLOUDFLARE_API_TOKEN` (Cloudflare shows it only once).
 
-Claude then creates the public repository, pushes the (already cleaned) history, and sets the Actions secrets with `gh secret set`. A second, work GitHub account is also logged in on this machine; it isn't used for this.
+---
 
-## 4. Google Web OAuth client
+## Step 3: Set Up Turso (Databases & Tokens)
 
-Use the **same Google Cloud project** as your existing `credentials.json`, because its APIs are already enabled. That file is a desktop client; the website needs a separate **Web application** client.
+Turso stores `wb-control` (users, sessions, keys) and one workspace database per user inside a Turso group (for example, `briefing`).
 
-1. Open [Google Auth Platform → Clients](https://console.developers.google.com/auth/clients), select **Create client**, and choose **Web application**. Name it "work-briefing web".
-2. Under **Authorized redirect URIs**, add both:
-   - `https://work-briefing.ahsan-khan.workers.dev/auth/google/callback`
-   - `http://localhost:8787/auth/google/callback` (local testing; Google allows plain HTTP only for localhost)
-3. Select **Create**. Copy the client ID into `GOOGLE_CLIENT_ID` and the secret into `GOOGLE_CLIENT_SECRET`. Google shows the secret only once. Changes can take from 5 minutes to a few hours to apply. [Manage OAuth clients](https://support.google.com/cloud/answer/15549257)
-4. Open [Audience](https://console.developers.google.com/auth/audience) and select **Publish app**. Otherwise test-user grants "expire seven days from the time of consent". You'll see Google's "unverified app" screen when signing in. That is expected for this personal demo. [Publishing status](https://support.google.com/cloud/answer/15549945)
+### 3.1 Install the Turso CLI
+* **macOS / Linux:** Follow [Turso CLI installation](https://docs.turso.tech/cli/installation).
+* **Windows:** The Turso CLI runs inside WSL. Install Ubuntu if needed (`wsl --install -d Ubuntu`), open **Ubuntu**, and install the Turso CLI inside WSL.
 
-Claude can't sign in with your Google account. You click through the consent screen once on the deployed site.
+### 3.2 Log In, Create a Group, and Mint Tokens
+Run these commands in your terminal (or Ubuntu WSL on Windows):
 
-## 5. Two answers
+```bash
+# 1. Sign in to Turso in your browser
+turso auth login
 
-1. **Repository name.** Claude will use `ehsan18t/work-briefing` (public) unless you say otherwise.
-2. **The bot ("Dot").** Which MCP client is it, and where does it run? Claude needs to know whether it accepts a custom `Authorization: Bearer` header, or only MCP OAuth.
+# 2. Check your organization/account slug
+turso org list
+```
+Copy your slug into `.env` as `TURSO_ORG`.
 
-## 6. Already in `.env`
+```bash
+# 3. Create a database group in the region closest to you (run `turso group locations` to list regions)
+turso group create briefing --location aws-ap-south-1
 
-`GEMINI_API_KEY`, `GITHUB_TOKEN` and `JIRA_API_TOKEN` already exist and are reused. Optional but recommended: replace `GITHUB_TOKEN` with a fine-grained, read-only token, because the current one has admin and delete permissions. See [GitHub data token](CLOUD_IMPLEMENTATION_PLAN.md#github-data-token).
+# 4. Create the control database inside that group
+turso db create wb-control --group briefing
 
-## 7. Later: dispatch token
+# 5. Get the control database hostname
+turso db show wb-control --url
+```
+The URL will look like `libsql://wb-control-<your-org>.<region>.turso.io`. Convert `libsql://` to `https://` for `CONTROL_DB_URL` in `wrangler.jsonc` (for example, `https://wb-control-<your-org>.aws-ap-south-1.turso.io`).
 
-After the repository exists, Claude will ask for a fine-grained token so the website can start runs. Set it up as follows:
+Now mint the two tokens needed by the admin script and Cloudflare Worker:
 
-- **Resource owner:** your personal account.
-- **Repository access:** only `work-briefing`.
-- **Permissions:** Actions, Read and write.
-- **Expiry:** set one.
+```bash
+# 6. Platform API token (creates per-user workspace databases on sign-up and runs migrations)
+turso auth api-tokens mint work-briefing-platform --org <your-org>
 
-It goes in `BRIEFING_DISPATCH_TOKEN`.
+# 7. Group token (allows the Worker to read/write wb-control and every workspace DB in the group)
+turso group tokens create briefing
+```
 
-## When you're done
+Save:
+* The Platform API token in `.env` as `TURSO_API_TOKEN` (you will also set it as Worker secret `TURSO_PLATFORM_TOKEN`).
+* The Group token somewhere temporary until Step 6 (you will set it as Worker secret `TURSO_GROUP_TOKEN`).
 
-Start a new session and say: "Credentials are in `.env`. Follow `docs/CLOUD_IMPLEMENTATION_PLAN.md` and `docs/CREDENTIALS_SETUP.md`." Claude first checks each credential with a read-only call: Cloudflare's token-verify endpoint, Turso's token list, `gh auth status`, and Google's client configuration. It reports anything missing before building.
+---
+
+## Step 4: Set Up Google Cloud Web OAuth
+
+Follow **[Google Cloud & OAuth Setup](GOOGLE_SETUP.md)**:
+1. Complete **Steps 1 to 3** (create project, enable all 5 APIs, save Google Chat API Configuration, configure Google Auth Platform Branding, Audience, and Data Access scopes).
+2. Follow **Step 4A (Web Application Client)** using your exact Worker callback URL:
+   `https://work-briefing.<your-subdomain>.workers.dev/auth/google/callback`
+3. Put the resulting `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`.
+
+---
+
+## Step 5: Update `wrangler.jsonc`
+
+Open [`wrangler.jsonc`](../wrangler.jsonc) and update the `"vars"` block with your own values:
+
+```jsonc
+"vars": {
+  "APP_URL": "https://work-briefing.<your-subdomain>.workers.dev",
+  "TURSO_ORG": "<your-turso-org-slug>",
+  "TURSO_GROUP": "briefing",
+  "CONTROL_DB_URL": "https://wb-control-<your-turso-org-slug>.<region>.turso.io",
+  "UPSTREAM_REPO": "<your-github-username>/work-briefing"
+}
+```
+
+Note that `wrangler.jsonc` already configures `"triggers": { "crons": ["* * * * *"] }` for 1-minute notifications, 5-minute live calendar sync, and 15-minute morning refresh checks.
+
+---
+
+## Step 6: Generate `APP_KEY` and Set Cloudflare Worker Secrets
+
+`APP_KEY` is a 32-byte base64 key used to encrypt stored Google refresh tokens and GitHub runner dispatch tokens. **Back it up in `.env` as `WORKER_APP_KEY`** (if you lose it and change it later, users must reconnect Google and their runner repo).
+
+Generate a key:
+```bash
+python -c "import secrets, base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
+```
+
+Load `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` into your shell environment, then set each required Worker secret using `wrangler secret put`:
+
+```bash
+# Required secrets
+npx wrangler secret put TURSO_GROUP_TOKEN
+npx wrangler secret put TURSO_PLATFORM_TOKEN
+npx wrangler secret put APP_KEY
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put ALLOWED_EMAILS
+
+# Optional secrets (required only for Telegram bot notifications and voice/text capture)
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+npx wrangler secret put GEMINI_API_KEY
+```
+
+Notes on specific secrets:
+* **`ALLOWED_EMAILS`:** Comma-separated list of Google email addresses allowed to sign in (for example, `you@company.com,other@company.com`). Anyone else is rejected at login.
+* **`TURSO_PLATFORM_TOKEN`:** Use the same value as `TURSO_API_TOKEN` from Step 3.
+* **Telegram & Gemini secrets:** See **[Telegram Bot & MCP Setup](TELEGRAM_AND_MCP.md)** for creating the bot with `@BotFather`, generating `TELEGRAM_WEBHOOK_SECRET`, getting `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey), and registering the webhook.
+
+---
+
+## Step 7: Run Database Migrations and Deploy
+
+1. Apply database migrations to `wb-control` (and any existing workspace databases):
+   ```bash
+   python -m jobs.admin migrate
+   ```
+2. Run verification checks before deploying:
+   ```bash
+   npm run check && npm run typecheck && npm test && npm run build
+   python -m unittest discover -s tests
+   ```
+3. Deploy the frontend assets and Cloudflare Worker:
+   ```bash
+   npm run deploy
+   ```
+   *(Make sure `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are exported in your terminal environment.)*
+
+4. Open `https://work-briefing.<your-subdomain>.workers.dev` and click **Sign in with Google**.
+   * On first sign-in, the Worker automatically provisions your personal Turso workspace database (`wb-u-xxxxxxxx`) and applies all workspace migrations.
+
+---
+
+## Step 8: Complete User Setup
+
+Once signed in to your deployed site:
+1. Follow **[User & GitHub Actions Runner Setup](RUNNER_SETUP.md)** to connect Google sources, configure Projects, set up your GitHub Actions secrets, and run your first backfill.
+2. Follow **[Telegram Bot & MCP Setup](TELEGRAM_AND_MCP.md)** to register your Telegram webhook, link your chat ID, and connect AI assistants over MCP.
+
+---
+
+## Ongoing Maintenance (Owner Operations)
+
+Whenever you pull or commit updates:
+1. **If `migrations/` changed:** Run `python -m jobs.admin migrate` before deploying the Worker so every Turso database has the latest schema.
+2. **Deploy order:** Always verify checks/tests -> commit and push to `main` -> run `python -m jobs.admin migrate` (if migrations changed) -> run `npm run deploy`.
+3. **Useful admin commands (`jobs/admin.py`):**
+   * `python -m jobs.admin migrate` - Migrate `wb-control` and all workspace databases.
+   * `python -m jobs.admin provision EMAIL "Name"` - Pre-provision a user workspace database.
+   * `python -m jobs.admin import EMAIL --db workspace.db --config config.yaml` - One-time import from a legacy local CLI SQLite database.

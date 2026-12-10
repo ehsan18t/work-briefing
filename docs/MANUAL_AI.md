@@ -1,55 +1,56 @@
-# Processing the AI backlog by hand
+# Processing the AI Backlog by Hand
 
-When the Gemini API model is unavailable (a refresh shows **AI extraction: Failed**), the collected items wait in your workspace. You can process them with any assistant that can run commands in this project, such as Gemini CLI, instead of waiting for the next refresh.
+If the Gemini API is temporarily unavailable or hits its daily quota (a refresh shows **AI extraction: Failed** or **Partial**), all synced emails, chat threads, and transcripts stay safely stored in your workspace database. You can process those waiting items using any local coding assistant (such as Gemini CLI, Claude Code, or Antigravity) instead of waiting for the next refresh.
 
-The helper `jobs/manual.py` does the database work: it copies your workspace locally, writes one prompt at a time, checks each reply with the same rules the refresh uses, and sends the results back with the same safe merge. The assistant only writes the replies.
+The helper `jobs/manual.py` handles all database work: it downloads a local copy of your workspace, writes one extraction prompt at a time, validates each reply with the exact same rules the runner uses, and pushes results back with safe conditional merges. The assistant only produces the JSON replies.
 
-**Before you start**
+## Before You Start
 
-- Run it on the computer that has this project's `.env` (it needs `TURSO_ORG` and `TURSO_API_TOKEN`) and a Python with `requirements.txt` installed.
-- Make sure no refresh is running. The helper refuses while one is.
-- Don't press **Refresh now** until the assistant has finished and pushed.
-- Your messages go to the assistant you use. With a Gemini subscription that is Google, as with the API.
+* Run this on a machine that has `.env` with `TURSO_ORG` and `TURSO_API_TOKEN`, plus Python with `requirements.txt` installed.
+* Make sure no refresh is currently running (the helper refuses to pull while a run is active).
+* Do not click **Refresh now** in the web app until the assistant has finished and pushed.
+* Remember that message contents are sent to whichever AI assistant you run this prompt in.
 
-## The prompt
+## Copy-and-Paste Prompt
 
-Open the project in your assistant, replace `YOUR_EMAIL` with the email you sign in with, and paste:
+Open this repository in your assistant, replace `YOUR_EMAIL` with the email you sign in with, and paste:
 
 ```text
-You are processing the AI backlog of my Work briefing workspace by hand, because the Gemini API
-model was unavailable. Work in this project folder and use only the helper `python -m jobs.manual`.
-On this computer, run Python as `py -3.15` if `python` lacks the project's packages.
+You are processing the AI backlog of my Work Briefing workspace by hand because the Gemini API
+was unavailable or out of quota. Work in this project folder and use only the helper
+`python -m jobs.manual`.
 
 Do exactly this:
 
-1. Run `python -m jobs.manual pull YOUR_EMAIL`. If it says a refresh is running, stop and tell me.
-   If it says an earlier copy exists, stop and ask me before using --force.
+1. Run `python -m jobs.manual pull YOUR_EMAIL`.
+   - If it says a refresh is running, stop and tell me.
+   - If it says an earlier local copy exists, stop and ask me before using `--force`.
 2. Loop until the helper says "Nothing left to process":
-   a. Run `python -m jobs.manual next`. It writes the next prompt to manual/prompt.txt.
-   b. Read manual/prompt.txt completely. You are now the extraction model it describes: follow its
-      rules and its JSON shape exactly. Copy the batch_id exactly. Use only the aliases and IDs
-      that appear in the prompt. Base every fact on the messages; never invent people, dates or
-      tasks. When the prompt says something must not become a task, don't make it one.
-   c. Write your reply to manual/reply.json: ONE JSON object, no Markdown fences, no comments.
+   a. Run `python -m jobs.manual next`. It writes the next prompt to `manual/prompt.txt`.
+   b. Read `manual/prompt.txt` completely. You are now the extraction model it describes: follow
+      its rules and JSON shape exactly. Copy `batch_id` verbatim. Use only aliases and IDs that
+      appear in the prompt. Base every fact on the messages; never invent people, dates, or tasks.
+      When the prompt says something must not become a task, do not make it one.
+   c. Write your reply to `manual/reply.json`: ONE JSON object, no Markdown code fences, no comments.
    d. Run `python -m jobs.manual apply manual/reply.json`.
-      - If it is rejected, read the errors, fix only what they name, and apply again.
-      - After three rejections of the same prompt, stop and show me the errors. Do not use
-        --salvage unless I say so.
-   e. Briefly note the result (added / updated / closed counts), then continue the loop.
+      - If it is rejected, read the validation errors, fix only what they name, and apply again.
+      - After three rejections on the same prompt, stop and show me the errors. Do not use
+        `--salvage` unless I approve it.
+   e. Briefly note the counts (added / updated / closed), then continue the loop.
 3. Run `python -m jobs.manual push` and show me its output.
-4. Delete the manual/ folder: it holds private work data.
-5. Summarize: how many prompts you processed, how many tasks were added, updated and closed,
+4. Delete the `manual/` folder so no private work data stays on disk.
+5. Summarize how many prompts you processed, how many tasks were added, updated, and closed,
    and anything you were unsure about.
 
 Rules:
-- Do not edit any code, configuration or database file, and do not run any other command that
-  writes data. Only the helper may write.
-- Do not print message contents in your summaries beyond task titles.
-- If anything unexpected happens, stop and ask me rather than working around it.
+- Do not edit any code, configuration, or database file, and do not run any other command that
+  writes data. Only `python -m jobs.manual` may write.
+- Do not print raw message contents in your summaries beyond task titles.
+- If anything unexpected happens, stop and ask me instead of working around it.
 ```
 
-## Afterwards
+## Afterward
 
-Open the website: the new tasks are on **Today** and **All tasks**. The next refresh carries on normally; anything already processed is not sent to the AI again.
+Refresh the web app: new tasks and notes appear immediately on **Today** and **All tasks**. Subsequent automated refreshes continue normally without re-processing items you already handled.
 
-If you stop midway, the processed chunks are only in `manual/` until you push. Run `python -m jobs.manual push` to keep them, or `python -m jobs.manual pull YOUR_EMAIL --force` later to start over.
+If you stop midway, processed chunks remain only in `manual/` until pushed. Run `python -m jobs.manual push` to upload your progress, or `python -m jobs.manual pull YOUR_EMAIL --force` later to start fresh.
