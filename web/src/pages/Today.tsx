@@ -29,6 +29,7 @@ import {
   IconFolder,
   IconGitPullRequest,
   IconVideo,
+  IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
@@ -323,6 +324,7 @@ export function TodayPage() {
   const mobile = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
   const viewHeading = useRef<HTMLHeadingElement>(null);
   const viewSelector = useRef<HTMLButtonElement>(null);
+  const filterToggle = useRef<HTMLButtonElement>(null);
   const canGroup = tab !== "reviews" && tab !== "fyi";
 
   const allTasks = useMemo(() => {
@@ -396,8 +398,23 @@ export function TodayPage() {
   const waitingAndFyiCount = b
     ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
     : 0;
-  const activeFilters =
-    Number(projectFilter !== null) + Number(priorityFilter !== "ALL") + Number(canGroup && groupMode === "project");
+  const filters = [
+    ...(projectFilter !== null
+      ? [{ field: "Project", value: projectFilter, clear: () => setProjectFilter(null) }]
+      : []),
+    ...(priorityFilter !== "ALL"
+      ? [
+          {
+            field: "Priority",
+            value: PRIORITY_META[priorityFilter]?.label ?? "Auto / unset",
+            clear: () => setPriorityFilter("ALL"),
+          },
+        ]
+      : []),
+    ...(canGroup && groupMode === "project"
+      ? [{ field: "Group by", value: "Project", clear: () => setGroupMode("urgency") }]
+      : []),
+  ];
   const tabs = [
     {
       id: "focus",
@@ -420,7 +437,10 @@ export function TodayPage() {
     : [];
   const status = <RunStatus latest={run.latest} loading={run.loading} error={run.error} />;
   const firstReviews = buckets.freshReviewsToday.length;
-  const emptyFocus = activeFilters ? "No tasks match these filters." : "Nothing needs attention today.";
+  const emptyFocus =
+    projectFilter !== null || priorityFilter !== "ALL"
+      ? "No tasks match these filters."
+      : "Nothing needs attention today.";
   const openReviews = () => {
     setTab("reviews");
     requestAnimationFrame(() => (mobile ? viewSelector : viewHeading).current?.focus({ preventScroll: true }));
@@ -532,17 +552,39 @@ export function TodayPage() {
                 </Menu>
                 {tab !== "fyi" && (
                   <Button
+                    ref={filterToggle}
                     size="sm"
-                    variant={showFilters || activeFilters ? "light" : "subtle"}
+                    variant={showFilters || filters.length ? "light" : "subtle"}
                     leftSection={<IconFilter size={16} stroke={1.7} />}
                     aria-expanded={showFilters}
                     aria-controls="queue-filters"
                     onClick={() => setShowFilters(!showFilters)}
                   >
-                    Filters{activeFilters ? ` (${activeFilters})` : ""}
+                    Filters{filters.length ? ` (${filters.length})` : ""}
                   </Button>
                 )}
               </div>
+              {tab !== "fyi" && !showFilters && filters.length > 0 && (
+                <ul className="wb-active-filters" aria-label="Applied view settings">
+                  {filters.map(({ field, value, clear }) => (
+                    <li key={field}>
+                      <UnstyledButton
+                        className="wb-filter-chip"
+                        aria-label={`Remove ${field}: ${value}`}
+                        onClick={() => {
+                          clear();
+                          filterToggle.current?.focus({ preventScroll: true });
+                        }}
+                      >
+                        <span>
+                          {field}: <strong>{value}</strong>
+                        </span>
+                        <IconX size={15} stroke={1.8} aria-hidden="true" />
+                      </UnstyledButton>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {tab !== "fyi" && showFilters && (
                 <div className="wb-queue-filters" id="queue-filters">
                   <Select
@@ -578,13 +620,12 @@ export function TodayPage() {
                       ]}
                     />
                   )}
-                  {activeFilters > 0 && (
+                  {filters.length > 0 && (
                     <Button
                       variant="subtle"
                       onClick={() => {
-                        setProjectFilter(null);
-                        setPriorityFilter("ALL");
-                        if (canGroup) setGroupMode("urgency");
+                        for (const filter of filters) filter.clear();
+                        filterToggle.current?.focus({ preventScroll: true });
                       }}
                     >
                       Clear filters

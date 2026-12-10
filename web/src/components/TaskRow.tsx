@@ -160,7 +160,7 @@ export function TaskRow({
               </span>
             )}
             {task.flags.map((flag) => (
-              <span className="wb-task-signal" data-tone="high" key={flag}>
+              <span className="wb-task-signal" data-tone="flag" key={flag}>
                 {flag}
               </span>
             ))}
