@@ -1,11 +1,12 @@
-import { Alert, Anchor, Badge, Button, Group, Paper, Text } from "@mantine/core";
+import { Anchor, Button, Group, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconPlayerStop, IconRefresh } from "@tabler/icons-react";
+import { IconArrowRight, IconHistory, IconPlayerStop, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
+import type { RunView } from "../../../shared/types";
 import { ACTIVE_RUN, api } from "../api";
-import { RUN_COLOR, RUN_LABEL, when } from "../format";
+import { RUN_LABEL, when } from "../format";
 
 /** The latest run, polled while it is active. A finished run refreshes the brief. */
 export function useLatestRun() {
@@ -33,7 +34,7 @@ export function useLatestRun() {
     },
     onError: (err: Error) => notifications.show({ color: "red", title: "Refresh not started", message: err.message }),
   });
-  return { latest, refresh, loading: runs.isPending };
+  return { latest, refresh, loading: runs.isPending, error: runs.error };
 }
 
 /** Cancels a queued or running refresh; what it saved so far is kept. */
@@ -41,8 +42,9 @@ export function useCancelRun() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.cancelRun(id),
-    onSuccess: () => {
+    onSuccess: (_result, id) => {
       qc.invalidateQueries({ queryKey: ["runs"] });
+      qc.invalidateQueries({ queryKey: ["run", id] });
       notifications.show({ message: "Refresh cancelled. Anything it saved before stopping is kept." });
     },
     onError: (err: Error) => {
@@ -79,54 +81,83 @@ const DOT_COLOR: Record<string, string> = {
   cancelled: "var(--mantine-color-gray-5)",
 };
 
-export function RunStatus() {
-  const { latest, refresh } = useLatestRun();
+export function RefreshBriefButton({ latest, refresh }: Pick<ReturnType<typeof useLatestRun>, "latest" | "refresh">) {
   const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
   return (
-    <>
-      <Group gap="xs" wrap="wrap" justify="flex-end">
-        {latest && (
-          <Paper px="xs" py={4} radius="md" className="wb-card">
-            <Group gap={8} wrap="nowrap">
+    <Button
+      className="wb-hero-refresh"
+      leftSection={<IconRefresh size={17} stroke={1.9} />}
+      loading={refresh.isPending || active}
+      onClick={() => refresh.mutate({})}
+    >
+      {active ? "Refreshing…" : "Refresh"}
+    </Button>
+  );
+}
+
+export function RunStatus({
+  latest,
+  loading,
+  error,
+}: {
+  latest: RunView | null;
+  loading: boolean;
+  error: Error | null;
+}) {
+  const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
+  const attention = active || !!latest?.problem || !!error;
+  return (
+    <section className="wb-card wb-refresh-card" data-attention={attention || undefined}>
+      <div className="wb-rail-heading">
+        <span className="wb-section-icon" data-tone="neutral">
+          <IconHistory size={19} stroke={1.75} />
+        </span>
+        <Title order={2}>Latest refresh</Title>
+      </div>
+      {latest ? (
+        <>
+          <div className="wb-refresh-status" role="status">
+            <Group gap={8} wrap="nowrap" align="center">
               <span
                 className="wb-live-dot"
-                data-active={active ? "true" : undefined}
+                data-active={active || undefined}
                 style={{ backgroundColor: DOT_COLOR[latest.state] ?? "var(--mantine-color-gray-5)" }}
               />
-              <Badge size="xs" color={RUN_COLOR[latest.state] ?? "gray"} variant="light">
-                {RUN_LABEL[latest.state] ?? latest.state}
-                {latest.debug ? " · debug" : ""}
-                {latest.backfill_days ? ` · ${latest.backfill_days}d` : ""}
-              </Badge>
-              <Text size="xs" c="dimmed" className="wb-tabular">
-                {active ? `since ${when(latest.created_at)}` : when(latest.finished_at || latest.created_at)}
+              <Text fw={650} size="sm">
+                {latest.state === "succeeded" ? "Up to date" : (RUN_LABEL[latest.state] ?? latest.state)}
               </Text>
-              <Anchor
-                size="xs"
-                fw={500}
-                renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: latest.id }} />}
-              >
-                Log
-              </Anchor>
-              {active && <CancelRunButton id={latest.id} />}
             </Group>
-          </Paper>
-        )}
-        <Button
-          size="xs"
-          variant="light"
-          leftSection={<IconRefresh size={15} stroke={1.9} />}
-          loading={refresh.isPending || active}
-          onClick={() => refresh.mutate({})}
-        >
-          Refresh
-        </Button>
-      </Group>
-      {latest?.problem && (
-        <Alert color={latest.state === "failed" ? "red" : "yellow"} mt="xs" p="xs">
-          <Text size="xs">{latest.problem}</Text>
-        </Alert>
+            <Text size="xs" c="dimmed" className="wb-tabular">
+              {active ? `Started ${when(latest.created_at)}` : when(latest.finished_at || latest.created_at)}
+              {latest.debug ? " · Debug" : ""}
+              {latest.backfill_days ? ` · ${latest.backfill_days}-day backfill` : ""}
+            </Text>
+            {active && latest.stage && (
+              <Text size="xs" c="dimmed">
+                {latest.stage}
+              </Text>
+            )}
+            {latest.problem && (
+              <Text size="xs" c={latest.state === "failed" ? "red" : "dimmed"}>
+                {latest.problem}
+              </Text>
+            )}
+          </div>
+          <Group justify="space-between" gap={6}>
+            <Anchor
+              className="wb-inline-link"
+              renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: latest.id }} />}
+            >
+              View refresh log <IconArrowRight size={15} stroke={1.8} />
+            </Anchor>
+            {active && <CancelRunButton id={latest.id} />}
+          </Group>
+        </>
+      ) : (
+        <Text size="sm" c="dimmed" role={error ? "alert" : "status"}>
+          {error ? "Refresh history is unavailable." : loading ? "Checking refresh history…" : "No refreshes yet."}
+        </Text>
       )}
-    </>
+    </section>
   );
 }

@@ -1,26 +1,12 @@
-import {
-  AppShell,
-  Avatar,
-  Box,
-  Burger,
-  Button,
-  Center,
-  Divider,
-  Group,
-  Loader,
-  NavLink,
-  Paper,
-  Stack,
-  Text,
-  Title,
-} from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
+import { Avatar, Box, Button, Center, Loader, Menu, Paper, Stack, Text, Title, VisuallyHidden } from "@mantine/core";
 import {
   IconBrandGoogle,
-  IconChecklist,
-  IconListDetails,
+  IconChevronRight,
+  IconInbox,
   IconLogout,
+  IconSearch,
   IconSettings,
+  IconStack2,
   IconSun,
 } from "@tabler/icons-react";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -29,23 +15,104 @@ import {
   createRoute,
   createRouter,
   Link,
+  lazyRouteComponent,
   Outlet,
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
 import { ApiError, api, bindAccount } from "./api";
 import { TaskDrawer } from "./components/TaskDrawer";
-import { ThemeSwitcher, ThemeToggleIcon } from "./components/ThemeToggle";
-import { RunPage } from "./pages/Run";
-import { SettingsPage } from "./pages/Settings";
-import { TasksPage } from "./pages/Tasks";
-import { TodayPage } from "./pages/Today";
+import { ThemeMenuItems, ThemeToggleIcon } from "./components/ThemeToggle";
 
 function initials(email: string): string {
   const local = email.split("@")[0] ?? "";
   const parts = local.split(/[._-]+/).filter(Boolean);
   if (parts.length >= 2) return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
   return local.slice(0, 2).toUpperCase() || "WB";
+}
+
+const nav = [
+  { to: "/", label: "Today", icon: IconSun },
+  { to: "/tasks", label: "All tasks", icon: IconInbox },
+  { to: "/settings", label: "Settings", icon: IconSettings },
+] as const;
+
+function Navigation({ path, mobile = false }: { path: string; mobile?: boolean }) {
+  return (
+    <nav className={mobile ? "wb-mobile-nav" : "wb-nav"} aria-label={mobile ? "Mobile navigation" : "Main navigation"}>
+      {nav.map(({ to, label, icon: Icon }) => {
+        const active = to === "/" ? path === "/" : path.startsWith(to);
+        return (
+          <Link
+            key={to}
+            to={to}
+            className="wb-nav-link"
+            activeOptions={{ exact: true }}
+            aria-current={active ? "page" : undefined}
+          >
+            <span className="wb-nav-icon">
+              <Icon size={21} stroke={1.7} />
+            </span>
+            <span>{label}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
+function Brand() {
+  return (
+    <Link to="/" className="wb-brand" aria-label="Work Briefing home">
+      <span className="wb-brand-mark">
+        <IconStack2 size={22} stroke={1.85} />
+      </span>
+      <span>Work Briefing</span>
+    </Link>
+  );
+}
+
+function AccountMenu({
+  email,
+  name,
+  logout,
+  mobile = false,
+}: {
+  email: string;
+  name: string;
+  logout: () => Promise<void>;
+  mobile?: boolean;
+}) {
+  return (
+    <Menu width={224} position={mobile ? "bottom-end" : "top-start"} offset={8} shadow="md">
+      <Menu.Target>
+        <button type="button" className={mobile ? "wb-mobile-account" : "wb-account"}>
+          <Avatar size={34} radius="xl" className="wb-account-avatar" aria-hidden={!mobile || undefined}>
+            {initials(email)}
+          </Avatar>
+          {mobile ? (
+            <VisuallyHidden>Account and appearance</VisuallyHidden>
+          ) : (
+            <>
+              <span className="wb-account-info">
+                <strong>{name || email.split("@")[0]}</strong>
+                <span>{email}</span>
+              </span>
+              <IconChevronRight size={14} stroke={1.8} />
+            </>
+          )}
+        </button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        {mobile && <Menu.Label className="wb-wrap">{email}</Menu.Label>}
+        <ThemeMenuItems />
+        <Menu.Divider />
+        <Menu.Item leftSection={<IconLogout size={16} stroke={1.8} />} onClick={logout}>
+          Sign out
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  );
 }
 
 function SignIn() {
@@ -55,15 +122,17 @@ function SignIn() {
         <ThemeToggleIcon />
       </Box>
       <Center mih="100vh" p="md">
-        <Paper p="xl" radius="lg" className="wb-card" maw={420} w="100%">
-          <Stack align="center" gap="md">
+        <Paper className="wb-card wb-signin-card" maw={440} w="100%">
+          <Stack align="center" gap="lg">
             <div className="wb-brand-mark wb-brand-mark-lg">
-              <IconChecklist size={28} stroke={2} />
+              <IconStack2 size={31} stroke={1.8} />
             </div>
-            <Stack align="center" gap={6}>
-              <Title order={2}>Work briefing</Title>
-              <Text c="dimmed" size="sm" ta="center" lh={1.55}>
-                Your work requests from mail, chat, meetings, GitHub and Jira, ranked into one daily brief.
+            <Stack align="center" gap={8}>
+              <Title order={1} className="wb-page-title">
+                Work Briefing
+              </Title>
+              <Text c="dimmed" size="sm" ta="center" lh={1.6}>
+                A daily brief of requests and priorities from mail, chat, meetings, GitHub, and Jira.
               </Text>
             </Stack>
             <Button
@@ -87,7 +156,6 @@ function SignIn() {
 }
 
 function Shell() {
-  const [opened, { toggle, close }] = useDisclosure();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { id: openTaskId } = rootRoute.useSearch();
@@ -97,7 +165,7 @@ function Shell() {
 
   if (me.isPending)
     return (
-      <Center h="100vh">
+      <Center mih="100dvh" role="status" aria-label="Loading workspace">
         <Loader size="sm" />
       </Center>
     );
@@ -124,70 +192,54 @@ function Shell() {
     qc.clear();
     window.location.href = "/";
   };
-  const nav = [
-    { to: "/", label: "Today", icon: IconSun },
-    { to: "/tasks", label: "All tasks", icon: IconListDetails },
-    { to: "/settings", label: "Settings", icon: IconSettings },
-  ] as const;
+  const { email, name } = me.data.user;
+  const page = nav.find(({ to }) => (to === "/" ? path === "/" : path.startsWith(to)))?.label ?? "Refresh details";
 
   return (
-    <AppShell
-      header={{ height: 56 }}
-      navbar={{ width: 228, breakpoint: "sm", collapsed: { mobile: !opened } }}
-      padding={{ base: "md", sm: "lg" }}
-    >
-      <AppShell.Header className="wb-header" withBorder={false}>
-        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-          <Group gap="xs" wrap="nowrap">
-            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Menu" />
-            <Link to="/" style={{ textDecoration: "none", color: "inherit" }}>
-              <Group gap={10} wrap="nowrap">
-                <div className="wb-brand-mark">
-                  <IconChecklist size={16} stroke={2.2} />
-                </div>
-                <Text fw={650} size="sm" style={{ letterSpacing: "-0.015em" }}>
-                  Work briefing
-                </Text>
-              </Group>
+    <div className="wb-shell">
+      <a className="wb-skip-link" href="#main-content">
+        Skip to content
+      </a>
+      <aside className="wb-sidebar">
+        <Brand />
+        <div className="wb-sidebar-navigation">
+          <Text component="p" className="wb-nav-label">
+            Workspace
+          </Text>
+          <Navigation path={path} />
+        </div>
+        <div className="wb-sidebar-footer">
+          <AccountMenu email={email} name={name} logout={logout} />
+        </div>
+      </aside>
+      <header className="wb-header">
+        <div className="wb-header-inner">
+          <div className="wb-breadcrumb">
+            <Link to="/">Workspace</Link>
+            <IconChevronRight size={14} stroke={1.7} aria-hidden="true" />
+            <span>{page}</span>
+          </div>
+          <div className="wb-mobile-brand">
+            <Brand />
+          </div>
+          <div className="wb-header-actions">
+            <Link to="/tasks" className="wb-search-link" aria-label="Search tasks">
+              <IconSearch size={18} stroke={1.8} />
+              <span>Search tasks</span>
             </Link>
-          </Group>
-          <Group gap="xs" wrap="nowrap">
-            <ThemeToggleIcon />
-            <Group gap={8} wrap="nowrap" visibleFrom="sm" pl={4}>
-              <Avatar size={26} radius="xl" color="brand" variant="light">
-                {initials(me.data.user.email)}
-              </Avatar>
-              <Text size="xs" fw={500} c="dimmed">
-                {me.data.user.email}
-              </Text>
-            </Group>
-          </Group>
-        </Group>
-      </AppShell.Header>
-      <AppShell.Navbar p="sm" className="wb-sidebar" withBorder={false}>
-        <Stack gap={4} style={{ flex: 1 }}>
-          {nav.map((n) => (
-            <NavLink
-              key={n.to}
-              component={Link}
-              to={n.to}
-              label={n.label}
-              leftSection={<n.icon size={17} stroke={1.8} />}
-              active={n.to === "/" ? path === "/" : path.startsWith(n.to)}
-              variant="light"
-              onClick={close}
-            />
-          ))}
-        </Stack>
-        <Stack gap="xs">
-          <ThemeSwitcher />
-          <Divider color="var(--wb-border)" />
-          <NavLink label="Sign out" leftSection={<IconLogout size={17} stroke={1.8} />} onClick={logout} c="dimmed" />
-        </Stack>
-      </AppShell.Navbar>
-      <AppShell.Main className="wb-main">
+            <div className="wb-desktop-theme">
+              <ThemeToggleIcon />
+            </div>
+            <div className="wb-mobile-profile">
+              <AccountMenu email={email} name={name} logout={logout} mobile />
+            </div>
+          </div>
+        </div>
+      </header>
+      <main className="wb-main" id="main-content" tabIndex={-1}>
         <Outlet />
-      </AppShell.Main>
+      </main>
+      <Navigation path={path} mobile />
       {openTaskId && (
         <TaskDrawer
           id={openTaskId}
@@ -204,7 +256,7 @@ function Shell() {
           }
         />
       )}
-    </AppShell>
+    </div>
   );
 }
 
@@ -214,7 +266,11 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Shell,
 });
 
-const todayRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: TodayPage });
+const todayRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: lazyRouteComponent(() => import("./pages/Today"), "TodayPage"),
+});
 
 const tasksRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -223,17 +279,21 @@ const tasksRoute = createRoute({
     ...(typeof s.q === "string" && s.q ? { q: s.q } : {}),
     ...(s.status === "closed" || s.status === "all" || s.status === "active" ? { status: s.status } : {}),
   }),
-  component: TasksPage,
+  component: lazyRouteComponent(() => import("./pages/Tasks"), "TasksPage"),
 });
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
   validateSearch: (s: Record<string, unknown>): { tab?: string } => (typeof s.tab === "string" ? { tab: s.tab } : {}),
-  component: SettingsPage,
+  component: lazyRouteComponent(() => import("./pages/Settings"), "SettingsPage"),
 });
 
-const runRoute = createRoute({ getParentRoute: () => rootRoute, path: "/runs/$runId", component: RunPage });
+const runRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/runs/$runId",
+  component: lazyRouteComponent(() => import("./pages/Run"), "RunPage"),
+});
 
 export const router = createRouter({
   routeTree: rootRoute.addChildren([todayRoute, tasksRoute, settingsRoute, runRoute]),

@@ -2,53 +2,76 @@ import { ActionIcon, Anchor, Badge, Checkbox, Group, Paper, Stack, Text, Title, 
 import { IconExternalLink, IconInbox } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 
+export function PageHeader({
+  title,
+  description,
+  action,
+}: {
+  title: string;
+  description?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <header className="wb-page-heading">
+      <div>
+        <Title order={1} className="wb-page-title">
+          {title}
+        </Title>
+        {description && (
+          <Text className="wb-page-description" c="dimmed">
+            {description}
+          </Text>
+        )}
+      </div>
+      {action}
+    </header>
+  );
+}
+
 export function SectionHeader({
   title,
   count,
   badgeColor = "gray",
   subtitle,
-  right,
+  icon,
 }: {
   title: string;
   count?: number;
   badgeColor?: string;
   subtitle?: string;
-  right?: ReactNode;
+  icon?: ReactNode;
 }) {
   return (
-    <Group justify="space-between" align="center" gap="xs" wrap="wrap">
-      <Group gap="xs" align="center" wrap="wrap">
-        <Title order={5} fw={600}>
-          {title}
-        </Title>
-        {typeof count === "number" && (
-          <Badge size="xs" variant="light" color={badgeColor} className="wb-tabular">
-            {count}
-          </Badge>
-        )}
+    <div className="wb-section-heading">
+      {icon && (
+        <span className="wb-section-icon" data-tone={badgeColor}>
+          {icon}
+        </span>
+      )}
+      <div>
+        <Group gap={8}>
+          <Title order={3}>{title}</Title>
+          {typeof count === "number" && <span className="wb-count wb-tabular">{count}</span>}
+        </Group>
         {subtitle && (
-          <Text size="xs" c="dimmed">
+          <Text size="xs" c="dimmed" mt={2}>
             {subtitle}
           </Text>
         )}
-      </Group>
-      {right}
-    </Group>
+      </div>
+    </div>
   );
 }
 
-export function EmptyState({ message, icon }: { message: string; icon?: ReactNode }) {
+export function EmptyState({ message, icon, action }: { message: string; icon?: ReactNode; action?: ReactNode }) {
   return (
-    <Paper p="lg" radius="md" className="wb-empty">
-      <Group gap="sm" justify="center">
-        <Text c="dimmed" lh={0}>
-          {icon ?? <IconInbox size={18} stroke={1.7} />}
-        </Text>
-        <Text c="dimmed" size="sm">
-          {message}
-        </Text>
-      </Group>
-    </Paper>
+    <div className="wb-empty">
+      <span className="wb-empty-icon">{icon ?? <IconInbox size={23} stroke={1.7} />}</span>
+      <Text c="dimmed" size="sm">
+        {message}
+      </Text>
+      {action}
+    </div>
   );
 }
 
@@ -72,58 +95,56 @@ export function NoteRow({
   onToggle: () => void;
 }) {
   return (
-    <Paper px="sm" py={10} radius="md" className="wb-row" data-closed={checked ? "true" : undefined}>
-      <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
-        <Group wrap="nowrap" gap="sm" align="flex-start" style={{ flex: 1, minWidth: 0 }}>
-          <Checkbox
-            mt={2}
-            aria-label={checked ? `Reopen ${id}` : `Mark ${id} completed`}
-            checked={checked}
-            disabled={disabled}
-            onChange={onToggle}
-          />
-          <Stack gap={3} style={{ flex: 1, minWidth: 0 }}>
-            <Group gap={6} wrap="wrap" align="center">
-              {link && !checked ? (
-                <Anchor
-                  href={link}
-                  target="_blank"
-                  rel="noreferrer"
-                  size="sm"
-                  fw={500}
-                  c="var(--mantine-color-text)"
-                  className="wb-row-title"
-                >
-                  {title}
-                </Anchor>
-              ) : (
-                <Text
-                  size="sm"
-                  fw={checked ? 400 : 500}
-                  {...(checked ? { td: "line-through", c: "dimmed" } : {})}
-                  lh={1.4}
-                >
-                  {title}
-                </Text>
-              )}
-              {badge && (
-                <Badge size="xs" variant="light" color="gray">
-                  {badge}
-                </Badge>
-              )}
-            </Group>
-            {meta && (
-              <Text size="xs" c="dimmed" className="wb-tabular">
-                {meta}
+    <div className="wb-row" data-closed={checked ? "true" : undefined}>
+      <div className="wb-row-layout">
+        <Checkbox
+          className="wb-row-check"
+          aria-label={checked ? `Reopen ${id}` : `Mark ${id} completed`}
+          checked={checked}
+          disabled={disabled}
+          onChange={onToggle}
+        />
+        <Stack gap={5} className="wb-row-content">
+          <Group gap={6} wrap="wrap" align="center">
+            {link && !checked ? (
+              <Anchor
+                href={link}
+                target="_blank"
+                rel="noreferrer"
+                size="sm"
+                fw={500}
+                c="var(--mantine-color-text)"
+                className="wb-row-title"
+              >
+                {title}
+              </Anchor>
+            ) : (
+              <Text
+                size="sm"
+                fw={checked ? 400 : 500}
+                {...(checked ? { td: "line-through", c: "dimmed" } : {})}
+                lh={1.4}
+              >
+                {title}
               </Text>
             )}
-          </Stack>
-        </Group>
+            {badge && (
+              <Badge size="xs" variant="light" color="gray">
+                {badge}
+              </Badge>
+            )}
+          </Group>
+          {meta && (
+            <Text size="xs" c="dimmed" className="wb-tabular">
+              {meta}
+            </Text>
+          )}
+        </Stack>
         {link && (
           <Group gap={2} wrap="nowrap" className="wb-row-actions">
             <Tooltip label="Open source">
               <ActionIcon
-                size="sm"
+                size={36}
                 variant="subtle"
                 color="gray"
                 component="a"
@@ -137,8 +158,8 @@ export function NoteRow({
             </Tooltip>
           </Group>
         )}
-      </Group>
-    </Paper>
+      </div>
+    </div>
   );
 }
 

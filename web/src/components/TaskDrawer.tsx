@@ -9,11 +9,13 @@ import {
   Loader,
   Paper,
   Select,
+  SimpleGrid,
   Stack,
   Text,
   Textarea,
   TextInput,
   Timeline,
+  Title,
 } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { useForm } from "@mantine/form";
@@ -131,7 +133,7 @@ function TaskEditor({ task }: { task: TaskView }) {
             {task.personal_title ? "Your title · " : ""}Source: {task.source_id}
           </Text>
         )}
-        <Group grow>
+        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
           <DatePickerInput
             label="Planned for"
             clearable
@@ -145,8 +147,8 @@ function TaskEditor({ task }: { task: TaskView }) {
             disabled={task.kind === "rsvp"}
             {...form.getInputProps("due_date")}
           />
-        </Group>
-        <Group grow>
+        </SimpleGrid>
+        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
           <Select
             label="Priority (this app)"
             description={task.source_priority ? `Jira: ${task.source_priority}` : undefined}
@@ -157,9 +159,9 @@ function TaskEditor({ task }: { task: TaskView }) {
             data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
           />
           <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
-        </Group>
+        </SimpleGrid>
         <Textarea label="Notes" autosize minRows={3} maxRows={10} maxLength={4000} {...form.getInputProps("notes")} />
-        <Group justify="space-between" pt="xs">
+        <Group justify="space-between" className="wb-drawer-actions">
           <Button type="submit" loading={save.isPending} disabled={!form.isDirty()}>
             Save changes
           </Button>
@@ -193,10 +195,13 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
       opened
       onClose={onClose}
       position="right"
-      size="lg"
+      size="min(100%, 36rem)"
+      classNames={{ content: "wb-task-drawer", body: "wb-task-drawer-body" }}
+      closeButtonProps={{ "aria-label": "Close task details" }}
       title={
         <Group gap="xs">
-          <Text fw={600} className="wb-mono">
+          <Text fw={600}>Task details</Text>
+          <Text size="xs" c="dimmed" className="wb-mono">
             {id}
           </Text>
           {d && (
@@ -214,7 +219,10 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
         </Alert>
       )}
       {d && (
-        <Stack gap="lg" pt="md">
+        <Stack gap="lg">
+          <Title order={2} className="wb-drawer-title">
+            {d.task.title}
+          </Title>
           <Group justify="space-between" align="center" wrap="wrap" gap="xs">
             <Group gap="xs" wrap="wrap">
               {d.task.tier && (

@@ -9,7 +9,6 @@ import {
   Paper,
   ScrollArea,
   Stack,
-  Table,
   Text,
   Title,
 } from "@mantine/core";
@@ -18,7 +17,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ACTIVE_RUN, api } from "../api";
 import { CancelRunButton } from "../components/RunStatus";
-import { StatTile } from "../components/ui";
+import { PageHeader, StatTile } from "../components/ui";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
 
 const route = getRouteApi("/runs/$runId");
@@ -44,54 +43,63 @@ export function RunPage() {
   const active = run ? ACTIVE_RUN.includes(run.state) : false;
 
   return (
-    <Stack gap="md" maw={980}>
+    <div className="wb-page wb-inner-page">
       <Anchor
-        size="sm"
-        fw={500}
-        c="dimmed"
+        className="wb-inline-link"
         renderRoot={(props) => <Link {...props} to="/settings" search={{ tab: "connections" }} />}
       >
         <Group gap={4}>
           <IconArrowLeft size={14} stroke={2} /> All runs
         </Group>
       </Anchor>
-      {q.isPending && <Loader size="sm" />}
-      {q.error && <Alert color="red">{q.error.message}</Alert>}
+      {q.isPending && (
+        <div className="wb-loading" role="status">
+          <Loader size="sm" /> Loading refresh…
+        </div>
+      )}
+      {q.error && (
+        <Alert title="Refresh details unavailable" color="red">
+          <Text size="sm">{q.error.message}</Text>
+          <Button variant="light" color="red" size="xs" mt="xs" onClick={() => q.refetch()}>
+            Try again
+          </Button>
+        </Alert>
+      )}
       {run && (
         <>
-          <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-            <Stack gap={6}>
-              <Title order={2} className="wb-tabular">
-                Refresh {when(run.created_at)}
-              </Title>
-              <Group gap="xs" wrap="wrap">
-                <Badge color={RUN_COLOR[run.state] ?? "gray"} variant="light">
-                  {RUN_LABEL[run.state] ?? run.state}
-                </Badge>
-                <Text size="sm" c="dimmed" className="wb-tabular">
-                  {run.trigger}
-                  {run.debug ? " · debug" : ""}
-                  {run.backfill_days ? ` · ${run.backfill_days}-day backfill` : ""}
-                  {active && run.stage ? ` · now: ${run.stage}` : ""}
-                  {run.finished_at ? ` · finished ${when(run.finished_at)}` : ""}
-                </Text>
-                {active && <CancelRunButton id={run.id} />}
-              </Group>
-            </Stack>
-            {run.log_url && (
-              <Button
-                size="xs"
-                variant="default"
-                component="a"
-                href={run.log_url}
-                target="_blank"
-                rel="noreferrer"
-                rightSection={<IconExternalLink size={14} stroke={1.9} />}
-              >
-                GitHub Actions run
-              </Button>
-            )}
-          </Group>
+          <Stack gap={0}>
+            <PageHeader
+              title={`Refresh · ${when(run.created_at)}`}
+              action={
+                run.log_url && (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    component="a"
+                    href={run.log_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    rightSection={<IconExternalLink size={15} stroke={1.9} />}
+                  >
+                    GitHub Actions run
+                  </Button>
+                )
+              }
+            />
+            <Group gap="xs" wrap="wrap" mt={6}>
+              <Badge color={RUN_COLOR[run.state] ?? "gray"} variant="light">
+                {RUN_LABEL[run.state] ?? run.state}
+              </Badge>
+              <Text size="sm" c="dimmed" className="wb-tabular">
+                {run.trigger}
+                {run.debug ? " · debug" : ""}
+                {run.backfill_days ? ` · ${run.backfill_days}-day backfill` : ""}
+                {active && run.stage ? ` · now: ${run.stage}` : ""}
+                {run.finished_at ? ` · finished ${when(run.finished_at)}` : ""}
+              </Text>
+              {active && <CancelRunButton id={run.id} />}
+            </Group>
+          </Stack>
 
           {run.problem && (
             <Alert color={run.state === "failed" ? "red" : "yellow"}>
@@ -108,44 +116,40 @@ export function RunPage() {
           )}
 
           {Object.keys(run.sources).length > 0 && (
-            <Paper p="md" radius="md" className="wb-card">
-              <Title order={4} mb="sm">
+            <Paper component="section" className="wb-card wb-settings-section">
+              <Title order={2} size="h3" mb="sm">
                 Sources
               </Title>
-              <Table highlightOnHover>
-                <Table.Tbody>
-                  {Object.entries(run.sources).map(([name, s]) => (
-                    <Table.Tr key={name}>
-                      <Table.Td w={170}>
-                        <Text size="sm" fw={500}>
-                          {SOURCE_LABEL[name] ?? name}
-                        </Text>
-                      </Table.Td>
-                      <Table.Td w={150}>
-                        <Badge size="sm" color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light">
-                          {SOURCE_STATE[s.state]?.label ?? s.state}
-                        </Badge>
-                      </Table.Td>
-                      <Table.Td>
-                        <Text
-                          size="sm"
-                          className="wb-tabular"
-                          {...(s.state === "ok" ? { c: "dimmed" } : {})}
-                          style={{ wordBreak: "break-word" }}
-                        >
-                          {ISO_TIME.test(s.detail) ? `Read up to ${when(s.detail)}` : s.detail}
-                        </Text>
-                      </Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
+              <dl className="wb-run-sources">
+                {Object.entries(run.sources).map(([name, s]) => (
+                  <div className="wb-run-source" key={name}>
+                    <Text component="dt" size="sm" fw={650}>
+                      {SOURCE_LABEL[name] ?? name}
+                    </Text>
+                    <dd>
+                      <Badge size="sm" color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light">
+                        {SOURCE_STATE[s.state]?.label ?? s.state}
+                      </Badge>
+                    </dd>
+                    <Text
+                      component="dd"
+                      size="sm"
+                      className="wb-tabular wb-wrap wb-run-source-detail"
+                      {...(s.state === "ok" ? { c: "dimmed" } : {})}
+                    >
+                      {ISO_TIME.test(s.detail) ? `Read up to ${when(s.detail)}` : s.detail}
+                    </Text>
+                  </div>
+                ))}
+              </dl>
             </Paper>
           )}
 
-          <Paper p="md" radius="md" className="wb-card">
+          <Paper component="section" className="wb-card wb-settings-section">
             <Group justify="space-between" mb="sm" wrap="wrap" gap="xs">
-              <Title order={4}>Log</Title>
+              <Title order={2} size="h3">
+                Log
+              </Title>
               <Text size="xs" c="dimmed">
                 Stages and problems only, stored in your database. Times are UTC.
               </Text>
@@ -166,6 +170,6 @@ export function RunPage() {
           </Paper>
         </>
       )}
-    </Stack>
+    </div>
   );
 }

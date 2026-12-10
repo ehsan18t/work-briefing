@@ -1,21 +1,26 @@
-import { ActionIcon, Anchor, Badge, Checkbox, Group, Menu, Paper, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Badge, Checkbox, Group, Menu, Stack, Text, Tooltip } from "@mantine/core";
 import { DatePicker } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
 import {
+  IconArrowLeft,
   IconCalendarEvent,
   IconCheck,
+  IconChevronRight,
   IconClock,
   IconDots,
   IconExternalLink,
   IconFlag,
   IconFlagFilled,
   IconFolder,
+  IconLayoutSidebarRight,
+  IconRotateClockwise,
+  IconTrash,
   IconUser,
 } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import dayjs from "dayjs";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { day, ORIGIN_LABEL, PRIORITY_META } from "../format";
@@ -83,17 +88,27 @@ export function TaskRow({
 }) {
   const { status, edit } = useTaskActions();
   const navigate = useNavigate();
-  const [planOpen, setPlanOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuView, setMenuView] = useState<"actions" | "priority" | "schedule">("actions");
+  const firstItem = useRef<HTMLButtonElement>(null);
+  const backItem = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (menuOpen) (menuView === "actions" ? firstItem : backItem).current?.focus({ preventScroll: true });
+  }, [menuOpen, menuView]);
   const closed = task.status === "completed" || task.status === "cancelled";
   const plan = (value: string | null) => {
-    setPlanOpen(false);
+    setMenuOpen(false);
     edit.mutate({ id: task.id, patch: { revision: task.revision, planned_date: value } });
   };
   const setPriority = (value: Priority) => {
     edit.mutate({ id: task.id, patch: { revision: task.revision, priority: value } });
   };
   const priMeta = task.priority ? PRIORITY_META[task.priority] : null;
-  const originTag = !task.source_id ? ORIGIN_LABEL[task.origin] : "";
+  const originTag = task.source_id?.startsWith("jira:")
+    ? "Jira"
+    : task.source_id?.startsWith("github:") || task.source_id?.startsWith("review:")
+      ? "GitHub"
+      : ORIGIN_LABEL[task.origin] || (task.created_by === "website" ? "Manual" : "");
   const accent = rowAccent(task, closed);
 
   const openDetails = () =>
@@ -104,24 +119,16 @@ export function TaskRow({
     });
 
   return (
-    <Paper
-      px="sm"
-      py={10}
-      pl={accent ? 14 : "sm"}
-      radius="md"
-      className="wb-row"
-      data-closed={closed ? "true" : undefined}
-    >
-      {accent && <span className="wb-row-accent" data-accent={accent} aria-hidden="true" />}
-      <Group wrap="nowrap" align="flex-start" gap="sm">
+    <div className="wb-row" data-closed={closed || undefined} data-accent={accent}>
+      <div className="wb-row-layout">
         <Checkbox
-          mt={2}
-          aria-label={`Mark ${task.id} done`}
+          className="wb-row-check"
+          aria-label={closed ? `Reopen ${task.id}` : `Mark ${task.id} done`}
           checked={closed}
           disabled={status.isPending}
           onChange={() => status.mutate({ task, action: closed ? "reopen" : "complete" })}
         />
-        <Stack gap={5} style={{ flex: 1, minWidth: 0 }}>
+        <Stack gap={6} className="wb-row-content">
           <Group gap={6} wrap="wrap" align="center">
             <Anchor
               component="button"
@@ -158,7 +165,7 @@ export function TaskRow({
             ))}
           </Group>
 
-          <Group gap={8} wrap="wrap" align="center">
+          <Group gap={8} wrap="wrap" align="center" className="wb-row-meta">
             {showProject && task.project && task.project !== "General" && (
               <Badge
                 size="xs"
@@ -171,7 +178,7 @@ export function TaskRow({
               </Badge>
             )}
             {originTag && (
-              <Badge size="xs" variant="light" color="brand">
+              <Badge size="xs" variant="light" color="brand" className="wb-source-tag">
                 {originTag}
               </Badge>
             )}
@@ -209,60 +216,20 @@ export function TaskRow({
                 </Text>
               </Group>
             )}
-            <Text size="xs" c="dimmed" className="wb-mono" style={{ opacity: 0.7 }}>
+            <Text size="xs" c="dimmed" className="wb-mono">
               {task.id}
             </Text>
           </Group>
         </Stack>
 
         <Group gap={2} wrap="nowrap" className="wb-row-actions">
-          {!closed && (
-            <Menu position="bottom-end" withinPortal>
-              <Menu.Target>
-                <Tooltip label={priMeta ? `Priority: ${priMeta.label}` : "Set priority"}>
-                  <ActionIcon
-                    size="sm"
-                    variant="subtle"
-                    color={priMeta ? priMeta.color : "gray"}
-                    aria-label="Set priority"
-                  >
-                    {priMeta ? <IconFlagFilled size={15} /> : <IconFlag size={15} stroke={1.8} />}
-                  </ActionIcon>
-                </Tooltip>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Label>Priority (this app)</Menu.Label>
-                {PRIORITY_LEVELS.map((lvl) => {
-                  const meta = PRIORITY_META[lvl];
-                  const active = task.priority === lvl;
-                  return (
-                    <Menu.Item
-                      key={lvl}
-                      leftSection={<IconFlagFilled size={13} />}
-                      rightSection={active ? <IconCheck size={14} /> : undefined}
-                      {...(meta?.color ? { color: meta.color } : {})}
-                      {...(active ? { fw: 600 } : {})}
-                      onClick={() => setPriority(lvl)}
-                    >
-                      {meta?.label ?? lvl}
-                    </Menu.Item>
-                  );
-                })}
-                {task.priority && (
-                  <>
-                    <Menu.Divider />
-                    <Menu.Item onClick={() => setPriority("")}>Reset to Auto</Menu.Item>
-                  </>
-                )}
-              </Menu.Dropdown>
-            </Menu>
-          )}
           {task.link && (
             <Tooltip label="Open source">
               <ActionIcon
-                size="sm"
+                size={36}
                 variant="subtle"
                 color="gray"
+                className="wb-row-source"
                 component="a"
                 href={task.link}
                 target="_blank"
@@ -273,58 +240,152 @@ export function TaskRow({
               </ActionIcon>
             </Tooltip>
           )}
-          {!closed && (
-            <Menu opened={planOpen} onChange={setPlanOpen} position="bottom-end" withinPortal>
-              <Menu.Target>
-                <Tooltip label="Schedule or defer">
-                  <ActionIcon
-                    size="sm"
-                    variant="subtle"
-                    color={task.planned_date ? "brand" : "gray"}
-                    aria-label="Plan a day"
-                  >
-                    <IconCalendarEvent size={16} stroke={1.8} />
-                  </ActionIcon>
-                </Tooltip>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Label>Schedule for</Menu.Label>
-                <Menu.Item onClick={() => plan(dayjs().format("YYYY-MM-DD"))}>Today</Menu.Item>
-                <Menu.Item onClick={() => plan(dayjs().add(1, "day").format("YYYY-MM-DD"))}>Tomorrow</Menu.Item>
-                <Menu.Item onClick={() => plan(nextWeekday(5))}>Friday</Menu.Item>
-                <Menu.Item onClick={() => plan(nextWeekday(1))}>Next Monday</Menu.Item>
-                {task.planned_date && (
-                  <Menu.Item color="red" onClick={() => plan(null)}>
-                    Clear plan
-                  </Menu.Item>
-                )}
-                <Menu.Divider />
-                <DatePicker size="xs" value={task.planned_date} onChange={(v) => v && plan(v)} />
-              </Menu.Dropdown>
-            </Menu>
-          )}
-          <Menu position="bottom-end" withinPortal>
+          <Menu
+            position="bottom-end"
+            width={menuView === "schedule" ? 266 : 208}
+            opened={menuOpen}
+            onChange={(opened) => {
+              if (opened) setMenuView("actions");
+              setMenuOpen(opened);
+            }}
+            withinPortal
+            withInitialFocusPlaceholder={false}
+          >
             <Menu.Target>
-              <ActionIcon size="sm" variant="subtle" color="gray" aria-label="More">
-                <IconDots size={16} stroke={1.8} />
+              <ActionIcon
+                size={36}
+                variant="subtle"
+                color="gray"
+                className="wb-row-more"
+                aria-label={`Actions for ${task.id}`}
+              >
+                <IconDots size={20} stroke={1.8} />
               </ActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
-              <Menu.Item onClick={openDetails}>Open details</Menu.Item>
-              {closed ? (
-                <Menu.Item onClick={() => status.mutate({ task, action: "reopen" })}>Reopen</Menu.Item>
+              {menuView === "actions" ? (
+                <>
+                  <Menu.Item
+                    ref={firstItem}
+                    leftSection={<IconLayoutSidebarRight size={16} stroke={1.8} />}
+                    onClick={openDetails}
+                  >
+                    Open details
+                  </Menu.Item>
+                  {task.link && (
+                    <Menu.Item
+                      component="a"
+                      href={task.link}
+                      target="_blank"
+                      rel="noreferrer"
+                      leftSection={<IconExternalLink size={16} stroke={1.8} />}
+                    >
+                      Open source
+                    </Menu.Item>
+                  )}
+                  {!closed && (
+                    <>
+                      <Menu.Item
+                        leftSection={<IconFlag size={16} stroke={1.8} />}
+                        rightSection={<IconChevronRight size={14} stroke={1.8} />}
+                        closeMenuOnClick={false}
+                        onClick={() => setMenuView("priority")}
+                      >
+                        Set priority
+                      </Menu.Item>
+                      <Menu.Item
+                        leftSection={<IconCalendarEvent size={16} stroke={1.8} />}
+                        rightSection={<IconChevronRight size={14} stroke={1.8} />}
+                        closeMenuOnClick={false}
+                        onClick={() => setMenuView("schedule")}
+                      >
+                        Schedule
+                      </Menu.Item>
+                    </>
+                  )}
+                  <Menu.Divider />
+                  {closed ? (
+                    <Menu.Item
+                      leftSection={<IconRotateClockwise size={16} stroke={1.8} />}
+                      onClick={() => status.mutate({ task, action: "reopen" })}
+                    >
+                      Reopen
+                    </Menu.Item>
+                  ) : (
+                    <>
+                      <Menu.Item
+                        leftSection={<IconCheck size={16} stroke={1.8} />}
+                        onClick={() => status.mutate({ task, action: "complete" })}
+                      >
+                        Complete
+                      </Menu.Item>
+                      <Menu.Item
+                        color="red"
+                        leftSection={<IconTrash size={16} stroke={1.8} />}
+                        onClick={() => status.mutate({ task, action: "drop" })}
+                      >
+                        Drop
+                      </Menu.Item>
+                    </>
+                  )}
+                </>
               ) : (
                 <>
-                  <Menu.Item onClick={() => status.mutate({ task, action: "complete" })}>Complete</Menu.Item>
-                  <Menu.Item color="red" onClick={() => status.mutate({ task, action: "drop" })}>
-                    Drop
+                  <Menu.Item
+                    ref={backItem}
+                    leftSection={<IconArrowLeft size={16} stroke={1.8} />}
+                    closeMenuOnClick={false}
+                    onClick={() => setMenuView("actions")}
+                  >
+                    Back to actions
                   </Menu.Item>
+                  <Menu.Divider />
+                  {menuView === "priority" ? (
+                    <>
+                      <Menu.Label>Task priority</Menu.Label>
+                      {PRIORITY_LEVELS.map((value) => {
+                        const meta = PRIORITY_META[value];
+                        return (
+                          <Menu.Item
+                            key={value}
+                            leftSection={<IconFlagFilled size={14} />}
+                            rightSection={task.priority === value ? <IconCheck size={15} /> : undefined}
+                            {...(meta?.color ? { color: meta.color } : {})}
+                            onClick={() => setPriority(value)}
+                          >
+                            {meta?.label ?? value}
+                          </Menu.Item>
+                        );
+                      })}
+                      {task.priority && <Menu.Item onClick={() => setPriority("")}>Reset to Auto</Menu.Item>}
+                    </>
+                  ) : (
+                    <>
+                      <Menu.Label>Schedule for</Menu.Label>
+                      <Menu.Item onClick={() => plan(dayjs().format("YYYY-MM-DD"))}>Today</Menu.Item>
+                      <Menu.Item onClick={() => plan(dayjs().add(1, "day").format("YYYY-MM-DD"))}>Tomorrow</Menu.Item>
+                      <Menu.Item onClick={() => plan(nextWeekday(5))}>Friday</Menu.Item>
+                      <Menu.Item onClick={() => plan(nextWeekday(1))}>Next Monday</Menu.Item>
+                      {task.planned_date && (
+                        <Menu.Item color="red" onClick={() => plan(null)}>
+                          Clear plan
+                        </Menu.Item>
+                      )}
+                      <Menu.Divider />
+                      <DatePicker
+                        className="wb-row-calendar"
+                        size="xs"
+                        value={task.planned_date}
+                        onChange={(v) => v && plan(v)}
+                      />
+                    </>
+                  )}
                 </>
               )}
             </Menu.Dropdown>
           </Menu>
         </Group>
-      </Group>
-    </Paper>
+      </div>
+    </div>
   );
 }

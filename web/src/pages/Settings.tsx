@@ -45,6 +45,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { Option, ProjectConfig, Settings } from "../../../shared/types";
 import { ACTIVE_RUN, ApiError, api } from "../api";
 import { CancelRunButton, useLatestRun } from "../components/RunStatus";
+import { PageHeader } from "../components/ui";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, soon, when } from "../format";
 
 const route = getRouteApi("/settings");
@@ -59,12 +60,12 @@ const TIMEZONES = typeof Intl.supportedValuesOf === "function" ? Intl.supportedV
 
 function Section({ title, children, description }: { title: string; description?: string; children: ReactNode }) {
   return (
-    <Paper p="md" radius="md" className="wb-card">
+    <Paper component="section" className="wb-card wb-settings-section">
       <Stack gap="md">
         <div>
-          <Title order={4}>{title}</Title>
+          <Title order={3}>{title}</Title>
           {description && (
-            <Text size="xs" c="dimmed" mt={2}>
+            <Text size="sm" c="dimmed" mt={4}>
               {description}
             </Text>
           )}
@@ -213,9 +214,9 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
   const projectKeys = v.projects.map((p) => p.shorthand || p.name).filter(Boolean);
   const saveBar = (
     <Paper px="md" py="xs" radius="md" className="wb-save-bar">
-      <Group justify="space-between" align="center">
+      <Group justify="space-between" align="center" gap={8} wrap="nowrap">
         <Text size="xs" c="dimmed">
-          Changes apply from the next refresh.
+          Applies on the next refresh.
         </Text>
         <Button size="sm" onClick={() => save.mutate()} loading={save.isPending}>
           Save settings
@@ -810,72 +811,74 @@ function Connections() {
         title="Runner secrets"
         description="Add these to the runner repository: Settings → Secrets and variables → Actions."
       >
-        <Table>
-          <Table.Tbody>
-            <Table.Tr>
-              <Table.Td>
-                <Code>BRIEFING_API_URL</Code>
-              </Table.Td>
-              <Table.Td>
-                <Code>{m.app_url}</Code>
-              </Table.Td>
-              <Table.Td />
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Td>
-                <Code>BRIEFING_JOB_KEY</Code>
-              </Table.Td>
-              <Table.Td>{m.keys.job_key_at ? `created ${when(m.keys.job_key_at)}` : "not created"}</Table.Td>
-              <Table.Td>
-                <Button size="xs" variant="light" loading={jobKey.isPending} onClick={() => jobKey.mutate()}>
-                  {m.keys.job_key_at ? "Rotate" : "Create"}
-                </Button>
-              </Table.Td>
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Td>
-                <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
-              </Table.Td>
-              <Table.Td>
-                {m.keys.db_token_at ? `last revealed ${when(m.keys.db_token_at)}` : "not revealed"}
-                {m.keys.db_token_expires && (
-                  <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
-                    expires {m.keys.db_token_expires}
-                  </Text>
-                )}
-              </Table.Td>
-              <Table.Td>
-                <Group gap={4} wrap="nowrap">
-                  <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate(false)}>
-                    New token
+        <Table.ScrollContainer minWidth={510} type="native">
+          <Table aria-label="Runner secrets">
+            <Table.Tbody>
+              <Table.Tr>
+                <Table.Td>
+                  <Code>BRIEFING_API_URL</Code>
+                </Table.Td>
+                <Table.Td>
+                  <Code>{m.app_url}</Code>
+                </Table.Td>
+                <Table.Td />
+              </Table.Tr>
+              <Table.Tr>
+                <Table.Td>
+                  <Code>BRIEFING_JOB_KEY</Code>
+                </Table.Td>
+                <Table.Td>{m.keys.job_key_at ? `created ${when(m.keys.job_key_at)}` : "not created"}</Table.Td>
+                <Table.Td>
+                  <Button size="xs" variant="light" loading={jobKey.isPending} onClick={() => jobKey.mutate()}>
+                    {m.keys.job_key_at ? "Rotate" : "Create"}
                   </Button>
-                  <Button
-                    size="xs"
-                    variant="subtle"
-                    color="red"
-                    loading={dbToken.isPending}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          "Revoke every database token, including the one in your runner repository, and create a new one? Refreshes fail until you update TURSO_AUTH_TOKEN.",
+                </Table.Td>
+              </Table.Tr>
+              <Table.Tr>
+                <Table.Td>
+                  <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
+                </Table.Td>
+                <Table.Td>
+                  {m.keys.db_token_at ? `last revealed ${when(m.keys.db_token_at)}` : "not revealed"}
+                  {m.keys.db_token_expires && (
+                    <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
+                      expires {m.keys.db_token_expires}
+                    </Text>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  <Group gap={4} wrap="nowrap">
+                    <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate(false)}>
+                      New token
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      color="red"
+                      loading={dbToken.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            "Revoke every database token, including the one in your runner repository, and create a new one? Refreshes fail until you update TURSO_AUTH_TOKEN.",
+                          )
                         )
-                      )
-                        dbToken.mutate(true);
-                    }}
-                  >
-                    Revoke all
-                  </Button>
-                </Group>
-              </Table.Td>
-            </Table.Tr>
-            <Table.Tr>
-              <Table.Td>
-                <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>GEMINI_API_KEY</Code>
-              </Table.Td>
-              <Table.Td colSpan={2}>Your own; see the setup guide.</Table.Td>
-            </Table.Tr>
-          </Table.Tbody>
-        </Table>
+                          dbToken.mutate(true);
+                      }}
+                    >
+                      Revoke all
+                    </Button>
+                  </Group>
+                </Table.Td>
+              </Table.Tr>
+              <Table.Tr>
+                <Table.Td>
+                  <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>GEMINI_API_KEY</Code>
+                </Table.Td>
+                <Table.Td colSpan={2}>Your own; see the setup guide.</Table.Td>
+              </Table.Tr>
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
       </Section>
 
       <Section title="Bot (MCP)" description="One URL for any MCP client that can send a bearer header.">
@@ -1053,16 +1056,16 @@ export function SettingsPage() {
   });
   const tab = search.tab ?? "profile";
   return (
-    <Stack gap="md" maw={940}>
-      <Title order={2}>Settings</Title>
+    <div className="wb-page wb-inner-page">
+      <PageHeader title="Settings" description="Manage your profile, sources, and briefing preferences." />
       <Tabs
         value={tab}
         onChange={(t) => navigate({ to: "/settings", search: { tab: t ?? "profile" } })}
         keepMounted
         variant="unstyled"
-        className="wb-tabs"
+        className="wb-tabs wb-settings-tabs"
       >
-        <Tabs.List mb="md">
+        <Tabs.List mb="md" aria-label="Settings sections">
           <Tabs.Tab value="profile" leftSection={<IconUser size={15} stroke={1.8} />}>
             Profile
           </Tabs.Tab>
@@ -1095,6 +1098,6 @@ export function SettingsPage() {
           <Connections />
         </Tabs.Panel>
       </Tabs>
-    </Stack>
+    </div>
   );
 }

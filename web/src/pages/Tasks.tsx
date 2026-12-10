@@ -1,14 +1,15 @@
-import { Alert, Badge, Group, Loader, Paper, SegmentedControl, Select, Stack, TextInput, Title } from "@mantine/core";
+import { Alert, Button, CloseButton, Loader, Paper, SegmentedControl, Select, Text, TextInput } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
-import { IconSearch } from "@tabler/icons-react";
+import { IconFilter, IconSearch } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { type Indexed, index, rank } from "../../../shared/search";
 import { PRIORITY_LEVELS, type TaskView } from "../../../shared/types";
 import { api } from "../api";
+import { NewTask } from "../components/NewTask";
 import { TaskRow } from "../components/TaskRow";
-import { EmptyState } from "../components/ui";
+import { EmptyState, PageHeader } from "../components/ui";
 import { PRIORITY_META } from "../format";
 
 const route = getRouteApi("/tasks");
@@ -45,79 +46,120 @@ export function TasksPage() {
     enabled: truncated && debounced !== "",
   });
   const shown = useMemo(() => {
+    if (!local) return undefined;
+    const seen = new Set(local.map((t) => t.id));
     const base =
-      !local || !remote.data || debounced !== q.trim()
-        ? local
-        : [...local, ...remote.data.tasks.filter((t) => !new Set(local.map((x) => x.id)).has(t.id))];
-    if (!base) return undefined;
+      remote.data && debounced && debounced === q.trim()
+        ? [...local, ...remote.data.tasks.filter((t) => !seen.has(t.id))]
+        : local;
     if (priorityFilter === "ALL") return base;
     return base.filter((t) => (t.priority || "auto") === priorityFilter);
   }, [local, remote.data, debounced, q, priorityFilter]);
-  const tasks = { isPending: all.isPending, error: all.error, data: shown && { tasks: shown } };
+  const searchingOlder = truncated && q.trim() !== "" && (debounced !== q.trim() || remote.isFetching);
 
   return (
-    <Stack gap="md" maw={940}>
-      <Group justify="space-between" align="center" wrap="wrap">
-        <Group gap="xs" align="center">
-          <Title order={2}>All tasks</Title>
-          {tasks.data && (
-            <Badge size="sm" variant="default" className="wb-tabular">
-              {tasks.data.tasks.length}
-            </Badge>
-          )}
-        </Group>
-      </Group>
-
-      <Paper p="xs" radius="md" className="wb-card">
-        <Group wrap="wrap" gap="xs">
-          <TextInput
-            style={{ flex: 1, minWidth: 220 }}
-            size="sm"
-            variant="unstyled"
-            px="xs"
-            leftSection={<IconSearch size={16} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />}
-            placeholder="Search titles, notes, projects or an ID..."
-            value={q}
-            onChange={(e) => setQ(e.currentTarget.value)}
-          />
-          <Select
-            size="xs"
-            w={135}
-            value={priorityFilter}
-            onChange={(v) => setPriorityFilter(v || "ALL")}
-            data={[
-              { value: "ALL", label: "All priorities" },
-              ...PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p })),
-              { value: "auto", label: "Auto / unset" },
-            ]}
-          />
-          <SegmentedControl
-            size="xs"
-            value={status}
-            onChange={(v) =>
-              navigate({ to: "/tasks", search: (s) => ({ ...s, status: v as "active" | "closed" | "all" }) })
-            }
-            data={[
-              { value: "active", label: "Open" },
-              { value: "closed", label: "Closed" },
-              { value: "all", label: "All" },
-            ]}
-          />
-        </Group>
+    <div className="wb-page wb-inner-page">
+      <PageHeader title="All tasks" description="Search and manage tasks across your workspace." action={<NewTask />} />
+      <Paper className="wb-card wb-task-toolbar">
+        <TextInput
+          type="search"
+          aria-label="Search tasks"
+          className="wb-task-search"
+          leftSection={<IconSearch size={18} stroke={1.8} />}
+          placeholder="Search titles, notes, projects, or task IDs"
+          rightSection={q ? <CloseButton aria-label="Clear search" onClick={() => setQ("")} /> : null}
+          value={q}
+          onChange={(e) => setQ(e.currentTarget.value)}
+        />
+        <Select
+          aria-label="Filter by priority"
+          leftSection={<IconFilter size={16} stroke={1.8} />}
+          value={priorityFilter}
+          onChange={(v) => setPriorityFilter(v || "ALL")}
+          data={[
+            { value: "ALL", label: "All priorities" },
+            ...PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p })),
+            { value: "auto", label: "Auto / unset" },
+          ]}
+        />
+        <SegmentedControl
+          aria-label="Task status"
+          size="sm"
+          value={status}
+          onChange={(v) =>
+            navigate({ to: "/tasks", search: (s) => ({ ...s, status: v as "active" | "closed" | "all" }) })
+          }
+          data={[
+            { value: "active", label: "Open" },
+            { value: "closed", label: "Closed" },
+            { value: "all", label: "All" },
+          ]}
+        />
       </Paper>
 
-      {tasks.isPending && <Loader size="sm" />}
-      {tasks.error && <Alert color="red">{tasks.error.message}</Alert>}
-      {tasks.data &&
-        (tasks.data.tasks.length ? (
-          <Stack gap={6}>
-            {tasks.data.tasks.map((t) => (
-              <TaskRow key={t.id} task={t} />
-            ))}
-          </Stack>
-        ) : (
-          <EmptyState message="No tasks match your current search and filters." />
-        ))}
-    </Stack>
+      {all.isPending && (
+        <div className="wb-loading" role="status">
+          <Loader size="sm" /> Loading tasks…
+        </div>
+      )}
+      {all.error && (
+        <Alert color="red" title="Tasks unavailable">
+          <Text size="sm">{all.error.message}</Text>
+          <Button variant="light" color="red" size="xs" mt="xs" onClick={() => all.refetch()}>
+            Try again
+          </Button>
+        </Alert>
+      )}
+      {shown && (
+        <section aria-label="Task results" aria-busy={searchingOlder}>
+          <Text size="sm" c="dimmed" mb="sm" role="status" className="wb-tabular">
+            {shown.length} {shown.length === 1 ? "task" : "tasks"}
+            {searchingOlder ? " · Searching older tasks…" : ""}
+          </Text>
+          {remote.error && q.trim() !== "" && debounced === q.trim() && (
+            <Alert color="yellow" title="Older tasks could not be searched" mb="sm">
+              <Button variant="light" color="yellow" size="xs" onClick={() => remote.refetch()}>
+                Try again
+              </Button>
+            </Alert>
+          )}
+          {shown.length > 0 ? (
+            <div className="wb-row-list">
+              {shown.map((t) => (
+                <TaskRow key={t.id} task={t} />
+              ))}
+            </div>
+          ) : (
+            !searchingOlder && (
+              <EmptyState
+                message={
+                  q.trim() || priorityFilter !== "ALL"
+                    ? "No tasks match your search and filters."
+                    : status === "closed"
+                      ? "No closed tasks yet."
+                      : status === "active"
+                        ? "No open tasks."
+                        : "No tasks yet."
+                }
+                action={
+                  q.trim() || priorityFilter !== "ALL" ? (
+                    <Button
+                      size="xs"
+                      variant="light"
+                      onClick={() => {
+                        setQ("");
+                        setPriorityFilter("ALL");
+                      }}
+                    >
+                      Clear search and filters
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )
+          )}
+        </section>
+      )}
+    </div>
   );
 }
