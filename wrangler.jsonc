@@ -11,8 +11,8 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/mcp/*"]
   },
-  // Every 15 minutes: start the morning refresh for users whose local morning has passed.
-  "triggers": { "crons": ["*/15 * * * *"] },
+  // Every minute: meeting alerts, timed reminders, digests; every 15m: morning refresh dispatch.
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
     "APP_URL": "https://work-briefing.ahsan-khan.workers.dev",
     "TURSO_ORG": "ehsankhan",

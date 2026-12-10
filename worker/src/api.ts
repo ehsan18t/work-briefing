@@ -5,6 +5,7 @@ import { num, str } from "./db.ts";
 import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
+import { addReminder, completeReminder, deleteReminder, listReminders, snoozeReminder } from "./reminders.ts";
 import { cancelRun, connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
 import {
@@ -19,6 +20,13 @@ import {
   search,
   setStatus,
 } from "./tasks.ts";
+import {
+  disconnectTelegram,
+  getTelegramConnection,
+  handleTelegramWebhook,
+  saveTelegramConnection,
+  sendTestTelegram,
+} from "./telegram.ts";
 import {
   disableBotKey,
   mintDatabaseToken,
@@ -35,6 +43,7 @@ const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
 const RUN_CANCEL = /^\/api\/runs\/([0-9a-f-]{36})\/cancel$/;
 const NOTE = /^\/api\/notes\/([FLWI]-\d{1,6})\/(dismiss|reopen)$/;
 const PERSONAL_NOTE = /^\/api\/personal-notes\/(P-\d{1,6})$/;
+const REMINDER = /^\/api\/reminders\/(R-\d{1,6})(?:\/(snooze|complete))?$/;
 
 async function sessionUser(req: Request, env: Env): Promise<User> {
   const user = await userBySession(env, cookies(req).get(SESSION_COOKIE) ?? "");
@@ -81,6 +90,7 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   const method = req.method;
 
   if (path === "/api/health") return json({ ok: true, service: "work-briefing" });
+  if (path === "/api/telegram/webhook") return handleTelegramWebhook(req, env);
 
   if (path === "/api/job/google-token" && method === "POST") {
     const user = await userByKey(env, "job", bearer(req));
@@ -183,6 +193,59 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
         limit: Number(url.searchParams.get("limit")) || 15,
       }),
     });
+  }
+
+  if (path === "/api/reminders" && method === "GET") {
+    return json({
+      reminders: await listReminders(ws, { includeDone: url.searchParams.get("include_done") === "1" }),
+    });
+  }
+  if (path === "/api/reminders" && method === "POST") {
+    const { settings } = await loadSettings(ws);
+    return json({ reminder: await addReminder(ws, settings.user.timezone, await body(req)) }, 201);
+  }
+  const rem = REMINDER.exec(path);
+  if (rem?.[1]) {
+    const rid = rem[1];
+    if (!rem[2] && method === "DELETE") {
+      await deleteReminder(ws, rid);
+      return json({ ok: true });
+    }
+    if (rem[2] === "complete" && method === "POST") {
+      const { settings } = await loadSettings(ws);
+      return json({ reminder: await completeReminder(ws, rid, settings.user.timezone) });
+    }
+    if (rem[2] === "snooze" && method === "POST") {
+      const { settings } = await loadSettings(ws);
+      const b = await body<{ minutes?: number; remind_at?: string }>(req);
+      return json({ reminder: await snoozeReminder(ws, rid, settings.user.timezone, b) });
+    }
+  }
+
+  if (path === "/api/telegram" && method === "GET") {
+    return json({ telegram: await getTelegramConnection(ws, env) });
+  }
+  if (path === "/api/telegram/link" && method === "POST") {
+    const b = await body<{ chat_id?: unknown; username?: unknown; first_name?: unknown }>(req);
+    const chatId = String(b.chat_id ?? "").trim();
+    if (!/^-?\d{5,20}$/.test(chatId))
+      throw new HttpError(422, "invalid", "chat_id must be your numeric Telegram chat ID.");
+    return json({
+      telegram: await saveTelegramConnection(
+        ws,
+        chatId,
+        typeof b.username === "string" ? b.username.trim() : "",
+        typeof b.first_name === "string" ? b.first_name.trim() : "",
+      ),
+    });
+  }
+  if (path === "/api/telegram" && method === "DELETE") {
+    await disconnectTelegram(ws);
+    return json({ ok: true });
+  }
+  if (path === "/api/telegram/test" && method === "POST") {
+    await sendTestTelegram(ws, env);
+    return json({ ok: true });
   }
 
   if (path === "/api/settings" && method === "GET") {

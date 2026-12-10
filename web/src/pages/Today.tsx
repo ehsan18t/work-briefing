@@ -49,6 +49,7 @@ import {
 } from "../../../shared/types";
 import { api } from "../api";
 import { PersonalNotesSection } from "../components/PersonalNotes";
+import { RemindersSection } from "../components/RemindersSection";
 import { RefreshBriefButton, RunStatus, useLatestRun } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, NoteRow, SectionHeader } from "../components/ui";
@@ -781,6 +782,7 @@ export function TodayPage() {
                   ) : (
                     <EmptyState message="No open personal tasks. Add one with New task or via your MCP agent." />
                   )}
+                  <RemindersSection reminders={b.reminders ?? []} timezone={b.timezone} />
                   <PersonalNotesSection notes={personalNotes} />
                 </Stack>
               </Tabs.Panel>

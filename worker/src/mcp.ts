@@ -5,6 +5,14 @@ import type { PersonalNoteView } from "../../shared/types.ts";
 import { getContext, searchMeetings } from "./context.ts";
 import { bearer, HttpError, json } from "./http.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
+import {
+  addReminder,
+  completeReminder,
+  deleteReminder,
+  listReminders,
+  snoozeReminder,
+  updateNotificationSettings,
+} from "./reminders.ts";
 import { getRun, latestRuns, requestRun } from "./runs.ts";
 import {
   addTask,
@@ -57,7 +65,8 @@ const MCP_INSTRUCTIONS = [
   "2. Priorities & Dates: Infer priority and dates from casual phrasing. Urgent/ASAP/today cutoffs -> priority='urgent' or 'high' with due_date/planned_date set. Within 2-3 days -> 'high' or 'medium' with due_date. Whenever/low-stakes -> 'low'. Urgent/high personal items automatically show up in Focus.",
   "3. Lists & Checklists: Before creating a new list or errand (e.g. 'add Vitamin D to my medicine list'), search existing tasks (search_tasks) and personal notes (list_personal_notes). Append to an existing match using edit_task(add_checklist_items/append_notes) or edit_personal_note(add_items/append_body) instead of creating duplicates. Use personal tasks for dated errands and personal notes (save_personal_note) for ongoing reference lists.",
   "4. Context & Memory: Whenever the user asks what they promised someone, what was decided in a meeting, what is going on with a person/project/topic, or wants context before a call, call get_context or search_meetings automatically.",
-  "5. Concurrency: Read a task's revision before editing/completing it; a 409 conflict returns the latest values.",
+  "5. Reminders & Notifications: Use add_reminder for timed Telegram pings (e.g. 'remind me at 6pm to buy medicines'), and use get_notification_settings / update_notification_settings when the user asks to change meeting reminder offsets (e.g. [10, 5, 1]) or digest times. Meetings always notify even during quiet hours.",
+  "6. Concurrency: Read a task's revision before editing/completing it; a 409 conflict returns the latest values.",
 ].join(" ");
 
 const TOOLS = [
@@ -281,6 +290,91 @@ const TOOLS = [
     },
   },
   {
+    name: "list_reminders",
+    description: "List upcoming timed Telegram reminders (IDs R-001, ...).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_done: { type: "boolean", description: "Include completed reminders (default false)." },
+      },
+    },
+  },
+  {
+    name: "add_reminder",
+    description:
+      "Schedule a timed Telegram reminder (exact to the minute, always fires even during quiet hours). Pass remind_at as 'YYYY-MM-DD HH:MM' in the user's local timezone or an ISO timestamp.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        remind_at: { type: "string", description: "Local 'YYYY-MM-DD HH:MM' or ISO timestamp with timezone." },
+        notes: { type: "string" },
+        task_id: { type: "string", description: "Optional task ID (e.g. T-064) to link." },
+        repeat_rule: REPEAT,
+      },
+      required: ["title", "remind_at"],
+    },
+  },
+  {
+    name: "snooze_reminder",
+    description: "Snooze a reminder by a number of minutes or move it to a new remind_at time.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        minutes: { type: "integer", minimum: 1, maximum: 10080 },
+        remind_at: { type: "string", description: "Optional explicit 'YYYY-MM-DD HH:MM' local time." },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "complete_reminder",
+    description: "Mark a reminder done (or advance it to the next occurrence if repeat_rule is set).",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "delete_reminder",
+    description: "Delete a timed reminder (ID R-xxx).",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "get_notification_settings",
+    description:
+      "Read current Telegram notification settings (meeting reminder offsets in minutes, morning/midday/evening times, quiet hours).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "update_notification_settings",
+    description:
+      "Update Telegram notification settings. Omitted fields are kept. Example: { meeting_minutes_before: [10, 5, 1], evening_time: '19:30' }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        enabled: { type: "boolean" },
+        meeting_reminders: { type: "boolean" },
+        meeting_minutes_before: {
+          type: "array",
+          items: { type: "integer", minimum: 1, maximum: 180 },
+          description:
+            "Minutes before meetings to alert (e.g. [10, 5, 1]). Meetings always notify even during quiet hours.",
+        },
+        meeting_context_on_first: { type: "boolean" },
+        morning_digest: { type: "boolean" },
+        morning_time: { type: "string", description: "24-hour HH:MM local time (e.g. '09:00')." },
+        morning_weekdays_only: { type: "boolean" },
+        midday_nudge: { type: "boolean" },
+        midday_time: { type: "string", description: "24-hour HH:MM local time (e.g. '14:00')." },
+        midday_weekdays_only: { type: "boolean" },
+        evening_checkin: { type: "boolean" },
+        evening_time: { type: "string", description: "24-hour HH:MM local time (e.g. '19:00')." },
+        evening_weekdays_only: { type: "boolean" },
+        quiet_start: { type: "string", description: "24-hour HH:MM (e.g. '22:30')." },
+        quiet_end: { type: "string", description: "24-hour HH:MM (e.g. '08:00')." },
+      },
+    },
+  },
+  {
     name: "request_refresh",
     description:
       "Start a refresh, or return the one already running. backfill_days reads further back first (0 to 90).",
@@ -483,6 +577,40 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
         limit: Math.min(Number(args.limit) || 15, 50),
       });
       return { meetings };
+    }
+    case "list_reminders":
+      return { reminders: await listReminders(ws, { includeDone: args.include_done === true }) };
+    case "add_reminder": {
+      const { settings } = await loadSettings(ws);
+      return {
+        reminder: await addReminder(ws, settings.user.timezone, args as { title: unknown; remind_at: unknown }),
+      };
+    }
+    case "snooze_reminder": {
+      if (!/^R-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a reminder ID such as R-001.");
+      const { settings } = await loadSettings(ws);
+      const opts: { minutes?: number; remind_at?: string } = {};
+      if (typeof args.minutes === "number") opts.minutes = args.minutes;
+      if (typeof args.remind_at === "string" && args.remind_at) opts.remind_at = args.remind_at;
+      return { reminder: await snoozeReminder(ws, id, settings.user.timezone, opts) };
+    }
+    case "complete_reminder": {
+      if (!/^R-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a reminder ID such as R-001.");
+      const { settings } = await loadSettings(ws);
+      return { reminder: await completeReminder(ws, id, settings.user.timezone) };
+    }
+    case "delete_reminder": {
+      if (!/^R-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a reminder ID such as R-001.");
+      await deleteReminder(ws, id);
+      return { ok: true, id };
+    }
+    case "get_notification_settings": {
+      const { settings } = await loadSettings(ws);
+      return { timezone: settings.user.timezone, notifications: settings.notifications };
+    }
+    case "update_notification_settings": {
+      const updated = await updateNotificationSettings(ws, args);
+      return { notifications: updated };
     }
     case "request_refresh": {
       const days = typeof args.backfill_days === "number" ? args.backfill_days : 0;

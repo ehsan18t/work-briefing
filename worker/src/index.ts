@@ -1,8 +1,9 @@
-// The Worker: website assets, /api, /auth, /mcp, and the 15-minute schedule.
+// The Worker: website assets, /api, /auth, /mcp, and the 1-minute schedule.
 import { handleApi } from "./api.ts";
 import { handleAuth } from "./auth.ts";
 import { errorResponse } from "./http.ts";
 import { handleMcp } from "./mcp.ts";
+import { tickNotifications } from "./notify.ts";
 import { scheduled } from "./runs.ts";
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -30,7 +31,13 @@ export default {
     }
   },
 
-  async scheduled(_event, env, ctx): Promise<void> {
-    ctx.waitUntil(scheduled(env));
+  async scheduled(event, env, ctx): Promise<void> {
+    const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes();
+    ctx.waitUntil(
+      (async () => {
+        await tickNotifications(env, event.scheduledTime || Date.now());
+        if (minute % 15 === 0) await scheduled(env);
+      })(),
+    );
   },
 } satisfies ExportedHandler<Env>;

@@ -102,6 +102,23 @@
       "project_keys": [],
       "handed_off_statuses": ["QA"],
       "lookback_days": 30
+    },
+    "notifications": {
+      "enabled": true,
+      "meeting_reminders": true,
+      "meeting_minutes_before": [10, 1],
+      "meeting_context_on_first": true,
+      "morning_digest": true,
+      "morning_time": "09:00",
+      "morning_weekdays_only": false,
+      "midday_nudge": true,
+      "midday_time": "14:00",
+      "midday_weekdays_only": true,
+      "evening_checkin": true,
+      "evening_time": "19:00",
+      "evening_weekdays_only": false,
+      "quiet_start": "22:30",
+      "quiet_end": "08:00"
     }
   },
   "rules": {
@@ -182,6 +199,21 @@
     "jira.email": { "type": "string", "max": 254, "format": "email" },
     "jira.project_keys": { "type": "strings", "max": 50, "itemMax": 20 },
     "jira.handed_off_statuses": { "type": "strings", "max": 20, "itemMax": 60 },
-    "jira.lookback_days": { "type": "integer", "min": 1, "max": 365 }
+    "jira.lookback_days": { "type": "integer", "min": 1, "max": 365 },
+    "notifications.enabled": { "type": "boolean" },
+    "notifications.meeting_reminders": { "type": "boolean" },
+    "notifications.meeting_minutes_before": { "type": "integers", "max": 6, "min": 1, "itemMax": 180 },
+    "notifications.meeting_context_on_first": { "type": "boolean" },
+    "notifications.morning_digest": { "type": "boolean" },
+    "notifications.morning_time": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
+    "notifications.morning_weekdays_only": { "type": "boolean" },
+    "notifications.midday_nudge": { "type": "boolean" },
+    "notifications.midday_time": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
+    "notifications.midday_weekdays_only": { "type": "boolean" },
+    "notifications.evening_checkin": { "type": "boolean" },
+    "notifications.evening_time": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
+    "notifications.evening_weekdays_only": { "type": "boolean" },
+    "notifications.quiet_start": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
+    "notifications.quiet_end": { "type": "string", "min": 5, "max": 5, "format": "hhmm" }
   }
 }

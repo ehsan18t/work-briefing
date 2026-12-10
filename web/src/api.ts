@@ -7,6 +7,7 @@ import type {
   Option,
   PersonalNoteView,
   Priority,
+  ReminderView,
   RepeatRule,
   Runner,
   RunView,
@@ -15,6 +16,7 @@ import type {
   TaskPatch,
   TaskScope,
   TaskView,
+  TelegramConnection,
 } from "../../shared/types";
 
 export class ApiError extends Error {
@@ -134,6 +136,22 @@ export const api = {
   deletePersonalNote: (id: string) => call<{ ok: true }>("DELETE", `/api/personal-notes/${id}`),
   context: (q: string) => call<ContextBundle>("GET", `/api/context?${new URLSearchParams({ q })}`),
   meetings: (q = "") => call<{ meetings: MeetingMemory[] }>("GET", `/api/meetings?${new URLSearchParams({ q })}`),
+  reminders: () => call<{ reminders: ReminderView[] }>("GET", "/api/reminders"),
+  addReminder: (data: {
+    title: string;
+    remind_at: string;
+    notes?: string;
+    task_id?: string;
+    repeat_rule?: RepeatRule;
+  }) => call<{ reminder: ReminderView }>("POST", "/api/reminders", data),
+  snoozeReminder: (id: string, data: { minutes?: number; remind_at?: string }) =>
+    call<{ reminder: ReminderView }>("POST", `/api/reminders/${id}/snooze`, data),
+  completeReminder: (id: string) => call<{ reminder: ReminderView }>("POST", `/api/reminders/${id}/complete`, {}),
+  deleteReminder: (id: string) => call<{ ok: true }>("DELETE", `/api/reminders/${id}`),
+  telegram: () => call<{ telegram: TelegramConnection }>("GET", "/api/telegram"),
+  linkTelegram: (chat_id: string) => call<{ telegram: TelegramConnection }>("POST", "/api/telegram/link", { chat_id }),
+  disconnectTelegram: () => call<{ ok: true }>("DELETE", "/api/telegram"),
+  testTelegram: () => call<{ ok: true }>("POST", "/api/telegram/test", {}),
   logout: async () => {
     await call<Record<string, never>>("POST", "/auth/logout", {});
     localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));

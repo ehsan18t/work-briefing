@@ -63,6 +63,8 @@ def _str(value: Any, rule: dict[str, Any], where: str) -> str:
         raise SettingsError(f"{where} must look like owner/repo.")
     if value and fmt == "https" and not re.match(r"^https://[^\s/]+(/[^\s]*)?$", value):
         raise SettingsError(f"{where} must be an https:// address.")
+    if value and fmt == "hhmm" and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", value):
+        raise SettingsError(f"{where} must be a 24-hour time as HH:MM (e.g. 09:00).")
     if fmt == "timezone":
         try:
             ZoneInfo(value)
@@ -81,6 +83,16 @@ def _strings(value: Any, rule: dict[str, Any], where: str) -> list[str]:
         item_rule["format"] = rule["format"]
     out = [_str(v, item_rule, f"{where}[{i}]") for i, v in enumerate(value)]
     return [v for v in out if v]
+
+
+def _integers(value: Any, rule: dict[str, Any], where: str) -> list[int]:
+    if not isinstance(value, list):
+        raise SettingsError(f"{where} must be a list.")
+    if len(value) > rule.get("max", 50):
+        raise SettingsError(f"{where} has more than {rule['max']} entries.")
+    item_rule = {"min": rule.get("min", 0), "max": rule.get("itemMax", 1000)}
+    nums = [_int(v, item_rule, f"{where}[{i}]") for i, v in enumerate(value)]
+    return sorted(set(nums), reverse=True)
 
 
 def _item_field(value: Any, rule: dict[str, Any], where: str) -> Any:
@@ -187,6 +199,8 @@ def _walk(value: Any, defaults: Any, path: str, out_models: dict[str, Any], *, d
         return _str(value, rule, path)
     if kind == "strings":
         return _strings(value, rule, path)
+    if kind == "integers":
+        return _integers(value, rule, path)
     if kind == "stringMap":
         return _string_map(value, rule, path)
     if kind == "list":

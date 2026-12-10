@@ -70,8 +70,18 @@ function text(v: unknown, r: Rule, at: string): string {
     throw new SettingsError(`${at} must look like owner/repo.`);
   if (s && r.format === "https" && !/^https:\/\/[^\s/]+(\/\S*)?$/.test(s))
     throw new SettingsError(`${at} must be an https:// address.`);
+  if (s && r.format === "hhmm" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s))
+    throw new SettingsError(`${at} must be a 24-hour time as HH:MM (e.g. 09:00).`);
   if (r.format === "timezone" && !validTimezone(s)) throw new SettingsError(`${at}: '${s}' is not a known timezone.`);
   return s;
+}
+
+function integers(v: unknown, r: Rule, at: string): number[] {
+  if (!Array.isArray(v)) throw new SettingsError(`${at} must be a list.`);
+  if (v.length > (r.max ?? 50)) throw new SettingsError(`${at} has more than ${r.max} entries.`);
+  const itemRule: Rule = { type: "integer", min: r.min ?? 0, max: r.itemMax ?? 1000 };
+  const nums = v.map((x, i) => int(x, itemRule, `${at}[${i}]`));
+  return [...new Set(nums)].sort((a, b) => b - a);
 }
 
 function strings(v: unknown, r: Rule, at: string): string[] {
@@ -195,6 +205,8 @@ function walk(
       return text(v, r, path);
     case "strings":
       return strings(v, r, path);
+    case "integers":
+      return integers(v, r, path);
     case "stringMap":
       return stringMap(v, r, path);
     case "list": {

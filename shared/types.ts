@@ -88,6 +88,28 @@ export type TaskPatch = {
   priority?: Priority;
 };
 
+export type ReminderView = {
+  id: string;
+  title: string;
+  notes: string;
+  task_id: string | null;
+  remind_at: string;
+  repeat_rule: RepeatRule;
+  sent_at: string | null;
+  done_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TelegramConnection = {
+  connected: boolean;
+  chat_id: string;
+  username: string;
+  first_name: string;
+  linked_at: string;
+  bot_configured: boolean;
+};
+
 export type PersonalNoteView = {
   id: string;
   title: string;
@@ -151,6 +173,8 @@ export type Brief = {
   closed_notes: ClosedNoteView[];
   /** Standalone personal notes and ongoing lists (pinned first). */
   personal_notes: PersonalNoteView[];
+  /** Upcoming and active timed reminders. */
+  reminders: ReminderView[];
 };
 
 export const NOTE_TYPES = ["info", "announcement", "learning"] as const;

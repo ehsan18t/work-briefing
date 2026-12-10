@@ -37,6 +37,7 @@ import {
   TIERS,
   type Tier,
 } from "./ranking.ts";
+import { reminderView } from "./reminders.ts";
 import { DEFAULTS, type Settings, SettingsError, validate } from "./settings.ts";
 import { now } from "./users.ts";
 
@@ -247,7 +248,7 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
   const closedNoteCutoff = new Date(at - 30 * 86_400_000).toISOString();
   const calFrom = new Date(at - 24 * 3_600_000).toISOString();
   const calUntil = new Date(at + (UPCOMING_MEETING_DAYS + 1) * 86_400_000).toISOString();
-  const [active, closed, notes, fyi, calendar, closedNotes, personalNotes] = await ws.many([
+  const [active, closed, notes, fyi, calendar, closedNotes, personalNotes, reminders] = await ws.many([
     { sql: `SELECT * FROM tasks WHERE status IN (${marks})`, args: ACTIVE },
     {
       sql: "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?",
@@ -276,6 +277,9 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
     },
     {
       sql: "SELECT * FROM personal_notes ORDER BY pinned DESC, updated_at DESC LIMIT 100",
+    },
+    {
+      sql: "SELECT * FROM reminders WHERE done_at IS NULL ORDER BY remind_at ASC LIMIT 50",
     },
   ]);
   const tiers = Object.fromEntries(TIERS.map((t) => [t, [] as { v: TaskView; r: Ranked }[]])) as Record<
@@ -327,6 +331,7 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
       closed_at: str(n.closed_at),
     })),
     personal_notes: (personalNotes ?? []).map(noteView),
+    reminders: (reminders ?? []).map(reminderView),
   };
 }
 

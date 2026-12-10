@@ -621,7 +621,177 @@ function SettingsForm({
           {saveBar}
         </Stack>
       </Tabs.Panel>
+
+      <Tabs.Panel value="notifications">
+        <Stack>
+          <TelegramCard />
+          <Section
+            title="Meeting reminders"
+            description="Checked every minute. Meeting alerts always fire, even during quiet hours or outside work hours."
+          >
+            <Switch
+              label="Enable all Telegram notifications"
+              {...form.getInputProps("notifications.enabled", { type: "checkbox" })}
+            />
+            <Switch
+              label="Send meeting reminders"
+              {...form.getInputProps("notifications.meeting_reminders", { type: "checkbox" })}
+            />
+            <TagsInput
+              label="Minutes before meeting"
+              description="Type a number (1 to 180) and press Enter, e.g. 10, 5, 1"
+              placeholder="Add minutes"
+              value={(v.notifications?.meeting_minutes_before ?? [10, 1]).map(String)}
+              onChange={(vals) => {
+                const nums = vals
+                  .map((s) => Number.parseInt(s.trim(), 10))
+                  .filter((n) => Number.isInteger(n) && n >= 1 && n <= 180);
+                form.setFieldValue(
+                  "notifications.meeting_minutes_before",
+                  [...new Set(nums)].sort((a, b) => b - a),
+                );
+              }}
+            />
+            <Switch
+              label="Include open tasks, promises, and recent decisions on the first alert"
+              {...form.getInputProps("notifications.meeting_context_on_first", { type: "checkbox" })}
+            />
+          </Section>
+
+          <Section
+            title="Daily digests & check-ins"
+            description="All times use your profile timezone. Automatic digests respect quiet hours."
+          >
+            <Group grow className="wb-settings-fields" align="flex-end">
+              <Switch
+                label="Morning briefing digest"
+                {...form.getInputProps("notifications.morning_digest", { type: "checkbox" })}
+              />
+              <TextInput label="Time" type="time" {...form.getInputProps("notifications.morning_time")} />
+              <Switch
+                label="Weekdays only"
+                {...form.getInputProps("notifications.morning_weekdays_only", { type: "checkbox" })}
+              />
+            </Group>
+            <Divider />
+            <Group grow className="wb-settings-fields" align="flex-end">
+              <Switch
+                label="Midday urgent & overdue nudge"
+                {...form.getInputProps("notifications.midday_nudge", { type: "checkbox" })}
+              />
+              <TextInput label="Time" type="time" {...form.getInputProps("notifications.midday_time")} />
+              <Switch
+                label="Weekdays only"
+                {...form.getInputProps("notifications.midday_weekdays_only", { type: "checkbox" })}
+              />
+            </Group>
+            <Divider />
+            <Group grow className="wb-settings-fields" align="flex-end">
+              <Switch
+                label="End-of-day check-in"
+                {...form.getInputProps("notifications.evening_checkin", { type: "checkbox" })}
+              />
+              <TextInput label="Time" type="time" {...form.getInputProps("notifications.evening_time")} />
+              <Switch
+                label="Weekdays only"
+                {...form.getInputProps("notifications.evening_weekdays_only", { type: "checkbox" })}
+              />
+            </Group>
+          </Section>
+
+          <Section
+            title="Quiet hours"
+            description="Pauses automatic digests overnight. Meeting reminders and explicit custom reminders still fire."
+          >
+            <Group grow className="wb-settings-fields">
+              <TextInput label="Quiet start" type="time" {...form.getInputProps("notifications.quiet_start")} />
+              <TextInput label="Quiet end" type="time" {...form.getInputProps("notifications.quiet_end")} />
+            </Group>
+          </Section>
+          {saveBar}
+        </Stack>
+      </Tabs.Panel>
     </>
+  );
+}
+
+function TelegramCard() {
+  const qc = useQueryClient();
+  const tg = useQuery({ queryKey: ["telegram"], queryFn: api.telegram });
+  const [chatId, setChatId] = useState("");
+  const done = () => qc.invalidateQueries({ queryKey: ["telegram"] });
+
+  const link = useMutation({
+    mutationFn: () => api.linkTelegram(chatId.trim()),
+    onSuccess: () => {
+      setChatId("");
+      notifications.show({ color: "teal", message: "Telegram linked." });
+      done();
+    },
+    onError: (err: Error) => notifications.show({ color: "red", title: "Could not link", message: err.message }),
+  });
+  const test = useMutation({
+    mutationFn: api.testTelegram,
+    onSuccess: () => notifications.show({ color: "teal", message: "Test message sent to Telegram." }),
+    onError: (err: Error) => notifications.show({ color: "red", title: "Send failed", message: err.message }),
+  });
+  const unlink = useMutation({
+    mutationFn: api.disconnectTelegram,
+    onSuccess: () => {
+      notifications.show({ message: "Telegram disconnected." });
+      done();
+    },
+    onError: (err: Error) => notifications.show({ color: "red", title: "Failed", message: err.message }),
+  });
+
+  const conn = tg.data?.telegram;
+  return (
+    <Section
+      title="Telegram bot"
+      description="Receive meeting alerts, digests, timed reminders, and capture tasks via text or voice notes."
+    >
+      {tg.isPending && <Loader size="sm" />}
+      {conn && (
+        <>
+          <Group gap="xs" wrap="wrap">
+            <Badge color={conn.connected ? "teal" : "orange"} variant="light">
+              {conn.connected ? "Connected" : "Not linked"}
+            </Badge>
+            {conn.connected && (
+              <Text size="sm" c="dimmed">
+                {[conn.first_name, conn.username ? `@${conn.username}` : "", `chat ${conn.chat_id}`]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+            )}
+          </Group>
+          {conn.connected ? (
+            <Group gap="xs">
+              <Button size="xs" variant="light" loading={test.isPending} onClick={() => test.mutate()}>
+                Send test message
+              </Button>
+              <Button size="xs" variant="subtle" color="red" loading={unlink.isPending} onClick={() => unlink.mutate()}>
+                Disconnect
+              </Button>
+            </Group>
+          ) : (
+            <Group align="flex-end" wrap="wrap">
+              <TextInput
+                label="Telegram chat ID"
+                description="Send /start to your bot to get your numeric chat ID"
+                placeholder="e.g. 123456789"
+                value={chatId}
+                onChange={(e) => setChatId(e.currentTarget.value)}
+                style={{ flex: 1, minWidth: 220 }}
+              />
+              <Button size="sm" loading={link.isPending} disabled={!chatId.trim()} onClick={() => link.mutate()}>
+                Link Telegram
+              </Button>
+            </Group>
+          )}
+        </>
+      )}
+    </Section>
   );
 }
 
@@ -1051,6 +1221,7 @@ const settingSections = [
   { value: "sources", label: "Sources" },
   { value: "model", label: "Model" },
   { value: "brief", label: "Brief" },
+  { value: "notifications", label: "Notifications" },
   { value: "connections", label: "Connections" },
 ];
 
