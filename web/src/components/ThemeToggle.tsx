@@ -1,7 +1,14 @@
-import { ActionIcon, Menu, Tooltip, useComputedColorScheme, useMantineColorScheme } from "@mantine/core";
+import {
+  ActionIcon,
+  type MantineColorScheme,
+  SegmentedControl,
+  Tooltip,
+  useComputedColorScheme,
+  useMantineColorScheme,
+} from "@mantine/core";
 import { IconDeviceDesktop, IconMoon, IconSun } from "@tabler/icons-react";
 
-/** One-click light/dark toggle button for the header and sign-in screen. */
+/** One-click light/dark toggle for the sign-in screen. */
 export function ThemeToggleIcon() {
   const { setColorScheme } = useMantineColorScheme();
   const computed = useComputedColorScheme("light", { getInitialValueInEffect: true });
@@ -28,27 +35,29 @@ const themes = [
   { value: "auto", label: "System", icon: IconDeviceDesktop },
 ] as const;
 
-export function ThemeMenuItems() {
+export function AppearanceControl() {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
 
   return (
-    <>
-      <Menu.Label>Appearance</Menu.Label>
-      <Menu.RadioGroup
+    <section className="wb-account-appearance">
+      <p className="wb-account-label">Appearance</p>
+      <SegmentedControl<MantineColorScheme>
+        aria-label="Appearance"
+        className="wb-appearance-control"
         value={colorScheme}
-        onChange={(value) => {
-          const theme = themes.find((t) => t.value === value);
-          if (theme) setColorScheme(theme.value);
-        }}
-      >
-        {themes.map(({ value, label, icon: Icon }) => (
-          <Menu.RadioItem key={value} value={value}>
+        onChange={setColorScheme}
+        size="xs"
+        fullWidth
+        withItemsBorders={false}
+        data={themes.map(({ value, label, icon: Icon }) => ({
+          value,
+          label: (
             <span className="wb-theme-option">
-              <Icon size={16} stroke={1.8} /> {label}
+              <Icon aria-hidden="true" size={15} stroke={1.8} /> {label}
             </span>
-          </Menu.RadioItem>
-        ))}
-      </Menu.RadioGroup>
-    </>
+          ),
+        }))}
+      />
+    </section>
   );
 }

@@ -8,8 +8,6 @@
 }
 
 html {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
   color-scheme: light;
   scroll-padding-top: calc(var(--wb-header-height) + 12px);
   scroll-padding-bottom: 70px;
@@ -87,9 +85,8 @@ body {
   align-items: center;
   gap: 8px;
   color: var(--mantine-color-text);
-  font-size: 0.94rem;
-  font-weight: 750;
-  letter-spacing: -0.035em;
+  font-size: 0.9375rem;
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -126,8 +123,8 @@ body {
   justify-content: center;
   gap: 6px;
   color: var(--wb-text-muted);
-  font-size: 0.87rem;
-  font-weight: 650;
+  font-size: 0.875rem;
+  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -179,6 +176,7 @@ body {
 }
 
 .wb-account:hover,
+.wb-account[aria-expanded="true"],
 .wb-search-link:hover {
   background: var(--wb-surface-subtle);
   color: var(--mantine-color-text);
@@ -187,7 +185,91 @@ body {
 .wb-account-avatar {
   --avatar-bg: var(--wb-accent-soft);
   --avatar-color: var(--wb-accent);
-  font-weight: 750;
+  font-weight: 600;
+}
+
+.wb-account-popover {
+  max-width: calc(100vw - 20px);
+  padding: 10px;
+  border-color: var(--wb-border);
+  background: var(--mantine-color-default);
+}
+
+.wb-account-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 4px 10px;
+}
+
+.wb-account-person {
+  min-width: 0;
+}
+
+.wb-account-person :is(strong, span) {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.wb-account-person strong {
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.wb-account-person span {
+  color: var(--wb-text-muted);
+  font-size: 0.8125rem;
+}
+
+.wb-account-appearance {
+  padding: 4px;
+}
+
+.wb-account-label {
+  margin: 0 0 6px;
+  color: var(--wb-text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.wb-appearance-control.mantine-SegmentedControl-root {
+  border: 0;
+  border-radius: 7px;
+  background: var(--wb-canvas);
+  padding: 3px;
+}
+
+.wb-appearance-control .mantine-SegmentedControl-label {
+  padding: 6px 1px;
+  color: var(--wb-text-muted);
+  font-weight: 500;
+}
+
+.wb-appearance-control .mantine-SegmentedControl-label[data-active] {
+  color: var(--wb-accent);
+  font-weight: 600;
+}
+
+.wb-account-signout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  width: 100%;
+  margin-top: 5px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  color: var(--mantine-color-text);
+}
+
+.wb-account-signout:hover {
+  background: var(--wb-surface-hover);
+}
+
+.wb-account-signout svg {
+  color: var(--wb-text-muted);
 }
 
 .wb-global-add .mantine-Button-label,
@@ -195,6 +277,10 @@ body {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+
+.wb-theme-option {
+  justify-content: center;
 }
 
 .wb-main {
@@ -230,10 +316,10 @@ body {
 }
 
 .wb-page-title {
-  font-size: clamp(1.88rem, 3vw, 2.4rem);
-  line-height: 1.1;
-  font-weight: 750;
-  letter-spacing: -0.045em;
+  font-size: clamp(1.75rem, 2.25vw, 2rem);
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 .wb-card,
@@ -303,7 +389,7 @@ body {
 .wb-task-summary dd {
   margin: 0;
   color: var(--mantine-color-text);
-  font-weight: 750;
+  font-weight: 600;
 }
 
 .wb-brief-workspace {
@@ -344,8 +430,8 @@ body {
   padding: 7px 9px;
   border-radius: 7px;
   color: var(--wb-text-muted);
-  font-size: 0.85rem;
-  font-weight: 650;
+  font-size: 0.875rem;
+  font-weight: 500;
 }
 
 .wb-view-index .mantine-Tabs-tabLabel {
@@ -372,8 +458,7 @@ body {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 1.36rem;
-  letter-spacing: -0.035em;
+  font-size: 1.25rem;
 }
 
 .wb-view-toolbar {
@@ -522,7 +607,7 @@ body {
   width: fit-content;
   color: var(--wb-accent);
   font-size: 0.82rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .wb-count {
@@ -536,7 +621,7 @@ body {
   color: var(--wb-text-muted);
   background: var(--wb-surface-subtle);
   font-size: 0.68rem;
-  font-weight: 750;
+  font-weight: 600;
   line-height: 1;
 }
 
@@ -567,8 +652,7 @@ body {
 }
 
 .wb-section-heading h3 {
-  font-size: 0.99rem;
-  letter-spacing: -0.02em;
+  font-size: 1rem;
 }
 
 .wb-row-list {
@@ -657,8 +741,8 @@ body {
 
 .wb-row-title {
   color: var(--mantine-color-text);
-  font-weight: 650;
-  font-size: 0.92rem;
+  font-weight: 500;
+  font-size: 0.9375rem;
   line-height: 1.4;
   text-align: left;
   text-decoration: none;
@@ -694,7 +778,7 @@ body {
   gap: 4px 9px;
   min-width: 0;
   color: var(--wb-text-muted);
-  font-size: 0.77rem;
+  font-size: 0.8125rem;
   line-height: 1.4;
 }
 
@@ -704,7 +788,7 @@ body {
 }
 
 .wb-task-signal {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .wb-task-signal[data-tone="high"],
@@ -733,7 +817,7 @@ body {
 .wb-task-signal[data-tone="urgent"],
 .wb-row [data-overdue] {
   color: var(--wb-warm-ink);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .wb-task-signal[data-tone="followup"],
@@ -767,8 +851,7 @@ body {
 .wb-agenda h2,
 .wb-refresh-status-block h2 {
   font-size: 1rem;
-  font-weight: 750;
-  letter-spacing: -0.02em;
+  font-weight: 600;
 }
 
 .wb-agenda-range {
@@ -784,7 +867,7 @@ body {
   margin-bottom: 3px;
   color: var(--wb-text-muted);
   font-size: 0.77rem;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .wb-meeting-row {
@@ -928,7 +1011,6 @@ body {
 
 .wb-settings-content .wb-settings-section h2 {
   font-size: 1.05rem;
-  letter-spacing: -0.02em;
 }
 
 .wb-run-sources,
@@ -1003,7 +1085,7 @@ body {
 }
 
 .mantine-InputWrapper-label {
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .mantine-Input-input::placeholder {
@@ -1021,6 +1103,11 @@ body {
   box-shadow: var(--wb-row-shadow);
 }
 
+.wb-appearance-control .mantine-SegmentedControl-indicator {
+  background: var(--wb-accent-soft);
+  box-shadow: none;
+}
+
 .mantine-Drawer-content,
 .mantine-Modal-content,
 .mantine-Drawer-header,
@@ -1035,7 +1122,7 @@ body {
 
 .mantine-Drawer-title,
 .mantine-Modal-title {
-  font-weight: 750;
+  font-weight: 600;
 }
 
 .mantine-Drawer-close,
@@ -1095,7 +1182,6 @@ body {
 .wb-drawer-title {
   font-size: clamp(1.35rem, 3.8vw, 1.65rem);
   line-height: 1.25;
-  letter-spacing: -0.03em;
   overflow-wrap: anywhere;
 }
 
@@ -1137,7 +1223,7 @@ body {
 
 .wb-drawer-facts dd {
   margin: 2px 0 0;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .wb-drawer-notes {
@@ -1343,8 +1429,7 @@ body {
     min-height: 40px;
     padding-inline: 7px;
     border-radius: 6px;
-    font-weight: 750;
-    letter-spacing: -0.018em;
+    font-weight: 600;
   }
 
   .wb-view-picker:hover {

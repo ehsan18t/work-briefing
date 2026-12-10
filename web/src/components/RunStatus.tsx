@@ -120,7 +120,7 @@ export function RunStatus({
                 data-active={active || undefined}
                 style={{ backgroundColor: DOT_COLOR[latest.state] ?? "var(--mantine-color-gray-5)" }}
               />
-              <Text fw={650} size="sm">
+              <Text fw={600} size="sm">
                 {latest.state === "succeeded" ? "Up to date" : (RUN_LABEL[latest.state] ?? latest.state)}
               </Text>
             </Group>

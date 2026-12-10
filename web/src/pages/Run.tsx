@@ -123,7 +123,7 @@ export function RunPage() {
               <dl className="wb-run-sources">
                 {Object.entries(run.sources).map(([name, s]) => (
                   <div className="wb-run-source" key={name}>
-                    <Text component="dt" size="sm" fw={650}>
+                    <Text component="dt" size="sm" fw={600}>
                       {SOURCE_LABEL[name] ?? name}
                     </Text>
                     <dd>

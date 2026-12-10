@@ -105,7 +105,7 @@ function Agenda({
                       <Text className="wb-meeting-time wb-tabular" size="xs" c="dimmed">
                         {meetingTime(m.start, m.end, timezone, m.all_day)}
                       </Text>
-                      <Text size="sm" fw={650} className="wb-wrap">
+                      <Text size="sm" fw={500} className="wb-wrap">
                         {m.title}
                       </Text>
                       {m.rsvp === "needsAction" && (

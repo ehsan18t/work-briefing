@@ -1,4 +1,17 @@
-import { Avatar, Box, Button, Center, Loader, Menu, Paper, Stack, Text, Title, VisuallyHidden } from "@mantine/core";
+import {
+  Avatar,
+  Box,
+  Button,
+  Center,
+  Loader,
+  Paper,
+  Popover,
+  Stack,
+  Text,
+  Title,
+  UnstyledButton,
+  VisuallyHidden,
+} from "@mantine/core";
 import {
   IconBrandGoogle,
   IconInbox,
@@ -22,7 +35,7 @@ import {
 import { ApiError, api, bindAccount } from "./api";
 import { NewTask } from "./components/NewTask";
 import { TaskDrawer } from "./components/TaskDrawer";
-import { ThemeMenuItems, ThemeToggleIcon } from "./components/ThemeToggle";
+import { AppearanceControl, ThemeToggleIcon } from "./components/ThemeToggle";
 
 function initials(email: string): string {
   const local = email.split("@")[0] ?? "";
@@ -72,34 +85,35 @@ function Brand() {
   );
 }
 
-function AccountMenu({ email, name, logout }: { email: string; name: string; logout: () => Promise<void> }) {
+function AccountPopover({ email, name, logout }: { email: string; name: string; logout: () => Promise<void> }) {
+  const avatarName = initials(email);
   return (
-    <Menu width={235} position="bottom-end" offset={8} shadow="md">
-      <Menu.Target>
+    <Popover width={288} position="bottom-end" offset={8} radius="md" shadow="md" trapFocus returnFocus>
+      <Popover.Target>
         <button type="button" className="wb-account">
           <Avatar size={30} radius="xl" className="wb-account-avatar">
-            {initials(email)}
+            {avatarName}
           </Avatar>
           <VisuallyHidden>Account and appearance</VisuallyHidden>
         </button>
-      </Menu.Target>
-      <Menu.Dropdown>
-        <Menu.Label className="wb-wrap">
-          {name && (
-            <Text size="sm" fw={650}>
-              {name}
-            </Text>
-          )}
-          {email}
-        </Menu.Label>
-        <Menu.Divider />
-        <ThemeMenuItems />
-        <Menu.Divider />
-        <Menu.Item leftSection={<IconLogout size={16} stroke={1.8} />} onClick={logout}>
+      </Popover.Target>
+      <Popover.Dropdown className="wb-account-popover">
+        <div className="wb-account-identity">
+          <Avatar aria-hidden="true" size={36} radius="xl" className="wb-account-avatar">
+            {avatarName}
+          </Avatar>
+          <div className="wb-account-person">
+            {name && <strong>{name}</strong>}
+            <span>{email}</span>
+          </div>
+        </div>
+        <AppearanceControl />
+        <UnstyledButton className="wb-account-signout" onClick={logout}>
+          <IconLogout aria-hidden="true" size={17} stroke={1.8} />
           Sign out
-        </Menu.Item>
-      </Menu.Dropdown>
-    </Menu>
+        </UnstyledButton>
+      </Popover.Dropdown>
+    </Popover>
   );
 }
 
@@ -195,7 +209,7 @@ function Shell() {
               <IconSearch size={18} stroke={1.8} />
             </Link>
             <NewTask />
-            <AccountMenu email={email} name={name} logout={logout} />
+            <AccountPopover email={email} name={name} logout={logout} />
           </div>
         </div>
       </header>

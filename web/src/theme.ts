@@ -109,11 +109,11 @@ export const theme = createTheme({
   primaryShade: { light: 7, dark: 6 },
   defaultRadius: "md",
   autoContrast: true,
-  fontFamily: '"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-  fontFamilyMonospace: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  fontFamilyMonospace: 'ui-monospace, "Cascadia Mono", Consolas, monospace',
   headings: {
-    fontFamily: '"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    fontWeight: "700",
+    fontFamily: "var(--mantine-font-family)",
+    fontWeight: "600",
     sizes: {
       h1: { fontSize: "1.75rem", lineHeight: "1.25" },
       h2: { fontSize: "1.375rem", lineHeight: "1.3" },
@@ -148,7 +148,7 @@ export const theme = createTheme({
       },
       styles: {
         root: {
-          fontWeight: 650,
+          fontWeight: 600,
           transition: "background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease",
         },
       },
@@ -265,7 +265,7 @@ export const theme = createTheme({
 
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
   variables: {
-    "--wb-font-mono": '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    "--wb-font-mono": "var(--mantine-font-family-monospace)",
   },
   light: {
     "--mantine-color-body": "#f6f7f9",

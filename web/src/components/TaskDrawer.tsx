@@ -386,7 +386,7 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
   };
   const caption = (
     <Group gap="xs">
-      <Text fw={650}>Task details</Text>
+      <Text fw={600}>Task details</Text>
       <Text size="xs" c="dimmed" className="wb-mono">
         {id}
       </Text>
