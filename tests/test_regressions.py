@@ -710,9 +710,9 @@ class IngestionAndPromptFixes(Base):
         last_sync = (now - timedelta(hours=2)).replace(microsecond=0).isoformat()
         self.db.set_sync_value("last_sync_drive", last_sync)
 
-        late_mtime = (now - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        already_mtime = (now - timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        ancient_mtime = (now - timedelta(days=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        late_mtime = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        already_mtime = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ancient_mtime = (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         self.db.upsert_transcript("doc_already", "Standup - already saved", already_mtime, "existing notes " * 15)
 

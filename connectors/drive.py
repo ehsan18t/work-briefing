@@ -337,10 +337,10 @@ def sync_drive_transcripts(
         saved = None
 
     since_iso = since_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Sharing a Drive doc does not always update modifiedTime; on incremental runs,
-    # look back 14 days for docs not yet saved in transcripts (unchanged docs skip export locally).
+    # Sharing a Drive doc or delayed Gemini processing does not always update modifiedTime
+    # past the last watermark; look back 3 days for docs not yet saved in transcripts.
     if not explicit_since and saved:
-        catchup_dt = min(since_dt, now - timedelta(days=14))
+        catchup_dt = min(since_dt, now - timedelta(days=3))
         catchup_iso = catchup_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     else:
         catchup_iso = since_iso
