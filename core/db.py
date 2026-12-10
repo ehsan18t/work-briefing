@@ -802,12 +802,21 @@ class WorkspaceDB:
 
         with self.connect() as conn:
             self.log_undo_point(conn, "reset-tasks", backup_path, {})
-            conn.execute("DELETE FROM tasks")
+            # Preserve personal tasks when rebuilding work tasks from synced messages/transcripts.
+            conn.execute("DELETE FROM tasks WHERE COALESCE(scope, 'work') != 'personal'")
             conn.execute("DELETE FROM notes")
             conn.execute("DELETE FROM pages")
+            remaining_ids = [r["id"] for r in conn.execute("SELECT id FROM tasks").fetchall()]
+            max_seq = 0
+            for tid in remaining_ids:
+                m = re.match(r"^T-(\d+)$", str(tid))
+                if m:
+                    max_seq = max(max_seq, int(m.group(1)))
+            next_seq = str(max_seq + 1)
             conn.execute(
-                "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', '1') "
-                "ON CONFLICT(key) DO UPDATE SET value = '1'"
+                "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (next_seq,),
             )
             tr_cur = conn.execute(
                 "UPDATE transcripts SET status = 'extracted', exported_batch_id = NULL "

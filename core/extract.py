@@ -546,7 +546,8 @@ def check(
         if unknown:
             errors.append(f"ignored.{reason}: unknown aliases {unknown[:10]}.")
         bulk.update(a for a in listed if a in aliases)
-    dismissed, proof_aliases = _check_dismissed(db, data.get("dismissed"), aliases, tasks, errors)
+    work_tasks = {tid: t for tid, t in tasks.items() if (t.get("scope") or "work") != "personal"}
+    dismissed, proof_aliases = _check_dismissed(db, data.get("dismissed"), aliases, work_tasks, errors)
     blocked = (needs & bulk) - used - dismissed
     for a in sorted(blocked, key=lambda a: (a[0], int(a[1:]))):
         errors.append(
@@ -669,7 +670,7 @@ def _merge_target(
     }
     refs = set(entry["refs"])
     for t in tasks:
-        if t["status"] in CLOSED_STATUSES or t["kind"] != entry["kind"] or t["id"] in taken:
+        if (t.get("scope") or "work") == "personal" or t["status"] in CLOSED_STATUSES or t["kind"] != entry["kind"] or t["id"] in taken:
             continue
         same_title = _normal(t["title"]) == _normal(str(entry["title"]))
         same_refs = (

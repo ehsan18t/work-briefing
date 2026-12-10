@@ -1,5 +1,5 @@
 // Google: sign-in, the source connection, the job's token broker, and live pickers.
-import { open, seal } from "./crypto.ts";
+import { fromB64url, open, seal } from "./crypto.ts";
 import { type Db, num, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { now, type User } from "./users.ts";
@@ -63,12 +63,20 @@ export type Identity = { sub: string; email: string; verified: boolean; name: st
 /** The ID token arrives straight from Google's token endpoint over TLS (OIDC Core 3.1.3.7). */
 function identity(idToken: string, clientId: string): Identity {
   const part = idToken.split(".")[1] ?? "";
-  const claims = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>;
+  let claims: Record<string, unknown>;
+  try {
+    claims = JSON.parse(new TextDecoder().decode(fromB64url(part))) as Record<string, unknown>;
+  } catch {
+    throw new HttpError(400, "bad_token", "Google's ID token could not be decoded.");
+  }
   const aud = claims.aud;
   if (aud !== clientId || !["https://accounts.google.com", "accounts.google.com"].includes(String(claims.iss)))
     throw new HttpError(400, "bad_token", "Google's answer was not for this app.");
+  if (typeof claims.sub !== "string" || !claims.sub.trim()) {
+    throw new HttpError(400, "bad_token", "Google's ID token is missing a subject identifier.");
+  }
   return {
-    sub: String(claims.sub),
+    sub: claims.sub,
     email: String(claims.email ?? "").toLowerCase(),
     verified: claims.email_verified === true,
     name: String(claims.name ?? ""),

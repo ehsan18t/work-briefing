@@ -22,6 +22,8 @@ def set_timezone(name: str) -> None:
 
 
 def parse_iso(value: str) -> datetime:
+    if value.endswith("z"):
+        value = value[:-1] + "+00:00"
     dt = datetime.fromisoformat(value)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 

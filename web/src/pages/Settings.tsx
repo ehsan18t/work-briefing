@@ -660,9 +660,7 @@ function SettingsForm({
               placeholder="Add minutes"
               value={(v.notifications?.meeting_minutes_before ?? [10, 1]).map(String)}
               onChange={(vals) => {
-                const nums = vals
-                  .map((s) => Number.parseInt(s.trim(), 10))
-                  .filter((n) => Number.isInteger(n) && n >= 1 && n <= 180);
+                const nums = vals.map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n >= 1 && n <= 180);
                 form.setFieldValue(
                   "notifications.meeting_minutes_before",
                   [...new Set(nums)].sort((a, b) => b - a),
@@ -900,6 +898,7 @@ function Reveal({
 
 function Connections() {
   const qc = useQueryClient();
+  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const runs = useQuery({ queryKey: ["runs"], queryFn: api.runs });
   const { refresh } = useLatestRun();
@@ -1072,7 +1071,7 @@ function Connections() {
             <dt>
               <Code>BRIEFING_JOB_KEY</Code>
             </dt>
-            <dd>{m.keys.job_key_at ? `Created ${when(m.keys.job_key_at)}` : "Not created"}</dd>
+            <dd>{m.keys.job_key_at ? `Created ${when(m.keys.job_key_at, tz)}` : "Not created"}</dd>
             <dd>
               <Button size="xs" variant="light" loading={jobKey.isPending} onClick={() => jobKey.mutate()}>
                 {m.keys.job_key_at ? "Rotate" : "Create"}
@@ -1084,7 +1083,7 @@ function Connections() {
               <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
             </dt>
             <dd>
-              {m.keys.db_token_at ? `Last revealed ${when(m.keys.db_token_at)}` : "Not revealed"}
+              {m.keys.db_token_at ? `Last revealed ${when(m.keys.db_token_at, tz)}` : "Not revealed"}
               {m.keys.db_token_expires && (
                 <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
                   expires {m.keys.db_token_expires}
@@ -1117,7 +1116,8 @@ function Connections() {
           </div>
           <div>
             <dt>
-              <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>GEMINI_API_KEY</Code>
+              <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>JIRA_SITE</Code> (or{" "}
+              <Code>JIRA_SITES_JSON</Code>), <Code>GEMINI_API_KEY</Code>
             </dt>
             <dd>Use your own tokens. See the setup guide.</dd>
           </div>
@@ -1140,7 +1140,7 @@ function Connections() {
             {m.keys.bot_key_at ? "on" : "off"}
           </Badge>
           <Text size="sm">
-            {m.keys.bot_key_at ? `Key created ${when(m.keys.bot_key_at)}` : "No key: bots cannot connect"}
+            {m.keys.bot_key_at ? `Key created ${when(m.keys.bot_key_at, tz)}` : "No key: bots cannot connect"}
           </Text>
           <Button size="xs" variant="light" loading={botKey.isPending} onClick={() => botKey.mutate()}>
             {m.keys.bot_key_at ? "Rotate key" : "Create key"}
@@ -1232,7 +1232,7 @@ function Connections() {
                         size="sm"
                         renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: r.id }} />}
                       >
-                        {when(r.created_at)}
+                        {when(r.created_at, tz)}
                       </Anchor>
                       <Text size="xs" c="dimmed">
                         {r.trigger}
@@ -1308,7 +1308,8 @@ export function SettingsPage() {
     staleTime: 10_000,
   });
   const tab = settingSections.find(({ value }) => value === search.tab)?.value ?? "profile";
-  const chooseSection = (t: string | null) => navigate({ to: "/settings", search: { tab: t ?? "profile" } });
+  const chooseSection = (t: string | null) =>
+    navigate({ to: "/settings", search: (prev) => ({ ...prev, tab: t ?? "profile" }) });
   const useSectionPicker = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
   return (
     <div className="wb-page wb-settings">

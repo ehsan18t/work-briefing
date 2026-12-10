@@ -346,7 +346,7 @@ def sync_structured(
             if row and row["status"] not in CLOSED_STATUSES:
                 conn.execute(
                     "UPDATE tasks SET status = 'completed', completed_at = ?, closed_by = 'source', "
-                    "outcome = ? WHERE id = ?", (stamp, reason, row["id"]),
+                    "outcome = ?, updated_at = ? WHERE id = ?", (stamp, reason, stamp, row["id"]),
                 )
                 log.append(f"{row['id']} closed ({reason}): {row['title']}")
         finished = {s.removeprefix("review:").lower() for s in mail_c} if "gmail" in fresh else set()
@@ -365,7 +365,7 @@ def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: s
         for r in db.get_raw_items("github")
     } if "github" in fresh else {}
     issues = {r["payload"]["key"]: r["payload"] for r in db.get_raw_items("jira")} if "jira" in fresh else {}
-    for t in db.get_tasks("source_id IS NULL AND status NOT IN ('completed', 'cancelled')"):
+    for t in db.get_tasks("source_id IS NULL AND COALESCE(scope, 'work') != 'personal' AND status NOT IN ('completed', 'cancelled')"):
         refs = set(t["refs"]) or find_refs(t["title"])
         if t["kind"] == "review":
             refs = {r for r in refs if "#" in r}
@@ -388,7 +388,7 @@ def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: s
         reason = f"{', '.join(sorted(refs))} finished"
         conn.execute(
             "UPDATE tasks SET status = 'completed', completed_at = ?, closed_by = 'source', outcome = ?, "
-            "notes = trim(notes || char(10) || ?) WHERE id = ?",
-            (stamp, reason, f"[{localtime.today()}] [auto-closed] {reason}", t["id"]),
+            "notes = trim(notes || char(10) || ?), updated_at = ? WHERE id = ?",
+            (stamp, reason, f"[{localtime.today()}] [auto-closed] {reason}", stamp, t["id"]),
         )
         log.append(f"{t['id']} closed ({reason}): {t['title']}")

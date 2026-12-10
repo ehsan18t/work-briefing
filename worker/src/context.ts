@@ -259,3 +259,72 @@ export async function getContext(
     upcoming_meetings: upcoming_meetings.slice(0, 8),
   };
 }
+
+/**
+ * Single-subrequest context lookup for Telegram meeting alerts.
+ * Batches open tasks, waiting-on-others notes, and recent transcripts into ONE ws.many call.
+ */
+export async function getMeetingAlertContext(
+  ws: Db,
+  query: string,
+): Promise<{
+  open_tasks: { id: string; title: string }[];
+  waiting_on_others: { title: string; who: string }[];
+  latest_meeting: MeetingMemory | null;
+}> {
+  const terms = queryTerms(query);
+  if (!terms.length) return { open_tasks: [], waiting_on_others: [], latest_meeting: null };
+
+  const [taskRows = [], waitingRows = [], transcriptRows = []] = await ws.many([
+    {
+      sql: `SELECT id, title, project, requester, waiting_on_me, notes, source_id
+            FROM tasks WHERE status NOT IN ('completed', 'cancelled')
+            ORDER BY updated_at DESC LIMIT 200`,
+    },
+    {
+      sql: `SELECT title, who FROM notes WHERE type = 'waiting' AND closed_at IS NULL
+            ORDER BY first_seen DESC LIMIT 100`,
+    },
+    {
+      sql: `SELECT file_id, title, modified_time, extracted_yaml
+            FROM transcripts
+            WHERE status != 'auto_skipped' AND COALESCE(extracted_yaml, '') != ''
+            ORDER BY modified_time DESC LIMIT 80`,
+    },
+  ]);
+
+  const minHits = terms.length <= 1 ? 1 : Math.ceil(terms.length * 0.5);
+  const open_tasks = taskRows
+    .map((r) => ({
+      id: str(r.id),
+      title: str(r.title),
+      hay: `${str(r.id)} ${str(r.title)} ${str(r.project)} ${str(r.requester)} ${str(r.waiting_on_me)} ${str(r.notes)} ${str(r.source_id)}`,
+    }))
+    .filter((t) => matchScore(t.hay, terms) >= minHits)
+    .slice(0, 4)
+    .map(({ id, title }) => ({ id, title }));
+
+  const waiting_on_others = waitingRows
+    .map((r) => ({ title: str(r.title), who: str(r.who) }))
+    .filter((w) => matchScore(`${w.title} ${w.who}`, terms) >= minHits)
+    .slice(0, 3);
+
+  const meetings = transcriptRows
+    .map((r) => parseMeetingYaml(str(r.file_id), str(r.title), str(r.modified_time), str(r.extracted_yaml)))
+    .map((m) => {
+      const hay = [
+        m.title,
+        m.date,
+        m.summary,
+        ...m.decisions,
+        ...m.my_action_items.map((a) => `${a.task} ${a.requester} ${a.quote}`),
+        ...m.waiting_on_others.map((w) => `${w.owner} ${w.item}`),
+        ...m.open_questions,
+      ].join(" ");
+      return { m, titleHits: matchScore(m.title, terms), totalHits: matchScore(hay, terms) };
+    })
+    .filter((x) => (terms.length === 1 ? x.totalHits >= 1 : x.totalHits >= Math.ceil(terms.length * 0.5)))
+    .sort((a, b) => b.totalHits - a.totalHits || b.titleHits - a.titleHits || b.m.date.localeCompare(a.m.date));
+
+  return { open_tasks, waiting_on_others, latest_meeting: meetings[0]?.m ?? null };
+}

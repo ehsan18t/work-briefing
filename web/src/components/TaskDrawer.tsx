@@ -38,7 +38,7 @@ import {
   type TaskView,
 } from "../../../shared/types";
 import { ApiError, api } from "../api";
-import { day, PRIORITY_META, REPEAT_LABEL, when } from "../format";
+import { day, localDayKey, PRIORITY_META, REPEAT_LABEL, when } from "../format";
 import { useTaskActions } from "./TaskRow";
 import { SectionHeader } from "./ui";
 
@@ -53,11 +53,11 @@ type Draft = {
   project: string;
 };
 
-function draftOf(t: TaskView): Draft {
+function draftOf(t: TaskView, tz?: string): Draft {
   return {
     title: t.title,
     planned_date: t.planned_date,
-    due_date: t.due_date ? t.due_date.slice(0, 10) : null,
+    due_date: t.due_date ? localDayKey(t.due_date, tz) : null,
     priority: t.priority,
     scope: t.scope,
     repeat_rule: t.repeat_rule,
@@ -139,7 +139,8 @@ function TaskChecklist({ task }: { task: TaskView }) {
 
 function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
   const qc = useQueryClient();
-  const form = useForm<Draft>({ initialValues: draftOf(task) });
+  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
+  const form = useForm<Draft>({ initialValues: draftOf(task, tz) });
   const [conflict, setConflict] = useState<TaskView | null>(null);
   const [base, setBase] = useState(task);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -148,16 +149,16 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
   // A new revision from elsewhere resets the form only when the user has no unsaved draft.
   useEffect(() => {
     if (task.revision !== base.revision && !form.isDirty()) {
-      form.setValues(draftOf(task));
-      form.resetDirty(draftOf(task));
+      form.setValues(draftOf(task, tz));
+      form.resetDirty(draftOf(task, tz));
       setBase(task);
     }
-  }, [task, base.revision, form]);
+  }, [task, base.revision, form, tz]);
 
   const save = useMutation({
     mutationFn: (revision: number) => {
       const v = form.getValues();
-      const orig = draftOf(base);
+      const orig = draftOf(base, tz);
       const patch: TaskPatch = { revision };
       if (v.title !== orig.title) patch.title = v.title;
       if (v.planned_date !== orig.planned_date) patch.planned_date = v.planned_date;
@@ -198,8 +199,8 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
               <Alert color="yellow" title="This task changed elsewhere">
                 <Text size="sm">
                   Latest: <b>{conflict.title}</b>
-                  {conflict.planned_date ? ` · planned ${day(conflict.planned_date)}` : ""}
-                  {conflict.due_date ? ` · due ${day(conflict.due_date)}` : ""} · {conflict.status}
+                  {conflict.planned_date ? ` · planned ${day(conflict.planned_date, tz)}` : ""}
+                  {conflict.due_date ? ` · due ${day(conflict.due_date, tz)}` : ""} · {conflict.status}
                 </Text>
                 <Group mt="xs" gap="xs">
                   <Button size="xs" onClick={() => save.mutate(conflict.revision)}>
@@ -312,11 +313,13 @@ function TaskReadView({
   editButton: React.Ref<HTMLButtonElement>;
 }) {
   const { task } = d;
+  const qc = useQueryClient();
+  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
   const { status } = useTaskActions();
   const closed = task.status === "completed" || task.status === "cancelled";
   const fields = [
-    { label: "Planned for", value: task.planned_date ? day(task.planned_date) : "Unscheduled" },
-    { label: "Deadline", value: task.due_date ? day(task.due_date) : "None set" },
+    { label: "Planned for", value: task.planned_date ? day(task.planned_date, tz) : "Unscheduled" },
+    { label: "Deadline", value: task.due_date ? day(task.due_date, tz) : "None set" },
     { label: "Priority", value: PRIORITY_META[task.priority]?.label ?? "Auto" },
     { label: "Project", value: task.project || "General" },
     ...(task.scope === "personal" ? [{ label: "Scope", value: "Personal" }] : []),
@@ -407,7 +410,7 @@ function TaskReadView({
                     </Group>
                     {(e.who || e.when) && (
                       <Text size="xs" c="dimmed" className="wb-tabular">
-                        {[e.who, when(e.when)].filter(Boolean).join(" · ")}
+                        {[e.who, when(e.when, tz)].filter(Boolean).join(" · ")}
                       </Text>
                     )}
                     {e.excerpt && (
@@ -435,7 +438,7 @@ function TaskReadView({
                     }
                   >
                     <Text size="xs" c="dimmed" className="wb-tabular">
-                      {when(h.at)}
+                      {when(h.at, tz)}
                       {Object.keys(h.changes).length
                         ? ` · ${Object.entries(h.changes)
                             .map(([k, v]) => `${k}: ${v === null ? "cleared" : String(v)}`)
@@ -449,7 +452,7 @@ function TaskReadView({
           )}
 
           <Text size="xs" c="dimmed" className="wb-tabular">
-            Created {when(d.task.created_at)}
+            Created {when(d.task.created_at, tz)}
             {d.task.created_by ? ` on the ${d.task.created_by === "bot" ? "bot" : "website"}` : ""} · rev{" "}
             {d.task.revision}
           </Text>

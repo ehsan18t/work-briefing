@@ -338,12 +338,22 @@ def _write_back(
                     written += 1
                     continue
                 merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
-                if was is not None and any(theirs[c] != was[c] for c in cols):
-                    kept += 1
-                    fixes.append((table, pk, merged))
-                base_updates.append((table, pk, merged))
+                remote_changed = was is not None and any(theirs[c] != was[c] for c in cols)
                 if merged == theirs:
+                    if remote_changed:
+                        kept += 1
+                        fixes.append((table, pk, merged))
+                    base_updates.append((table, pk, merged))
                     continue
+                if table == "tasks":
+                    # Bump revision on any runner update to an existing remote task so web/MCP optimistic concurrency sees it.
+                    merged = {**merged, "revision": int(theirs.get("revision") or 1) + 1}
+                    fixes.append((table, pk, merged))
+                elif remote_changed:
+                    fixes.append((table, pk, merged))
+                if remote_changed:
+                    kept += 1
+                base_updates.append((table, pk, merged))
                 rest += _conditional(table, pk, key, merged, watch, theirs[watch]) if watch else [_upsert(table, pk, merged)]
                 written += 1
             for key in removed:

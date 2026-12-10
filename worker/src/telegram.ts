@@ -42,6 +42,15 @@ export function isSafeHttpUrl(url: string): boolean {
   return /^https?:\/\/\S+$/i.test(url.trim());
 }
 
+function unescapeHtml(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 /** Truncates Telegram HTML safely on line boundaries so tags are never split mid-tag. */
 export function safeTruncateHtml(html: string, maxLen = 3900): string {
   if (html.length <= maxLen) return html;
@@ -55,8 +64,9 @@ export function safeTruncateHtml(html: string, maxLen = 3900): string {
     len += add;
   }
   if (!out.length) {
-    // Strip tags before slicing a single gigantic line.
-    return `${escHtml(html.replace(/<[^>]*>/g, "").slice(0, maxLen - 20))}\n...`;
+    // Strip tags, unescape entities, slice plain text, then escape once so entities are never split or doubled.
+    const plain = unescapeHtml(html.replace(/<[^>]*>/g, "")).slice(0, maxLen - 20);
+    return `${escHtml(plain)}\n...`;
   }
   return `${out.join("\n")}\n...`;
 }
@@ -112,7 +122,7 @@ export async function sendTelegram(env: Env, chatId: string, html: string, butto
   } catch (err) {
     // Fallback to plain text if Telegram rejects malformed HTML entities.
     if (err instanceof HttpError && /can't parse entities|parse_mode/i.test(err.message)) {
-      const plain = text.replace(/<[^>]*>/g, "").slice(0, 3900);
+      const plain = unescapeHtml(text.replace(/<[^>]*>/g, "")).slice(0, 3900);
       await tgCall(env, "sendMessage", {
         chat_id: chatId,
         text: plain,
@@ -259,7 +269,7 @@ async function userForChat(env: Env, chatId: string, fromUserId: string): Promis
   );
   if (!row) return null;
   const boundUid = str(row.telegram_user_id);
-  if (boundUid && fromUserId && boundUid !== fromUserId) return null;
+  if (boundUid && boundUid !== fromUserId) return null;
   const user = toUser(row);
   return { user, ws: workspace(env, user) };
 }
@@ -327,10 +337,42 @@ type ParsedIntent = {
   reply?: string;
 };
 
-function cleanDateField(v: string | null | undefined): string | null {
-  if (!v) return null;
+function asStr(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function asStrArray(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
+}
+
+function asToggleArray(v: unknown): { item: string; checked?: boolean }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { item: string; checked?: boolean }[] = [];
+  for (const x of v) {
+    if (!x || typeof x !== "object") continue;
+    const rec = x as Record<string, unknown>;
+    if (typeof rec.item !== "string" || !rec.item.trim()) continue;
+    out.push({
+      item: rec.item.trim(),
+      ...(typeof rec.checked === "boolean" ? { checked: rec.checked } : {}),
+    });
+  }
+  return out;
+}
+
+const VALID_SCOPES = new Set(["work", "personal"]);
+const VALID_PRIORITIES = new Set(["urgent", "high", "medium", "low", ""]);
+const VALID_REPEATS = new Set(["daily", "weekdays", "weekly", "monthly", ""]);
+
+function cleanDateField(v: unknown): string | null {
+  if (typeof v !== "string" || !v) return null;
   const s = v.trim();
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+function extractIdToken(v: unknown): string {
+  return asStr(v).trim().split(/\s+/)[0]?.toUpperCase() ?? "";
 }
 
 function extractGeminiJson(data: Record<string, unknown>): ParsedIntent | null {
@@ -412,7 +454,7 @@ async function parseWithGemini(
     body: JSON.stringify({
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: "user", parts }],
-      generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+      generationConfig: { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 1024 },
     }),
   });
   if (!res.ok) return null;
@@ -608,32 +650,53 @@ async function executeIntent(
   intent: ParsedIntent,
 ): Promise<{ html: string; buttons?: InlineButton[][] }> {
   const tz = settings.user.timezone;
+  const rawScope = asStr(intent.scope).trim().toLowerCase();
+  const safeScope = (VALID_SCOPES.has(rawScope) ? rawScope : "personal") as "work" | "personal";
+  const rawPriority = asStr(intent.priority).trim().toLowerCase();
+  const safePriority = (VALID_PRIORITIES.has(rawPriority) ? rawPriority : "") as
+    | "urgent"
+    | "high"
+    | "medium"
+    | "low"
+    | "";
+  const rawRepeat = asStr(intent.repeat_rule).trim().toLowerCase();
+  const safeRepeat = (VALID_REPEATS.has(rawRepeat) ? rawRepeat : "") as
+    | "daily"
+    | "weekdays"
+    | "weekly"
+    | "monthly"
+    | "";
+  const safeChecklist = asStrArray(intent.checklist_items);
+  const safeToggles = asToggleArray(intent.toggle_items);
+  const safeNotes = asStr(intent.notes).trim();
+
   switch (intent.action) {
     case "add_task": {
-      const title = (intent.title ?? "").trim();
+      const title = asStr(intent.title).trim();
       if (!title) return { html: "Could not tell what task to add. Try again with a short title." };
       const task = await addTask(
         ws,
         {
           title,
-          scope: intent.scope ?? "personal",
-          priority: intent.priority ?? "",
+          scope: safeScope,
+          priority: safePriority,
           due_date: cleanDateField(intent.due_date),
           planned_date: cleanDateField(intent.planned_date),
-          repeat_rule: intent.repeat_rule ?? "",
-          notes: intent.notes ?? "",
-          ...(intent.checklist_items?.length ? { checklist_items: intent.checklist_items } : {}),
+          repeat_rule: safeRepeat,
+          notes: safeNotes,
+          ...(safeChecklist.length ? { checklist_items: safeChecklist } : {}),
         },
         "bot",
       );
       let remLine = "";
-      if (intent.remind_at) {
+      const remindAt = asStr(intent.remind_at).trim();
+      if (remindAt) {
         try {
           const rem = await addReminder(ws, tz, {
             title,
-            remind_at: intent.remind_at,
+            remind_at: remindAt,
             task_id: task.id,
-            repeat_rule: intent.repeat_rule ?? "",
+            repeat_rule: safeRepeat,
           });
           remLine = `\nReminder set for <b>${escHtml(formatLocalTime(rem.remind_at, tz))}</b> (<code>${rem.id}</code>).`;
         } catch {
@@ -654,26 +717,28 @@ async function executeIntent(
       };
     }
     case "add_reminder": {
-      const title = (intent.title ?? "").trim();
-      if (!title || !intent.remind_at) return { html: "Please include what to remind you about and when." };
+      const title = asStr(intent.title).trim();
+      const remindAt = asStr(intent.remind_at).trim();
+      if (!title || !remindAt) return { html: "Please include what to remind you about and when." };
+      const linkedTaskId = extractIdToken(intent.target_id);
       const rem = await addReminder(ws, tz, {
         title,
-        remind_at: intent.remind_at,
-        notes: intent.notes ?? "",
-        task_id: intent.target_id,
-        repeat_rule: intent.repeat_rule ?? "",
+        remind_at: remindAt,
+        notes: safeNotes,
+        ...(/^[TFLW]-\d{1,6}$/.test(linkedTaskId) ? { task_id: linkedTaskId } : {}),
+        repeat_rule: safeRepeat,
       });
       return {
         html: `Reminder set: <b>${escHtml(rem.title)}</b>\nAt <b>${escHtml(formatLocalTime(rem.remind_at, tz))}</b> <code>${rem.id}</code>`,
       };
     }
     case "update_list": {
-      const tid = (intent.target_id ?? "").toUpperCase();
+      const tid = extractIdToken(intent.target_id);
       if (/^P-\d{1,6}$/.test(tid)) {
         const updated = await editPersonalNote(ws, tid, {
-          ...(intent.checklist_items?.length ? { add_items: intent.checklist_items } : {}),
-          ...(intent.toggle_items?.length ? { toggle_items: intent.toggle_items } : {}),
-          ...(intent.notes ? { append_body: intent.notes } : {}),
+          ...(safeChecklist.length ? { add_items: safeChecklist } : {}),
+          ...(safeToggles.length ? { toggle_items: safeToggles } : {}),
+          ...(safeNotes ? { append_body: safeNotes } : {}),
         });
         const items = parseChecklist(updated.body)
           .map((i) => `${i.checked ? "☑" : "☐"} ${escHtml(i.text)}`)
@@ -690,9 +755,9 @@ async function executeIntent(
           tid,
           {
             revision: Number(row.revision) || 1,
-            ...(intent.checklist_items?.length ? { add_checklist_items: intent.checklist_items } : {}),
-            ...(intent.toggle_items?.length ? { toggle_checklist_items: intent.toggle_items } : {}),
-            ...(intent.notes ? { append_notes: intent.notes } : {}),
+            ...(safeChecklist.length ? { add_checklist_items: safeChecklist } : {}),
+            ...(safeToggles.length ? { toggle_checklist_items: safeToggles } : {}),
+            ...(safeNotes ? { append_notes: safeNotes } : {}),
           },
           "bot",
         );
@@ -701,9 +766,9 @@ async function executeIntent(
         };
       }
       const created = await addPersonalNote(ws, {
-        title: (intent.title ?? "Personal list").trim(),
-        body: intent.notes ?? "",
-        items: intent.checklist_items ?? [],
+        title: asStr(intent.title).trim() || "Personal list",
+        body: safeNotes,
+        items: safeChecklist,
         pinned: true,
       });
       return {
@@ -711,7 +776,7 @@ async function executeIntent(
       };
     }
     case "complete_task": {
-      const tid = (intent.target_id ?? "").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
+      const tid = extractIdToken(intent.target_id);
       if (!/^[TFLW]-\d{1,6}$/.test(tid)) return { html: "Tell me which task ID (for example T-064) to mark done." };
       const row = await ws.one("SELECT revision FROM tasks WHERE id = ?", [tid]);
       if (!row) return { html: `Task ${tid} was not found.` };
@@ -721,19 +786,24 @@ async function executeIntent(
     case "reschedule_today": {
       const localToday = localParts(Date.now(), tz).day;
       const toDate = cleanDateField(intent.to_date) ?? addCalendarDays(localToday, 1);
-      const res = await bulkReschedule(
-        ws,
-        settings,
-        { to_date: toDate, max_priority: intent.max_priority ?? "medium" },
-        "bot",
-      );
+      const rawMax = asStr(intent.max_priority).trim().toLowerCase();
+      const safeMax = (
+        rawMax === "urgent" || rawMax === "high" || rawMax === "medium" || rawMax === "low" ? rawMax : "medium"
+      ) as "urgent" | "high" | "medium" | "low";
+      const res = await bulkReschedule(ws, settings, { to_date: toDate, max_priority: safeMax }, "bot");
       return { html: `Moved <b>${res.count}</b> task${res.count === 1 ? "" : "s"} to <b>${escHtml(res.to_date)}</b>.` };
     }
     case "update_notifications": {
-      if (!intent.notification_patch || !Object.keys(intent.notification_patch).length) {
+      const patch =
+        intent.notification_patch &&
+        typeof intent.notification_patch === "object" &&
+        !Array.isArray(intent.notification_patch)
+          ? intent.notification_patch
+          : null;
+      if (!patch || !Object.keys(patch).length) {
         return { html: "Tell me which notification setting you want to change." };
       }
-      const updated = await updateNotificationSettings(ws, intent.notification_patch);
+      const updated = await updateNotificationSettings(ws, patch);
       return {
         html:
           `Updated notification settings.\n` +
@@ -748,11 +818,13 @@ async function executeIntent(
     case "get_reminders":
       return { html: await formatRemindersHtml(ws, tz) };
     case "get_context":
-      return { html: await formatContextHtml(ws, settings, intent.query ?? "") };
+      return { html: await formatContextHtml(ws, settings, asStr(intent.query)) };
     case "search":
-      return { html: await formatSearchHtml(ws, settings, intent.query ?? "") };
+      return { html: await formatSearchHtml(ws, settings, asStr(intent.query)) };
     default:
-      return { html: escHtml(intent.reply || "Got it. Try /today, /personal, /reminders, or /ai <message>.") };
+      return {
+        html: escHtml(asStr(intent.reply).trim() || "Got it. Try /today, /personal, /reminders, or /ai <message>."),
+      };
   }
 }
 
@@ -777,7 +849,7 @@ async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: u
   const messageId = msg?.message_id;
   if (!chatId || !data) return;
 
-  if (chatType !== "private" || (fromId && fromId !== chatId)) {
+  if (chatType !== "private" || !fromId || fromId !== chatId) {
     await tgCall(env, "answerCallbackQuery", {
       callback_query_id: cbId,
       text: "Only private chats with your linked account are allowed.",
@@ -934,7 +1006,7 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
   if (!chatId) return json({ ok: true });
 
   // Only private 1-on-1 chats are permitted; reject groups/channels to protect private workspace data.
-  if (chatType !== "private" || (fromId && fromId !== chatId)) {
+  if (chatType !== "private" || !fromId || fromId !== chatId) {
     return json({ ok: true });
   }
 
@@ -1103,11 +1175,8 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
     await sendTelegram(env, chatId, out.html, out.buttons);
   } catch (err) {
     console.error("telegram webhook error", err instanceof Error ? err.message : "unknown");
-    await sendTelegram(
-      env,
-      chatId,
-      `Could not complete that: ${escHtml(err instanceof Error ? err.message : "unexpected error")}`,
-    ).catch(() => undefined);
+    const safeMsg = err instanceof HttpError ? err.message : "Unexpected error. Please try again.";
+    await sendTelegram(env, chatId, `Could not complete that: ${escHtml(safeMsg)}`).catch(() => undefined);
   }
 
   return json({ ok: true });

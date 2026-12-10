@@ -39,7 +39,7 @@ def _extract_doc_links(event: dict[str, Any]) -> dict[str, str]:
 
         if file_id and (
             mime == "application/vnd.google-apps.document"
-            or "docs.google.com/document/" in file_url
+            or bool(_DOC_URL_RE.search(file_url))
         ):
             if file_id not in docs or (title and not docs[file_id]):
                 docs[file_id] = title
@@ -253,6 +253,7 @@ def sync_calendar(
                         "description": payload.get("description"),
                         "attached_docs": payload.get("attached_docs"),
                         "link": payload.get("link"),
+                        "meet_link": payload.get("meet_link"),
                         "has_call": payload.get("has_call"),
                     },
                     sort_keys=True,

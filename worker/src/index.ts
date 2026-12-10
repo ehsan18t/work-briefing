@@ -1,7 +1,7 @@
 // The Worker: website assets, /api, /auth, /mcp, and the unified 1-minute schedule.
 import { handleApi } from "./api.ts";
 import { handleAuth } from "./auth.ts";
-import { syncCalendarLive, type TokenCache } from "./calendar_sync.ts";
+import { budgetLeft, type SubrequestBudget, spendBudget, syncCalendarLive, type TokenCache } from "./calendar_sync.ts";
 import { str } from "./db.ts";
 import { errorResponse } from "./http.ts";
 import { handleMcp } from "./mcp.ts";
@@ -30,7 +30,7 @@ export default {
       if (url.pathname.startsWith("/api/")) return secure(await handleApi(req, env, url));
       if (url.pathname.startsWith("/auth/")) return secure(await handleAuth(req, env, url));
       if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) return secure(await handleMcp(req, env));
-      return env.ASSETS.fetch(req);
+      return secure(await env.ASSETS.fetch(req));
     } catch (err) {
       return secure(errorResponse(err));
     }
@@ -47,11 +47,14 @@ export default {
 
     ctx.waitUntil(
       (async () => {
+        // Keep safely under Cloudflare Workers Free-tier 50 outbound fetch() subrequest cap per cron tick.
+        const budget: SubrequestBudget = { used: 0, limit: 42 };
         // Fetch users, linked Telegram chats, and runner owners in ONE control-DB subrequest.
         let users: User[] = [];
         const chatByUser = new Map<string, string>();
         const runnerUserIds = new Set<string>();
         try {
+          spendBudget(budget, 1);
           const [userRows = [], linkRows = [], runnerRows = []] = await control(env).many([
             { sql: "SELECT * FROM users" },
             { sql: "SELECT user_id, chat_id FROM telegram_links" },
@@ -66,15 +69,19 @@ export default {
         }
 
         const settingsCache = new Map<string, { settings: Settings; version: number }>();
+        const tokenCaches = new Map<string, TokenCache>();
 
+        // Pass 1 (highest priority): exact-minute reminders, meeting alerts (with live verify), and digests.
         for (const user of users) {
           const chatId = chatByUser.get(user.id) ?? "";
           const needNotify = tgEnabled && Boolean(chatId);
-          if (!runCalSync && !needNotify) continue;
+          if (!needNotify) continue;
+          if (budgetLeft(budget) < 3) break;
 
           const ws = workspace(env, user);
           let loaded: { settings: Settings; version: number };
           try {
+            spendBudget(budget, 1);
             loaded = await loadSettings(ws);
             settingsCache.set(user.id, { settings: loaded.settings, version: loaded.version });
           } catch (err) {
@@ -82,20 +89,38 @@ export default {
             continue;
           }
 
-          // Share one Google access token per user between calendar sync and meeting pre-alert verification.
           const tokenCache: TokenCache = {};
-          if (runCalSync) {
+          tokenCaches.set(user.id, tokenCache);
+          try {
+            await tickNotificationsForUser(env, ws, user, chatId, loaded.settings, tokenCache, at, pruneLog, budget);
+          } catch (err) {
+            console.error("notification tick failed for a user", err instanceof Error ? err.message : "unknown");
+          }
+        }
+
+        // Pass 2 (:02/:07/...): live 5-min Google Calendar sync, bounded by remaining subrequest budget.
+        if (runCalSync) {
+          for (const user of users) {
+            if (budgetLeft(budget) < 6) break;
+            const chatId = chatByUser.get(user.id) ?? "";
+            const ws = workspace(env, user);
+            let loaded = settingsCache.get(user.id);
+            if (!loaded) {
+              try {
+                spendBudget(budget, 1);
+                const fresh = await loadSettings(ws);
+                loaded = { settings: fresh.settings, version: fresh.version };
+                settingsCache.set(user.id, loaded);
+              } catch (err) {
+                console.error("cron settings load failed", err instanceof Error ? err.message : "unknown");
+                continue;
+              }
+            }
+            const tokenCache = tokenCaches.get(user.id) ?? {};
             try {
-              await syncCalendarLive(env, ws, user, loaded.settings, chatId, tokenCache, at);
+              await syncCalendarLive(env, ws, user, loaded.settings, chatId, tokenCache, at, budget);
             } catch (err) {
               console.error("calendar sync failed for a user", err instanceof Error ? err.message : "unknown");
-            }
-          }
-          if (needNotify) {
-            try {
-              await tickNotificationsForUser(env, ws, user, chatId, loaded.settings, tokenCache, at, pruneLog);
-            } catch (err) {
-              console.error("notification tick failed for a user", err instanceof Error ? err.message : "unknown");
             }
           }
         }

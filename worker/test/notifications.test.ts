@@ -3,8 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type CalendarPayload, diffCalendarEvent } from "../src/calendar_sync.ts";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
+import { cookies } from "../src/http.ts";
 import { migrations } from "../src/migrations.gen.ts";
-import { inQuietHours, matchScheduledTime } from "../src/notify.ts";
+import { inQuietHours, isWeekdayDay, matchScheduledTime } from "../src/notify.ts";
 import { addPersonalNote, editPersonalNote, listPersonalNotes } from "../src/personal_notes.ts";
 import { dueDay } from "../src/ranking.ts";
 import {
@@ -281,4 +282,39 @@ test("editTask preserves both my_due and user_project when due_date and project 
   const nextFromMar31 = advanceReminderUtcIso("2026-03-31T09:00:00Z", "monthly", "UTC", may30);
   assert.equal(nextFromMar31, "2026-05-31T09:00:00.000Z");
   assert.ok(Date.parse(nextFromMar31) > may30);
+});
+
+test("Round 4 hardening: safeTruncateHtml single-line entities, midnight-wrap weekday, malformed cookie, monotonic task seq", async () => {
+  // Single gigantic HTML line containing &amp; must not double-escape into &amp;amp;
+  const singleLine = `<b>${"Alpha &amp; Beta ".repeat(40)}</b>`;
+  const cut = safeTruncateHtml(singleLine, 120);
+  assert.ok(!cut.includes("&amp;amp;"));
+  assert.ok(cut.includes("&amp;"));
+
+  // Midnight-wrap weekday check: 2026-12-13 is Sunday, 2026-12-14 is Monday, 2026-12-11 is Friday, 2026-12-12 is Saturday
+  const sunWrap = matchScheduledTime("00:00", "23:59", "2026-12-14");
+  assert.equal(sunWrap.matched, true);
+  assert.equal(sunWrap.dedupDay, "2026-12-13");
+  assert.equal(isWeekdayDay(sunWrap.dedupDay), false);
+
+  const friWrap = matchScheduledTime("00:00", "23:59", "2026-12-12");
+  assert.equal(friWrap.matched, true);
+  assert.equal(friWrap.dedupDay, "2026-12-11");
+  assert.equal(isWeekdayDay(friWrap.dedupDay), true);
+
+  // Malformed percent-encoding in an unrelated Cookie header must not throw URIError
+  const req = new Request("https://example.test/api/me", {
+    headers: { Cookie: "broken=%ZZ; wb_session=good%20val" },
+  });
+  const parsedCookies = cookies(req);
+  assert.equal(parsedCookies.get("broken"), "%ZZ");
+  assert.equal(parsedCookies.get("wb_session"), "good val");
+
+  // addTask next_task_seq update is monotonic
+  const { db, sql } = workspace();
+  sql.prepare("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('next_task_seq', '50')").run();
+  const created = await addTask(db, { title: "Check seq", scope: "personal" }, "web");
+  assert.equal(created.id, "T-050");
+  const seqRow = sql.prepare("SELECT value FROM sync_state WHERE key = 'next_task_seq'").get() as { value: string };
+  assert.equal(seqRow.value, "51");
 });

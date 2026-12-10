@@ -269,10 +269,12 @@ def sync_jira(
             api_token = os.environ.get(token_env, "").strip()
         if not api_token:
             print(f"       [jira] Info: no API token set for {base_url}, skipping.")
+            total["complete"] = False
             continue
         email = str(target.get("email") or default_email).strip()
         if not email:
             print(f"       [jira] Info: jira.email / user.email is empty for {base_url}, skipping.")
+            total["complete"] = False
             continue
         ran_any = True
         part = _sync_jira_target(

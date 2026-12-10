@@ -13,7 +13,7 @@ import {
   Title,
 } from "@mantine/core";
 import { IconArrowLeft, IconExternalLink } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ACTIVE_RUN, api } from "../api";
 import { CancelRunButton } from "../components/RunStatus";
@@ -34,6 +34,8 @@ const COUNT_LABEL: Record<string, string> = {
 /** One refresh: what each source did, and the private log of stages and problems. */
 export function RunPage() {
   const { runId } = route.useParams();
+  const qc = useQueryClient();
+  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
   const q = useQuery({
     queryKey: ["run", runId],
     queryFn: () => api.run(runId),
@@ -69,7 +71,7 @@ export function RunPage() {
         <>
           <Stack gap={0}>
             <PageHeader
-              title={`Refresh · ${when(run.created_at)}`}
+              title={`Refresh · ${when(run.created_at, tz)}`}
               action={
                 run.log_url && (
                   <Button
@@ -95,7 +97,7 @@ export function RunPage() {
                 {run.debug ? " · debug" : ""}
                 {run.backfill_days ? ` · ${run.backfill_days}-day backfill` : ""}
                 {active && run.stage ? ` · now: ${run.stage}` : ""}
-                {run.finished_at ? ` · finished ${when(run.finished_at)}` : ""}
+                {run.finished_at ? ` · finished ${when(run.finished_at, tz)}` : ""}
               </Text>
               {active && <CancelRunButton id={run.id} />}
             </Group>
@@ -137,7 +139,7 @@ export function RunPage() {
                       className="wb-tabular wb-wrap wb-run-source-detail"
                       {...(s.state === "ok" ? { c: "dimmed" } : {})}
                     >
-                      {ISO_TIME.test(s.detail) ? `Read up to ${when(s.detail)}` : s.detail}
+                      {ISO_TIME.test(s.detail) ? `Read up to ${when(s.detail, tz)}` : s.detail}
                     </Text>
                   </div>
                 ))}

@@ -21,7 +21,7 @@ import dayjs from "dayjs";
 import { useEffect, useRef, useState } from "react";
 import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
-import { day, ORIGIN_LABEL, PRIORITY_META, REPEAT_LABEL } from "../format";
+import { day, localDayKey, ORIGIN_LABEL, PRIORITY_META, REPEAT_LABEL } from "../format";
 
 const KIND: Record<string, string> = { review: "Review", rsvp: "RSVP", qa: "QA", reply: "Reply" };
 
@@ -64,8 +64,8 @@ export function useTaskActions() {
   return { status, edit };
 }
 
-function nextWeekday(targetDay: number): string {
-  const today = dayjs();
+function nextWeekday(targetDay: number, fromDayStr: string): string {
+  const today = dayjs(fromDayStr);
   let diff = targetDay - today.day();
   if (diff <= 0) diff += 7;
   return today.add(diff, "day").format("YYYY-MM-DD");
@@ -93,8 +93,9 @@ export function TaskRow({
     if (menuOpen) (menuView === "actions" ? firstItem : backItem).current?.focus({ preventScroll: true });
   }, [menuOpen, menuView]);
   const qc = useQueryClient();
-  const briefData = qc.getQueryData<{ today?: string }>(["brief"]);
+  const briefData = qc.getQueryData<{ today?: string; timezone?: string }>(["brief"]);
   const closed = task.status === "completed" || task.status === "cancelled";
+  const tz = briefData?.timezone;
   const todayStr = briefData?.today ?? dayjs().format("YYYY-MM-DD");
   const plannedToday = task.planned_date === todayStr;
   const plan = (value: string | null) => {
@@ -192,12 +193,12 @@ export function TaskRow({
         <div className="wb-task-dates wb-tabular">
           {task.due_date && (
             <span data-overdue={Boolean(task.overdue) || undefined}>
-              Due <time dateTime={task.due_date.slice(0, 10)}>{day(task.due_date)}</time>
+              Due <time dateTime={localDayKey(task.due_date, tz)}>{day(task.due_date, tz)}</time>
             </span>
           )}
           {task.planned_date && (
             <span className="wb-task-planned">
-              Planned <time dateTime={task.planned_date}>{day(task.planned_date)}</time>
+              Planned <time dateTime={task.planned_date}>{day(task.planned_date, tz)}</time>
             </span>
           )}
         </div>
@@ -356,10 +357,12 @@ export function TaskRow({
                   ) : (
                     <>
                       <Menu.Label>Schedule for</Menu.Label>
-                      <Menu.Item onClick={() => plan(dayjs().format("YYYY-MM-DD"))}>Today</Menu.Item>
-                      <Menu.Item onClick={() => plan(dayjs().add(1, "day").format("YYYY-MM-DD"))}>Tomorrow</Menu.Item>
-                      <Menu.Item onClick={() => plan(nextWeekday(5))}>Friday</Menu.Item>
-                      <Menu.Item onClick={() => plan(nextWeekday(1))}>Next Monday</Menu.Item>
+                      <Menu.Item onClick={() => plan(todayStr)}>Today</Menu.Item>
+                      <Menu.Item onClick={() => plan(dayjs(todayStr).add(1, "day").format("YYYY-MM-DD"))}>
+                        Tomorrow
+                      </Menu.Item>
+                      <Menu.Item onClick={() => plan(nextWeekday(5, todayStr))}>Friday</Menu.Item>
+                      <Menu.Item onClick={() => plan(nextWeekday(1, todayStr))}>Next Monday</Menu.Item>
                       {task.planned_date && (
                         <Menu.Item color="red" onClick={() => plan(null)}>
                           Clear plan

@@ -53,7 +53,7 @@ import { RemindersSection } from "../components/RemindersSection";
 import { RefreshBriefButton, RunStatus, useLatestRun } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, NoteRow, SectionHeader } from "../components/ui";
-import { day, meetingTime, PRIORITY_META, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
+import { day, localDayKey, meetingTime, PRIORITY_META, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
 
 const TIER_LABEL: Record<Tier, string> = {
   now: "Now",
@@ -393,7 +393,7 @@ export function TodayPage() {
 
   const matches = useMemo(
     () => (t: TaskView) => {
-      if (projectFilter !== null && (t.project || "General") !== projectFilter) return false;
+      if (projectFilter !== null && t.scope !== "personal" && (t.project || "General") !== projectFilter) return false;
       if (priorityFilter !== "ALL" && (t.priority || "auto") !== priorityFilter) return false;
       return true;
     },
@@ -402,6 +402,7 @@ export function TodayPage() {
 
   const filtered = useMemo(() => allTasks.filter(matches), [allTasks, matches]);
   const todayStr = b?.today ?? dayjs().format("YYYY-MM-DD");
+  const tz = b?.timezone;
 
   const buckets = useMemo(() => {
     const byTier = (tier: Tier) => filtered.filter((t) => t.tier === tier);
@@ -422,7 +423,7 @@ export function TodayPage() {
         !focusNowIds.has(t.id) &&
         (t.priority === "urgent" ||
           t.priority === "high" ||
-          t.due_date?.slice(0, 10) === todayStr ||
+          localDayKey(t.due_date, tz) === todayStr ||
           t.planned_date === todayStr),
     );
     const focusPersonalIds = new Set(focusPersonalToday.map((t) => t.id));
@@ -455,14 +456,15 @@ export function TodayPage() {
       staleItems: byTier("stale"),
       laterItems: byTier("later"),
     };
-  }, [filtered, todayStr]);
+  }, [filtered, todayStr, tz]);
 
   const personalNotes = scopeMode === "work" ? [] : (b?.personal_notes ?? []);
   const waitingAndFyiCount = b
     ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
     : 0;
+  const showProjectFilter = scopeMode !== "personal" && effectiveTab !== "personal";
   const filters = [
-    ...(projectFilter !== null
+    ...(showProjectFilter && projectFilter !== null
       ? [{ field: "Project", value: projectFilter, clear: () => setProjectFilter(null) }]
       : []),
     ...(priorityFilter !== "ALL"
@@ -679,17 +681,19 @@ export function TodayPage() {
               )}
               {effectiveTab !== "fyi" && showFilters && (
                 <div className="wb-queue-filters" id="queue-filters">
-                  <Select
-                    label="Project"
-                    placeholder="All projects"
-                    leftSection={<IconFolder size={16} stroke={1.7} />}
-                    value={projectFilter}
-                    onChange={setProjectFilter}
-                    data={projectCounts.map(([value, count]) => ({ value, label: `${value} (${count})` }))}
-                    searchable
-                    clearable
-                    nothingFoundMessage="No matching projects"
-                  />
+                  {showProjectFilter && (
+                    <Select
+                      label="Project"
+                      placeholder="All projects"
+                      leftSection={<IconFolder size={16} stroke={1.7} />}
+                      value={projectFilter}
+                      onChange={setProjectFilter}
+                      data={projectCounts.map(([value, count]) => ({ value, label: `${value} (${count})` }))}
+                      searchable
+                      clearable
+                      nothingFoundMessage="No matching projects"
+                    />
+                  )}
                   <Select
                     label="Priority"
                     value={priorityFilter}
@@ -803,7 +807,13 @@ export function TodayPage() {
                       return <TaskSection key={tier} title={TIER_LABEL[tier]} tasks={list} showScope={false} />;
                     })
                   ) : (
-                    <EmptyState message="No open personal tasks. Add one with New task or via your MCP agent." />
+                    <EmptyState
+                      message={
+                        priorityFilter !== "ALL"
+                          ? "No personal tasks match this priority filter."
+                          : "No open personal tasks. Add one with New task or via your MCP agent."
+                      }
+                    />
                   )}
                   <RemindersSection reminders={b.reminders ?? []} timezone={b.timezone} />
                   <PersonalNotesSection notes={personalNotes} />
@@ -922,7 +932,7 @@ export function TodayPage() {
                   <WaitingOnOthers items={b.waiting_on_others} />
                   <Notes notes={b.notes} />
                   {waitingAndFyiCount === 0 && <EmptyState message="No open waiting items or FYI notes right now." />}
-                  <ClosedNotes items={b.closed_notes ?? []} />
+                  <ClosedNotes items={b.closed_notes ?? []} timezone={tz} />
                 </Stack>
               </Tabs.Panel>
             </div>
@@ -1051,7 +1061,7 @@ function Notes({ notes }: { notes: Brief["notes"] }) {
   );
 }
 
-function ClosedNotes({ items }: { items: ClosedNoteView[] }) {
+function ClosedNotes({ items, timezone }: { items: ClosedNoteView[]; timezone?: string | undefined }) {
   const qc = useQueryClient();
   const reopen = useMutation({
     mutationFn: (id: string) => api.reopenNote(id),
@@ -1084,7 +1094,7 @@ function ClosedNotes({ items }: { items: ClosedNoteView[] }) {
                 checked
                 disabled={reopen.isPending}
                 badge={CLOSED_NOTE_TYPE_LABEL[n.type]}
-                meta={[n.who, `Completed ${day(n.closed_at)}`, n.id].filter(Boolean).join(" · ")}
+                meta={[n.who, `Completed ${day(n.closed_at, timezone)}`, n.id].filter(Boolean).join(" · ")}
                 onToggle={() => reopen.mutate(n.id)}
               />
             ))}

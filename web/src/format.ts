@@ -1,13 +1,57 @@
 // Display helpers for dates and run states.
 import dayjs from "dayjs";
 
-export function day(value: string | null | undefined): string {
+const TZ_OFFSET = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+
+/** Converts a date or ISO timestamp to a YYYY-MM-DD calendar day in `tz` (matching Worker `dueDay`). */
+export function localDayKey(value: string | null | undefined, tz?: string): string {
   if (!value) return "";
-  return dayjs(value.slice(0, 10)).format("ddd D MMM");
+  if (value.length <= 10 || !TZ_OFFSET.test(value)) return value.slice(0, 10);
+  if (tz) {
+    try {
+      const d = new Date(value);
+      if (!Number.isNaN(d.getTime())) {
+        return new Intl.DateTimeFormat("en-CA", {
+          timeZone: tz,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(d);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return dayjs(value).format("YYYY-MM-DD");
 }
 
-export function when(value: string | null | undefined): string {
+export function day(value: string | null | undefined, tz?: string): string {
   if (!value) return "";
+  return dayjs(localDayKey(value, tz)).format("ddd D MMM");
+}
+
+export function when(value: string | null | undefined, tz?: string): string {
+  if (!value) return "";
+  if (tz) {
+    try {
+      const d = new Date(value);
+      if (!Number.isNaN(d.getTime())) {
+        const parts = new Intl.DateTimeFormat("en-GB", {
+          timeZone: tz,
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).formatToParts(d);
+        const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+        const hh = get("hour") === "24" ? "00" : get("hour");
+        return `${get("day")} ${get("month")}, ${hh}:${get("minute")}`;
+      }
+    } catch {
+      // fall through
+    }
+  }
   return dayjs(value).format("D MMM, HH:mm");
 }
 

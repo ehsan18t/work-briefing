@@ -44,7 +44,16 @@ export function cookies(req: Request): Map<string, string> {
   const out = new Map<string, string>();
   for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
     const i = part.indexOf("=");
-    if (i > 0) out.set(part.slice(0, i).trim(), decodeURIComponent(part.slice(i + 1).trim()));
+    if (i > 0) {
+      const raw = part.slice(i + 1).trim();
+      let val = raw;
+      try {
+        val = decodeURIComponent(raw);
+      } catch {
+        // Keep raw value if an unrelated cookie on the domain has malformed percent-encoding.
+      }
+      out.set(part.slice(0, i).trim(), val);
+    }
   }
   return out;
 }

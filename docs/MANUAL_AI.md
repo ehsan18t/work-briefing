@@ -8,7 +8,7 @@ The helper `jobs/manual.py` handles all database work: it downloads a local copy
 
 * Run this on a machine that has `.env` with `TURSO_ORG` and `TURSO_API_TOKEN`, plus Python with `requirements.txt` installed.
 * Make sure no refresh is currently running (the helper refuses to pull while a run is active).
-* Do not click **Refresh now** in the web app until the assistant has finished and pushed.
+* Do not click **Refresh** in the web app until the assistant has finished and pushed.
 * Remember that message contents are sent to whichever AI assistant you run this prompt in.
 
 ## Copy-and-Paste Prompt

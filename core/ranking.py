@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -37,9 +38,12 @@ class Ranked:
     sort: tuple[Any, ...]
 
 
+_TZ_OFFSET_RE = re.compile(r"(?:[zZ]|[+-]\d{2}:?\d{2})$")
+
+
 def due_day(due: str) -> str:
     # Times without an offset come from the AI and are already local.
-    if len(due) == 10 or ("+" not in due and not due.endswith("Z")):
+    if len(due) == 10 or not _TZ_OFFSET_RE.search(due):
         return due[:10]
     return localtime.local_day(due)
 

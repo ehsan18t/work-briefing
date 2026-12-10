@@ -156,7 +156,7 @@ Example generic MCP JSON config (works in Cursor, Windsurf, Antigravity, Claude 
 | Group | Tool | What It Does |
 | :--- | :--- | :--- |
 | **Brief & Tasks** | `get_brief` | Returns today's ranked brief, upcoming meetings, waiting-on-others, FYI notes, and personal lists (`scope`: `all`, `work`, or `personal`). |
-| | `search_tasks` | Fast trigram + fuzzy search across all historical tasks (supports `query`, `status`, `scope`, `since`, `until`, `cursor`). |
+| | `search_tasks` | Fast trigram + fuzzy search across all historical tasks (supports `query`, `status`, `scope`, `priority`, `project`, `since`, `until`, `cursor`). |
 | | `get_task` | Fetches full details, checklist, evidence, and history for one task ID. |
 | | `add_task` | Adds a work or personal task with optional priority, due/planned date, checklist items, and recurrence (`daily`, `weekdays`, `weekly`, `monthly`). |
 | | `edit_task` | Updates title, priority, dates, project, scope, recurrence, notes, or safely appends/toggles checklist items without overwriting existing notes. |

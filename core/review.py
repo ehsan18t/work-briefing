@@ -195,7 +195,7 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
         (r["payload"].get("key") or f"{r['payload']['repo']}#{r['payload']['number']}").lower(): r["payload"]
         for r in db.get_raw_items("github", "jira")
     }
-    tasks = {t["id"]: t for t in db.get_active_tasks()}
+    tasks = {t["id"]: t for t in db.get_active_tasks() if (t.get("scope") or "work") != "personal"}
     ids = set(batch["ids"])
     names = Names(db, config)
     log: list[str] = []

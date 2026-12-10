@@ -54,12 +54,14 @@ def _no_active_run(ws: Any) -> None:
 
 
 def _open() -> tuple[Any, dict[str, Any], Any]:
+    from core import localtime
     from core.db import WorkspaceDB
     from core.models import load_profile
     from jobs.settings import build_config
 
     state = _state()
     config = build_config(state["settings"], WORK)
+    localtime.set_timezone(str(config["user"].get("timezone") or ""))
     db = WorkspaceDB(LOCAL, WORK / "backups")
     spec = load_profile(config)["briefing"]
     return db, config, spec

@@ -246,12 +246,12 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(snapshot.write_back(self.remote, self.base, self.local).changes, 0)
 
     def test_website_edit_during_run_survives(self):
-        # The website plans T-001 for Friday while the run changes its deadline.
+        # The website plans T-001 for Friday while the run changes its deadline; revision bumps so web/MCP see the update.
         self.remote.execute("UPDATE tasks SET planned_date = '2026-12-11', revision = 5 WHERE id = 'T-001'")
         self.local_exec("UPDATE tasks SET due_date = '2026-12-14' WHERE id = 'T-001'")
         snapshot.write_back(self.remote, self.base, self.local)
         t = self.remote_task("T-001")
-        self.assertEqual((t["planned_date"], t["due_date"], t["revision"]), ("2026-12-11", "2026-12-14", 5))
+        self.assertEqual((t["planned_date"], t["due_date"], t["revision"]), ("2026-12-11", "2026-12-14", 6))
 
     def test_same_column_conflict_keeps_the_website_value(self):
         self.remote.execute("UPDATE tasks SET status = 'completed', closed_by = 'me' WHERE id = 'T-002'")
@@ -317,7 +317,7 @@ class Snapshot(unittest.TestCase):
         with self.edit_during_write("UPDATE tasks SET planned_date = '2026-12-11', revision = revision + 1 WHERE id = 'T-001'"):
             snapshot.write_back(self.remote, self.base, self.local)
         t = self.remote_task("T-001")
-        self.assertEqual((t["planned_date"], t["due_date"], t["revision"]), ("2026-12-11", "2026-12-14", 2))
+        self.assertEqual((t["planned_date"], t["due_date"], t["revision"]), ("2026-12-11", "2026-12-14", 3))
 
     def test_a_task_added_between_read_and_write_keeps_its_id(self):
         self.local_exec("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-003', 'Found by the run', 'x', 'x')")
@@ -1437,3 +1437,38 @@ class ProjectBindings(unittest.TestCase):
         self.assertNotIn("F-001", rows)
         self.assertIn("F-002", rows)
         self.assertEqual(rows["F-002"]["closed_at"], "2026-12-10T10:00:00Z")
+
+    def test_reset_tasks_preserves_personal_tasks_and_sequence(self):
+        from core.db import WorkspaceDB
+
+        tmp = Path(tempfile.mkdtemp())
+        db = WorkspaceDB(tmp / "ws.db", tmp / "backups")
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO tasks(id, title, scope, status, created_at, updated_at) "
+                "VALUES ('T-001', 'Work item', 'work', 'open', '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z')"
+            )
+            conn.execute(
+                "INSERT INTO tasks(id, title, scope, status, created_at, updated_at) "
+                "VALUES ('T-012', 'Buy medicine', 'personal', 'open', '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z')"
+            )
+            conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('next_task_seq', '13')")
+
+        db.reset_tasks_for_rebuild(resolve_chat_role=lambda _c, _t: "work")
+        tasks = db.get_tasks()
+        self.assertEqual([t["id"] for t in tasks], ["T-012"])
+        self.assertEqual(tasks[0]["scope"], "personal")
+        with db.connect() as conn:
+            seq = conn.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'").fetchone()["value"]
+        self.assertEqual(seq, "13")
+
+    def test_ranking_due_day_handles_negative_utc_offsets_and_prompts_clean(self):
+        from core import localtime, prompts, ranking
+
+        localtime.set_timezone("Asia/Dhaka")
+        # 22:00-05:00 on Dec 10 is 03:00Z on Dec 11 = 09:00+06:00 on Dec 11
+        self.assertEqual(ranking.due_day("2026-12-10T22:00:00-05:00"), "2026-12-11")
+        self.assertEqual(ranking.due_day("2026-12-10T20:00:00z"), "2026-12-11")
+        self.assertEqual(ranking.due_day("2026-12-10T22:00"), "2026-12-10")
+        self.assertNotIn("\u2014", prompts.BRIEFING_RULES)
+        self.assertNotIn("\u2013", prompts.BRIEFING_RULES)

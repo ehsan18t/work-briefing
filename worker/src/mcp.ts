@@ -639,10 +639,15 @@ async function call(env: Env, user: User, name: string, args: Record<string, unk
   }
 }
 
-async function handle(env: Env, user: User, msg: Rpc): Promise<Record<string, unknown> | null> {
+async function handle(env: Env, user: User, raw: unknown): Promise<Record<string, unknown> | null> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
+  }
+  const msg = raw as Rpc;
   const reply = (result: unknown) => ({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
   if (msg.id === undefined) return null; // A notification.
+  if (typeof msg.method !== "string") return fail(-32600, "Invalid Request");
   switch (msg.method) {
     case "initialize": {
       const asked = String(msg.params?.protocolVersion ?? "");
@@ -685,6 +690,9 @@ async function handle(env: Env, user: User, msg: Rpc): Promise<Record<string, un
   }
 }
 
+const MAX_MCP_BODY = 256_000;
+const MAX_MCP_BATCH = 20;
+
 export async function handleMcp(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const key = bearer(req);
@@ -694,13 +702,27 @@ export async function handleMcp(req: Request, env: Env): Promise<Response> {
       "WWW-Authenticate": 'Bearer realm="work-briefing"',
     });
   }
-  let msg: Rpc | Rpc[];
+  const text = await req.text();
+  if (text.length > MAX_MCP_BODY) {
+    return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body too large" } }, 413);
+  }
+  let msg: unknown;
   try {
-    msg = (await req.json()) as Rpc | Rpc[];
+    msg = JSON.parse(text);
   } catch {
     return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
   }
   if (Array.isArray(msg)) {
+    if (!msg.length || msg.length > MAX_MCP_BATCH) {
+      return json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: `Batch must contain 1 to ${MAX_MCP_BATCH} requests.` },
+        },
+        400,
+      );
+    }
     const out = (await Promise.all(msg.map((m) => handle(env, user, m)))).filter(Boolean);
     return out.length ? json(out) : new Response(null, { status: 202 });
   }

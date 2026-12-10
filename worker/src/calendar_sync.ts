@@ -14,6 +14,22 @@ const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "fo
 
 export type TokenCache = { token?: string; failed?: boolean };
 
+/** Tracks approximate outbound fetch() subrequests in one Worker cron invocation (Free-tier cap is 50). */
+export type SubrequestBudget = { used: number; limit: number };
+
+export function budgetLeft(budget?: SubrequestBudget): number {
+  return budget ? Math.max(0, budget.limit - budget.used) : Number.POSITIVE_INFINITY;
+}
+
+export function spendBudget(budget?: SubrequestBudget, cost = 1): void {
+  if (budget) budget.used += cost;
+}
+
+function normStamp(iso: string): string {
+  const ms = iso.length > 10 ? parseIso(iso) : Number.NaN;
+  return Number.isNaN(ms) ? iso : String(ms);
+}
+
 export type CalendarPayload = {
   title: string;
   status: string;
@@ -259,10 +275,10 @@ export async function notifyCalendarChange(
 
   const stamp =
     change.kind === "rescheduled"
-      ? `${change.oldStart}->${change.newStart}`
+      ? `${normStamp(change.oldStart)}->${normStamp(change.newStart)}`
       : change.kind === "cancelled"
-        ? change.oldStart
-        : change.start;
+        ? normStamp(change.oldStart)
+        : normStamp(change.start);
   const dedupKey = `calchange:${sourceKey}:${change.kind}:${stamp}`;
   const claimed = await ws.all(
     "INSERT OR IGNORE INTO notification_log (dedup_key, sent_at) VALUES (?, ?) RETURNING dedup_key",
@@ -303,10 +319,18 @@ export async function notifyCalendarChange(
   }
 }
 
-async function resolveCalendarToken(env: Env, ws: Db, user: User, tokenCache: TokenCache): Promise<string | null> {
+async function resolveCalendarToken(
+  env: Env,
+  ws: Db,
+  user: User,
+  tokenCache: TokenCache,
+  budget?: SubrequestBudget,
+): Promise<string | null> {
   if (tokenCache.token) return tokenCache.token;
   if (tokenCache.failed) return null;
+  if (budgetLeft(budget) < 3) return null;
   try {
+    spendBudget(budget, 2);
     const auth = await accessToken(env, ws, user);
     if (auth.scopes.includes("calendar")) {
       tokenCache.token = auth.access_token;
@@ -329,9 +353,11 @@ export async function syncCalendarLive(
   chatId: string,
   tokenCache: TokenCache,
   nowMs = Date.now(),
+  budget?: SubrequestBudget,
 ): Promise<void> {
   if (!settings.calendar.enabled) return;
-  const token = await resolveCalendarToken(env, ws, user, tokenCache);
+  if (budgetLeft(budget) < 6) return;
+  const token = await resolveCalendarToken(env, ws, user, tokenCache, budget);
   if (!token) return;
 
   const canAlert = Boolean(
@@ -347,6 +373,7 @@ export async function syncCalendarLive(
   const timeMax = new Date(nowMs + 4 * 86_400_000).toISOString();
 
   // Combine window rows + seeded container check in ONE Turso HTTP subrequest so quiet weeks never lose "new meeting" alerts.
+  spendBudget(budget, 1);
   const [existingRows = [], allContainers = []] = await ws.many([
     {
       sql: `SELECT source_key, container, payload_json FROM raw_items
@@ -368,17 +395,23 @@ export async function syncCalendarLive(
   }
 
   const calIds = (settings.calendar.calendar_ids.length ? settings.calendar.calendar_ids : ["primary"]).slice(0, 4);
-  const upserts: Stmt[] = [];
+  const upsertsByKey = new Map<string, Stmt>();
   const pendingAlerts: { sourceKey: string; payload: CalendarPayload; change: CalendarChange }[] = [];
   let vanishedChecked = 0; // Global per-user cap across all calendars to stay within Workers 50-subrequest budget.
 
   for (const calId of calIds) {
+    if (budgetLeft(budget) < 3) break;
     const hadExistingForCal = existingContainers.has(calId);
     const seenKeys = new Set<string>();
     let pageToken = "";
     let fetchComplete = true;
 
-    for (let page = 0; page < 4; page++) {
+    // 2 pages of 250 = 500 events over a 4-day window; keeps subrequest usage tight on Free tier.
+    for (let page = 0; page < 2; page++) {
+      if (budgetLeft(budget) < 3) {
+        fetchComplete = false;
+        break;
+      }
       const params = new URLSearchParams({
         timeMin,
         timeMax,
@@ -388,6 +421,7 @@ export async function syncCalendarLive(
         maxResults: "250",
       });
       if (pageToken) params.set("pageToken", pageToken);
+      spendBudget(budget, 1);
       const res = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -422,7 +456,7 @@ export async function syncCalendarLive(
         if (!changed) continue;
 
         const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
-        upserts.push(upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz));
+        upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz));
 
         if (canAlert) {
           const diff = diffCalendarEvent(prev, payload, nowMs, hadExistingForCal);
@@ -431,14 +465,14 @@ export async function syncCalendarLive(
       }
       if (!data.nextPageToken) break;
       pageToken = data.nextPageToken;
-      if (page === 3) fetchComplete = false;
+      if (page === 1) fetchComplete = false;
     }
 
     // Detect meetings that disappeared from [now, now + 3.5d] (e.g., rescheduled to next week or hard-deleted).
-    if (fetchComplete && hadExistingForCal && vanishedChecked < 5) {
+    if (fetchComplete && hadExistingForCal && vanishedChecked < 4 && budgetLeft(budget) >= 4) {
       const windowEnd = nowMs + 3.5 * 86_400_000;
       for (const [sourceKey, prev] of prevByKey.entries()) {
-        if (vanishedChecked >= 5) break;
+        if (vanishedChecked >= 4 || budgetLeft(budget) < 4) break;
         if (!sourceKey.startsWith(`calendar:${calId}:`) || seenKeys.has(sourceKey)) continue;
         if (prev.status === "cancelled" || prev.my_rsvp === "declined" || MARKER_EVENTS.has(prev.event_type)) continue;
         if (!prev.start || prev.start.length <= 10) continue;
@@ -447,6 +481,7 @@ export async function syncCalendarLive(
         vanishedChecked++;
 
         const eventId = sourceKey.slice(`calendar:${calId}:`.length);
+        spendBudget(budget, 1);
         const evRes = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`, {
           headers: { Authorization: `Bearer ${token}` },
         }).catch(() => null);
@@ -462,7 +497,7 @@ export async function syncCalendarLive(
         } else {
           continue;
         }
-        upserts.push(upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz));
+        upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz));
         if (canAlert) {
           const diff = diffCalendarEvent(prev, fresh, nowMs, true);
           if (diff) pendingAlerts.push({ sourceKey, payload: fresh, change: diff });
@@ -470,9 +505,6 @@ export async function syncCalendarLive(
       }
     }
   }
-
-  // Batch all raw_items upserts into one Turso HTTP subrequest.
-  if (upserts.length) await ws.many(upserts);
 
   // Filter by quiet hours BEFORE slicing so silenced far-future updates never crowd out imminent alerts
   // or trigger an overflow summary during quiet hours.
@@ -482,14 +514,24 @@ export async function syncCalendarLive(
     settings.notifications.quiet_end,
   );
   const deliverable = quiet ? pendingAlerts.filter((a) => isImminentChange(a.change, nowMs)) : pendingAlerts;
+  const toNotify = deliverable.slice(0, 4);
+  const deferredKeys = new Set<string>();
 
-  // Cap individual alerts per sync to stay safely inside Workers subrequest budget; summarize overflow.
-  for (const a of deliverable.slice(0, 4)) {
-    await notifyCalendarChange(ws, env, chatId, settings, a.sourceKey, a.payload, a.change, nowMs).catch(
-      () => undefined,
-    );
+  // Send individual change alerts BEFORE committing their raw_items upsert: if Telegram transiently fails,
+  // leaving the previous raw_items row intact lets the next 5-minute sync naturally re-detect and retry it.
+  for (const a of toNotify) {
+    if (budgetLeft(budget) < 3) {
+      deferredKeys.add(a.sourceKey);
+      continue;
+    }
+    try {
+      spendBudget(budget, 2);
+      await notifyCalendarChange(ws, env, chatId, settings, a.sourceKey, a.payload, a.change, nowMs);
+    } catch {
+      deferredKeys.add(a.sourceKey);
+    }
   }
-  if (deliverable.length > 4) {
+  if (deliverable.length > 4 && budgetLeft(budget) >= 2) {
     const extra = deliverable.slice(4);
     const summary =
       `<b>+${extra.length} more calendar updates:</b>\n` +
@@ -497,7 +539,18 @@ export async function syncCalendarLive(
         .slice(0, 10)
         .map((a) => `• ${escHtml(a.payload.title)} (${a.change.kind})`)
         .join("\n");
+    spendBudget(budget, 1);
     await sendTelegram(env, chatId, summary).catch(() => undefined);
+  }
+
+  // Batch all committed raw_items upserts into one Turso HTTP subrequest (excluding deferred retryable alerts).
+  const toCommit: Stmt[] = [];
+  for (const [k, stmt] of upsertsByKey.entries()) {
+    if (!deferredKeys.has(k)) toCommit.push(stmt);
+  }
+  if (toCommit.length) {
+    spendBudget(budget, 1);
+    await ws.many(toCommit);
   }
 }
 
@@ -516,6 +569,7 @@ export async function verifyCalendarEventLive(
   cached: Partial<CalendarPayload>,
   tokenCache: TokenCache,
   nowMs: number,
+  budget?: SubrequestBudget,
 ): Promise<{ stillValid: boolean; payload: CalendarPayload }> {
   const fallback = cached as CalendarPayload;
   if (!settings.calendar.enabled) return { stillValid: true, payload: fallback };
@@ -523,7 +577,8 @@ export async function verifyCalendarEventLive(
   if (!match?.[1] || !match[2]) return { stillValid: true, payload: fallback };
   const [, calId, eventId] = match;
 
-  const token = await resolveCalendarToken(env, ws, user, tokenCache);
+  if (budgetLeft(budget) < 3) return { stillValid: true, payload: fallback };
+  const token = await resolveCalendarToken(env, ws, user, tokenCache, budget);
   if (!token) return { stillValid: true, payload: fallback };
 
   const tz = settings.user.timezone;
@@ -537,18 +592,22 @@ export async function verifyCalendarEventLive(
   );
 
   try {
+    spendBudget(budget, 1);
     const res = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 404 || res.status === 410) {
       const cancelled = buildCalendarPayload({ status: "cancelled" }, userEmail, cached);
+      spendBudget(budget, 1);
       await ws.many([upsertCalendarStmt(sourceKey, calId, null, cancelled, nowIso, tz)]);
-      if (canAlert) {
+      if (canAlert && budgetLeft(budget) >= 2) {
         const diff = diffCalendarEvent(cached, cancelled, nowMs, true);
-        if (diff)
+        if (diff) {
+          spendBudget(budget, 2);
           await notifyCalendarChange(ws, env, chatId, settings, sourceKey, cancelled, diff, nowMs).catch(
             () => undefined,
           );
+        }
       }
       return { stillValid: false, payload: cancelled };
     }
@@ -565,11 +624,14 @@ export async function verifyCalendarEventLive(
         : Boolean(cached.start && fresh.start && fresh.start !== cached.start);
 
     if (fresh.status !== cached.status || moved || fresh.my_rsvp !== cached.my_rsvp || fresh.title !== cached.title) {
+      spendBudget(budget, 1);
       await ws.many([upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz)]);
-      if (canAlert) {
+      if (canAlert && budgetLeft(budget) >= 2) {
         const diff = diffCalendarEvent(cached, fresh, nowMs, true);
-        if (diff)
+        if (diff) {
+          spendBudget(budget, 2);
           await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, nowMs).catch(() => undefined);
+        }
       }
     }
     if (fresh.status === "cancelled" || fresh.my_rsvp === "declined" || moved) {

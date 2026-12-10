@@ -57,7 +57,8 @@ def _due_text(r: Ranked, today: str) -> str:
         return f"**overdue {r.overdue}d**"
     time = ""
     if len(due) > 10:
-        local = localtime.to_local(due) if due_day(due) != due[:10] or "+" in due or due.endswith("Z") else datetime.fromisoformat(due)
+        has_offset = bool(re.search(r"(?:[zZ]|[+-]\d{2}:?\d{2})$", due))
+        local = localtime.to_local(due) if has_offset else datetime.fromisoformat(due)
         time = " " + clock(local)
     left = days_between(today, due_day(due))
     verb = "" if r.task["kind"] == "rsvp" else "due "
@@ -503,15 +504,15 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
                 if t["source_id"]:
                     log.append(f"{item_id}: its title comes from the source, edit ignored.")
                     continue
-                conn.execute("UPDATE tasks SET title = ?, user_title = 1 WHERE id = ?", (value, item_id))
+                conn.execute("UPDATE tasks SET title = ?, user_title = 1, updated_at = ? WHERE id = ?", (value, now, item_id))
             elif t["kind"] == "rsvp":
                 log.append(f"{item_id}: an invite's date comes from the calendar, edit ignored.")
                 continue
             else:
                 facts = {**t["facts"], "my_due": True}
                 conn.execute(
-                    "UPDATE tasks SET due_date = ?, due_quote = '', last_activity = ?, facts_json = ? WHERE id = ?",
-                    (value, now, json.dumps(facts), item_id),
+                    "UPDATE tasks SET due_date = ?, due_quote = '', last_activity = ?, facts_json = ?, updated_at = ? WHERE id = ?",
+                    (value, now, json.dumps(facts), now, item_id),
                 )
             log.append(f"{item_id} {action} {value}".strip() + f": {t['title']}")
         conn.executemany("UPDATE pages SET content_hash = ?, lines_json = ? WHERE path = ?", seen)

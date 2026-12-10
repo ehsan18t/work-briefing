@@ -738,7 +738,8 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
         ],
       },
       {
-        sql: "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        sql: `INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?)
+              ON CONFLICT(key) DO UPDATE SET value = CAST(MAX(CAST(sync_state.value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`,
         args: [String(seq + 1)],
       },
       {

@@ -274,8 +274,8 @@ export async function scheduled(
       const tz = settings.user.timezone;
       const day = dayIn(Date.now(), tz);
       if (user.last_scheduled_day === day || hourIn(Date.now(), tz) < settings.user.morning_hour) continue;
-      await control(env).run("UPDATE users SET last_scheduled_day = ? WHERE id = ?", [day, user.id]);
       await requestRun(env, user, "schedule");
+      await control(env).run("UPDATE users SET last_scheduled_day = ? WHERE id = ?", [day, user.id]);
     } catch (err) {
       console.error("schedule failed for a user", err instanceof Error ? err.name : "unknown");
     }
