@@ -1,16 +1,18 @@
 // Lightweight live Google Calendar sync in the Worker (every 5 min + pre-alert verification).
 // Prevents false-positive meeting alerts on reschedules/cancellations and notifies on schedule changes.
 
-import { type Db, str } from "./db.ts";
+import { type Db, type Stmt, str } from "./db.ts";
 import { accessToken } from "./google.ts";
 import { parseIso } from "./ranking.ts";
-import { formatLocalTime } from "./reminders.ts";
+import { formatLocalTime, localDateTimeToUtcIso, localParts } from "./reminders.ts";
 import type { Settings } from "./settings.ts";
-import { escHtml, type InlineButton, sendTelegram } from "./telegram.ts";
-import { control, now, toUser, type User, workspace } from "./users.ts";
+import { escHtml, type InlineButton, isSafeHttpUrl, sendTelegram } from "./telegram.ts";
+import { now, type User } from "./users.ts";
 
 const CAL_API = "https://www.googleapis.com/calendar/v3/calendars";
 const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "focusTime"]);
+
+export type TokenCache = { token?: string; failed?: boolean };
 
 export type CalendarPayload = {
   title: string;
@@ -26,8 +28,23 @@ export type CalendarPayload = {
   location?: string;
   description?: string;
   attendees?: string[];
+  attached_docs?: unknown[];
   change_hint?: string;
 };
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+}
+
+function inQuietWindow(hhmm: string, quietStart: string, quietEnd: string): boolean {
+  if (!quietStart || !quietEnd || quietStart === quietEnd) return false;
+  const cur = hhmmToMinutes(hhmm);
+  const start = hhmmToMinutes(quietStart);
+  const end = hhmmToMinutes(quietEnd);
+  if (start < end) return cur >= start && cur < end;
+  return cur >= start || cur < end;
+}
 
 function eventTime(obj: unknown): string {
   if (!obj || typeof obj !== "object") return "";
@@ -59,7 +76,7 @@ export function buildCalendarPayload(
 ): CalendarPayload {
   const status = String(event.status || "confirmed");
   if (status === "cancelled") {
-    return {
+    const out: CalendarPayload = {
       title: String(event.summary || prev?.title || "(Cancelled Event)"),
       status: "cancelled",
       start: eventTime(event.start) || eventTime(event.originalStartTime) || prev?.start || "",
@@ -72,6 +89,8 @@ export function buildCalendarPayload(
       has_call: false,
       change_hint: "CANCELLED",
     };
+    if (prev?.attached_docs?.length) out.attached_docs = prev.attached_docs;
+    return out;
   }
 
   const title = String(event.summary || "(Untitled Event)");
@@ -96,7 +115,11 @@ export function buildCalendarPayload(
   const hints: string[] = [];
   if (prev) {
     if (prev.status === "cancelled") hints.push("REINSTATED");
-    if (prev.start && prev.start !== start) hints.push(`RESCHEDULED from ${prev.start} to ${start}`);
+    const prevMs = prev.start && prev.start.length > 10 ? parseIso(prev.start) : Number.NaN;
+    const nextMs = start.length > 10 ? parseIso(start) : Number.NaN;
+    const moved =
+      !Number.isNaN(prevMs) && !Number.isNaN(nextMs) ? Math.abs(nextMs - prevMs) >= 60_000 : prev.start !== start;
+    if (prev.start && moved) hints.push(`RESCHEDULED from ${prev.start} to ${start}`);
     if (prev.title && prev.title !== title) hints.push(`RENAMED from '${prev.title}'`);
   }
 
@@ -115,6 +138,7 @@ export function buildCalendarPayload(
   if (location) payload.location = location;
   if (description) payload.description = description;
   if (attendees.length) payload.attendees = attendees;
+  if (prev?.attached_docs?.length) payload.attached_docs = prev.attached_docs;
   if (hints.length) payload.change_hint = hints.join("; ");
   return payload;
 }
@@ -137,7 +161,6 @@ export function diffCalendarEvent(
   const nextMs = next.start.length > 10 ? parseIso(next.start) : Number.NaN;
   const prevMs = prev?.start && prev.start.length > 10 ? parseIso(prev.start) : Number.NaN;
 
-  // Cancelled event that used to be active and upcoming.
   if (next.status === "cancelled") {
     if (
       prev &&
@@ -169,45 +192,71 @@ export function diffCalendarEvent(
   return null;
 }
 
-function utcStamp(start: string, fallbackIso: string): string {
+function utcStamp(start: string, fallbackIso: string, tz: string): string {
   if (!start) return fallbackIso;
-  const ms = start.length === 10 ? Date.parse(`${start}T00:00:00Z`) : parseIso(start);
+  if (start.length === 10) {
+    try {
+      return localDateTimeToUtcIso(`${start} 00:00`, tz).replace(/\.\d{3}Z$/, "Z");
+    } catch {
+      return `${start}T00:00:00Z`;
+    }
+  }
+  const ms = parseIso(start);
   return Number.isNaN(ms) ? fallbackIso : new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-async function upsertCalendarRow(
-  ws: Db,
+function upsertCalendarStmt(
   sourceKey: string,
   calId: string,
   threadId: string | null,
   payload: CalendarPayload,
   nowIso: string,
-): Promise<void> {
-  const itemTs = utcStamp(payload.start, nowIso);
+  tz: string,
+): Stmt {
+  const itemTs = utcStamp(payload.start, nowIso, tz);
   const serialized = JSON.stringify(payload);
   const modToken = `live-${itemTs}-${payload.status}-${payload.my_rsvp}`;
-  await ws.run(
-    `INSERT INTO raw_items (source_key, source_type, thread_id, container, item_timestamp, modified_token, payload_json, processed, fetched_at, queued)
-     VALUES (?, 'calendar', ?, ?, ?, ?, ?, 1, ?, 0)
-     ON CONFLICT(source_key) DO UPDATE SET
-       thread_id = excluded.thread_id,
-       item_timestamp = excluded.item_timestamp,
-       modified_token = excluded.modified_token,
-       payload_json = excluded.payload_json,
-       fetched_at = excluded.fetched_at`,
-    [sourceKey, threadId, calId, itemTs, modToken, serialized, nowIso],
+  return {
+    sql: `INSERT INTO raw_items (source_key, source_type, thread_id, container, item_timestamp, modified_token, payload_json, processed, fetched_at, queued)
+          VALUES (?, 'calendar', ?, ?, ?, ?, ?, 1, ?, 0)
+          ON CONFLICT(source_key) DO UPDATE SET
+            thread_id = excluded.thread_id,
+            item_timestamp = excluded.item_timestamp,
+            modified_token = excluded.modified_token,
+            payload_json = excluded.payload_json,
+            fetched_at = excluded.fetched_at`,
+    args: [sourceKey, threadId, calId, itemTs, modToken, serialized, nowIso],
+  };
+}
+
+function isImminentChange(change: CalendarChange, nowMs: number): boolean {
+  const twoHours = 2 * 3_600_000;
+  const t1 = parseIso(change.kind === "new" ? change.start : change.oldStart);
+  const t2 = change.kind === "rescheduled" ? parseIso(change.newStart) : Number.NaN;
+  return (
+    (!Number.isNaN(t1) && t1 <= nowMs + twoHours && t1 >= nowMs - 15 * 60_000) ||
+    (!Number.isNaN(t2) && t2 <= nowMs + twoHours && t2 >= nowMs - 15 * 60_000)
   );
 }
 
-async function notifyCalendarChange(
+export async function notifyCalendarChange(
   ws: Db,
   env: Env,
   chatId: string,
-  tz: string,
+  settings: Settings,
   sourceKey: string,
   payload: CalendarPayload,
   change: CalendarChange,
+  nowMs: number,
 ): Promise<void> {
+  const tz = settings.user.timezone;
+  const cfg = settings.notifications;
+  const lp = localParts(nowMs, tz);
+  // Respect quiet hours for non-imminent schedule changes (>2h away); always alert on imminent changes.
+  if (inQuietWindow(lp.hhmm, cfg.quiet_start, cfg.quiet_end) && !isImminentChange(change, nowMs)) {
+    return;
+  }
+
   const stamp =
     change.kind === "rescheduled"
       ? `${change.oldStart}->${change.newStart}`
@@ -223,9 +272,12 @@ async function notifyCalendarChange(
 
   const buttons: InlineButton[][] = [];
   const rowBtns: InlineButton[] = [];
-  if (change.kind !== "cancelled" && payload.meet_link)
+  if (change.kind !== "cancelled" && isSafeHttpUrl(payload.meet_link)) {
     rowBtns.push({ text: "Join Google Meet", url: payload.meet_link });
-  if (payload.link) rowBtns.push({ text: "Calendar", url: payload.link });
+  }
+  if (isSafeHttpUrl(payload.link)) {
+    rowBtns.push({ text: "Calendar", url: payload.link });
+  }
   if (rowBtns.length) buttons.push(rowBtns);
 
   let html: string;
@@ -242,7 +294,30 @@ async function notifyCalendarChange(
     html =
       `<b>New meeting added:</b> ${escHtml(payload.title)}\n` + `<i>${escHtml(formatLocalTime(change.start, tz))}</i>`;
   }
-  await sendTelegram(env, chatId, html, buttons);
+  try {
+    await sendTelegram(env, chatId, html, buttons);
+  } catch (err) {
+    // Release dedup key so the next sync can retry on transient Telegram failures.
+    await ws.run("DELETE FROM notification_log WHERE dedup_key = ?", [dedupKey]).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function resolveCalendarToken(env: Env, ws: Db, user: User, tokenCache: TokenCache): Promise<string | null> {
+  if (tokenCache.token) return tokenCache.token;
+  if (tokenCache.failed) return null;
+  try {
+    const auth = await accessToken(env, ws, user);
+    if (auth.scopes.includes("calendar")) {
+      tokenCache.token = auth.access_token;
+      return auth.access_token;
+    }
+    tokenCache.failed = true;
+    return null;
+  } catch {
+    tokenCache.failed = true;
+    return null;
+  }
 }
 
 /** Syncs upcoming Calendar events (now - 2h .. now + 4d) directly in the Worker and alerts on changes. */
@@ -251,20 +326,14 @@ export async function syncCalendarLive(
   ws: Db,
   user: User,
   settings: Settings,
+  chatId: string,
+  tokenCache: TokenCache,
   nowMs = Date.now(),
 ): Promise<void> {
   if (!settings.calendar.enabled) return;
-  let token: string;
-  try {
-    const auth = await accessToken(env, ws, user);
-    if (!auth.scopes.includes("calendar")) return;
-    token = auth.access_token;
-  } catch {
-    return;
-  }
+  const token = await resolveCalendarToken(env, ws, user, tokenCache);
+  if (!token) return;
 
-  const tgRow = await ws.one("SELECT chat_id FROM telegram_connection WHERE id = 1");
-  const chatId = tgRow ? str(tgRow.chat_id) : "";
   const canAlert = Boolean(
     chatId &&
       env.TELEGRAM_BOT_TOKEN?.trim() &&
@@ -277,14 +346,20 @@ export async function syncCalendarLive(
   const timeMin = new Date(nowMs - 2 * 3_600_000).toISOString();
   const timeMax = new Date(nowMs + 4 * 86_400_000).toISOString();
 
-  const existingRows = await ws.all(
-    `SELECT source_key, payload_json FROM raw_items
-     WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ? LIMIT 200`,
-    [new Date(nowMs - 24 * 3_600_000).toISOString(), new Date(nowMs + 5 * 86_400_000).toISOString()],
-  );
-  const hadExisting = existingRows.length > 0;
+  // Combine window rows + seeded container check in ONE Turso HTTP subrequest so quiet weeks never lose "new meeting" alerts.
+  const [existingRows = [], allContainers = []] = await ws.many([
+    {
+      sql: `SELECT source_key, container, payload_json FROM raw_items
+            WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
+            ORDER BY item_timestamp ASC`,
+      args: [new Date(nowMs - 24 * 3_600_000).toISOString(), new Date(nowMs + 5 * 86_400_000).toISOString()],
+    },
+    { sql: "SELECT DISTINCT container FROM raw_items WHERE source_type = 'calendar'" },
+  ]);
   const prevByKey = new Map<string, CalendarPayload>();
+  const existingContainers = new Set<string>(allContainers.map((r) => str(r.container)));
   for (const r of existingRows) {
+    existingContainers.add(str(r.container));
     try {
       prevByKey.set(str(r.source_key), JSON.parse(str(r.payload_json) || "{}") as CalendarPayload);
     } catch {
@@ -293,128 +368,215 @@ export async function syncCalendarLive(
   }
 
   const calIds = (settings.calendar.calendar_ids.length ? settings.calendar.calendar_ids : ["primary"]).slice(0, 4);
+  const upserts: Stmt[] = [];
+  const pendingAlerts: { sourceKey: string; payload: CalendarPayload; change: CalendarChange }[] = [];
+  let vanishedChecked = 0; // Global per-user cap across all calendars to stay within Workers 50-subrequest budget.
+
   for (const calId of calIds) {
-    const params = new URLSearchParams({
-      timeMin,
-      timeMax,
-      singleEvents: "true",
-      showDeleted: "true",
-      orderBy: "startTime",
-      maxResults: "100",
-    });
-    const res = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events?${params}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) continue;
-    const data = (await res.json()) as { items?: Record<string, unknown>[] };
-    for (const event of data.items ?? []) {
-      const eventId = String(event.id ?? "");
-      if (!eventId) continue;
-      const sourceKey = `calendar:${calId}:${eventId}`;
-      const prev = prevByKey.get(sourceKey) ?? null;
-      if (String(event.status || "") === "cancelled" && !prev && !event.summary) continue;
+    const hadExistingForCal = existingContainers.has(calId);
+    const seenKeys = new Set<string>();
+    let pageToken = "";
+    let fetchComplete = true;
 
-      const payload = buildCalendarPayload(event, userEmail, prev);
-      const changed =
-        !prev ||
-        prev.title !== payload.title ||
-        prev.status !== payload.status ||
-        prev.start !== payload.start ||
-        prev.end !== payload.end ||
-        prev.my_rsvp !== payload.my_rsvp ||
-        prev.meet_link !== payload.meet_link;
-      if (!changed) continue;
+    for (let page = 0; page < 4; page++) {
+      const params = new URLSearchParams({
+        timeMin,
+        timeMax,
+        singleEvents: "true",
+        showDeleted: "true",
+        orderBy: "startTime",
+        maxResults: "250",
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+      const res = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        fetchComplete = false;
+        break;
+      }
+      const data = (await res.json()) as { items?: Record<string, unknown>[]; nextPageToken?: string };
+      for (const event of data.items ?? []) {
+        const eventId = String(event.id ?? "");
+        if (!eventId) continue;
+        const sourceKey = `calendar:${calId}:${eventId}`;
+        seenKeys.add(sourceKey);
+        const prev = prevByKey.get(sourceKey) ?? null;
+        if (String(event.status || "") === "cancelled" && !prev && !event.summary) continue;
 
-      const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
-      await upsertCalendarRow(ws, sourceKey, calId, threadId, payload, nowIso);
+        const payload = buildCalendarPayload(event, userEmail, prev);
+        const prevStartMs = prev?.start && prev.start.length > 10 ? parseIso(prev.start) : Number.NaN;
+        const nextStartMs = payload.start.length > 10 ? parseIso(payload.start) : Number.NaN;
+        const startChanged =
+          !Number.isNaN(prevStartMs) && !Number.isNaN(nextStartMs)
+            ? Math.abs(nextStartMs - prevStartMs) >= 60_000
+            : prev?.start !== payload.start;
+        const changed =
+          !prev ||
+          prev.title !== payload.title ||
+          prev.status !== payload.status ||
+          startChanged ||
+          prev.end !== payload.end ||
+          prev.my_rsvp !== payload.my_rsvp ||
+          prev.meet_link !== payload.meet_link;
+        if (!changed) continue;
 
-      if (canAlert) {
-        const diff = diffCalendarEvent(prev, payload, nowMs, hadExisting);
-        if (diff) {
-          await notifyCalendarChange(ws, env, chatId, tz, sourceKey, payload, diff).catch(() => undefined);
+        const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
+        upserts.push(upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz));
+
+        if (canAlert) {
+          const diff = diffCalendarEvent(prev, payload, nowMs, hadExistingForCal);
+          if (diff) pendingAlerts.push({ sourceKey, payload, change: diff });
+        }
+      }
+      if (!data.nextPageToken) break;
+      pageToken = data.nextPageToken;
+      if (page === 3) fetchComplete = false;
+    }
+
+    // Detect meetings that disappeared from [now, now + 3.5d] (e.g., rescheduled to next week or hard-deleted).
+    if (fetchComplete && hadExistingForCal && vanishedChecked < 5) {
+      const windowEnd = nowMs + 3.5 * 86_400_000;
+      for (const [sourceKey, prev] of prevByKey.entries()) {
+        if (vanishedChecked >= 5) break;
+        if (!sourceKey.startsWith(`calendar:${calId}:`) || seenKeys.has(sourceKey)) continue;
+        if (prev.status === "cancelled" || prev.my_rsvp === "declined" || MARKER_EVENTS.has(prev.event_type)) continue;
+        if (!prev.start || prev.start.length <= 10) continue;
+        const prevMs = parseIso(prev.start);
+        if (Number.isNaN(prevMs) || prevMs < nowMs || prevMs > windowEnd) continue;
+        vanishedChecked++;
+
+        const eventId = sourceKey.slice(`calendar:${calId}:`.length);
+        const evRes = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => null);
+        if (!evRes) continue;
+        let fresh: CalendarPayload;
+        let threadId: string | null = null;
+        if (evRes.status === 404 || evRes.status === 410) {
+          fresh = buildCalendarPayload({ status: "cancelled" }, userEmail, prev);
+        } else if (evRes.ok) {
+          const ev = (await evRes.json()) as Record<string, unknown>;
+          fresh = buildCalendarPayload(ev, userEmail, prev);
+          threadId = typeof ev.recurringEventId === "string" ? ev.recurringEventId : null;
+        } else {
+          continue;
+        }
+        upserts.push(upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz));
+        if (canAlert) {
+          const diff = diffCalendarEvent(prev, fresh, nowMs, true);
+          if (diff) pendingAlerts.push({ sourceKey, payload: fresh, change: diff });
         }
       }
     }
+  }
+
+  // Batch all raw_items upserts into one Turso HTTP subrequest.
+  if (upserts.length) await ws.many(upserts);
+
+  // Filter by quiet hours BEFORE slicing so silenced far-future updates never crowd out imminent alerts
+  // or trigger an overflow summary during quiet hours.
+  const quiet = inQuietWindow(
+    localParts(nowMs, tz).hhmm,
+    settings.notifications.quiet_start,
+    settings.notifications.quiet_end,
+  );
+  const deliverable = quiet ? pendingAlerts.filter((a) => isImminentChange(a.change, nowMs)) : pendingAlerts;
+
+  // Cap individual alerts per sync to stay safely inside Workers subrequest budget; summarize overflow.
+  for (const a of deliverable.slice(0, 4)) {
+    await notifyCalendarChange(ws, env, chatId, settings, a.sourceKey, a.payload, a.change, nowMs).catch(
+      () => undefined,
+    );
+  }
+  if (deliverable.length > 4) {
+    const extra = deliverable.slice(4);
+    const summary =
+      `<b>+${extra.length} more calendar updates:</b>\n` +
+      extra
+        .slice(0, 10)
+        .map((a) => `• ${escHtml(a.payload.title)} (${a.change.kind})`)
+        .join("\n");
+    await sendTelegram(env, chatId, summary).catch(() => undefined);
   }
 }
 
 /**
  * Verifies a single calendar event live with Google right before firing a meeting alert.
- * Guarantees zero false positives if the meeting was just rescheduled, cancelled, or declined.
+ * Guarantees zero false positives if the meeting was just rescheduled, cancelled, or declined,
+ * and immediately fires the reschedule/cancellation alert so it is never swallowed.
  */
 export async function verifyCalendarEventLive(
   env: Env,
   ws: Db,
   user: User,
   settings: Settings,
+  chatId: string,
   sourceKey: string,
   cached: Partial<CalendarPayload>,
-  tokenCache: { token?: string; failed?: boolean },
+  tokenCache: TokenCache,
   nowMs: number,
 ): Promise<{ stillValid: boolean; payload: CalendarPayload }> {
   const fallback = cached as CalendarPayload;
   if (!settings.calendar.enabled) return { stillValid: true, payload: fallback };
-  // Parse sourceKey = "calendar:<calId>:<eventId>"
   const match = /^calendar:([^:]+):(.+)$/.exec(sourceKey);
   if (!match?.[1] || !match[2]) return { stillValid: true, payload: fallback };
   const [, calId, eventId] = match;
 
-  if (!tokenCache.token && !tokenCache.failed) {
-    try {
-      const auth = await accessToken(env, ws, user);
-      if (auth.scopes.includes("calendar")) tokenCache.token = auth.access_token;
-      else tokenCache.failed = true;
-    } catch {
-      tokenCache.failed = true;
-    }
-  }
-  if (!tokenCache.token) return { stillValid: true, payload: fallback };
+  const token = await resolveCalendarToken(env, ws, user, tokenCache);
+  if (!token) return { stillValid: true, payload: fallback };
+
+  const tz = settings.user.timezone;
+  const userEmail = settings.user.email || user.email;
+  const nowIso = new Date(nowMs).toISOString();
+  const canAlert = Boolean(
+    chatId &&
+      env.TELEGRAM_BOT_TOKEN?.trim() &&
+      settings.notifications.enabled &&
+      settings.notifications.calendar_change_alerts,
+  );
 
   try {
     const res = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`, {
-      headers: { Authorization: `Bearer ${tokenCache.token}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 404 || res.status === 410) {
-      const cancelled = buildCalendarPayload({ status: "cancelled" }, settings.user.email || user.email, cached);
-      await upsertCalendarRow(ws, sourceKey, calId, null, cancelled, new Date(nowMs).toISOString());
+      const cancelled = buildCalendarPayload({ status: "cancelled" }, userEmail, cached);
+      await ws.many([upsertCalendarStmt(sourceKey, calId, null, cancelled, nowIso, tz)]);
+      if (canAlert) {
+        const diff = diffCalendarEvent(cached, cancelled, nowMs, true);
+        if (diff)
+          await notifyCalendarChange(ws, env, chatId, settings, sourceKey, cancelled, diff, nowMs).catch(
+            () => undefined,
+          );
+      }
       return { stillValid: false, payload: cancelled };
     }
     if (!res.ok) return { stillValid: true, payload: fallback };
     const event = (await res.json()) as Record<string, unknown>;
-    const fresh = buildCalendarPayload(event, settings.user.email || user.email, cached);
+    const fresh = buildCalendarPayload(event, userEmail, cached);
     const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
 
-    if (
-      fresh.status !== cached.status ||
-      fresh.start !== cached.start ||
-      fresh.my_rsvp !== cached.my_rsvp ||
-      fresh.title !== cached.title
-    ) {
-      await upsertCalendarRow(ws, sourceKey, calId, threadId, fresh, new Date(nowMs).toISOString());
+    const cachedMs = cached.start && cached.start.length > 10 ? parseIso(cached.start) : Number.NaN;
+    const freshMs = fresh.start.length > 10 ? parseIso(fresh.start) : Number.NaN;
+    const moved =
+      !Number.isNaN(cachedMs) && !Number.isNaN(freshMs)
+        ? Math.abs(freshMs - cachedMs) >= 60_000
+        : Boolean(cached.start && fresh.start && fresh.start !== cached.start);
+
+    if (fresh.status !== cached.status || moved || fresh.my_rsvp !== cached.my_rsvp || fresh.title !== cached.title) {
+      await ws.many([upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz)]);
+      if (canAlert) {
+        const diff = diffCalendarEvent(cached, fresh, nowMs, true);
+        if (diff)
+          await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, nowMs).catch(() => undefined);
+      }
     }
-    if (fresh.status === "cancelled" || fresh.my_rsvp === "declined") {
-      return { stillValid: false, payload: fresh };
-    }
-    if (cached.start && fresh.start && fresh.start !== cached.start) {
+    if (fresh.status === "cancelled" || fresh.my_rsvp === "declined" || moved) {
       return { stillValid: false, payload: fresh };
     }
     return { stillValid: true, payload: fresh };
   } catch {
     return { stillValid: true, payload: fallback };
-  }
-}
-
-/** Runs every 5 minutes from the Worker cron to keep Calendar fresh for all users. */
-export async function tickCalendarSync(env: Env, nowMs = Date.now()): Promise<void> {
-  const users = (await control(env).all("SELECT * FROM users")).map(toUser);
-  for (const user of users) {
-    try {
-      const ws = workspace(env, user);
-      const { loadSettings } = await import("./tasks.ts");
-      const { settings } = await loadSettings(ws);
-      await syncCalendarLive(env, ws, user, settings, nowMs);
-    } catch (err) {
-      console.error("calendar sync failed for a user", err instanceof Error ? err.message : "unknown");
-    }
   }
 }

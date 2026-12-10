@@ -33,7 +33,7 @@ import { notifications } from "@mantine/notifications";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Option, ProjectConfig, Settings } from "../../../shared/types";
 import { ACTIVE_RUN, ApiError, api } from "../api";
 import { CancelRunButton, useLatestRun } from "../components/RunStatus";
@@ -168,6 +168,23 @@ function SettingsForm({
   const [version, setVersion] = useState(initialVersion);
   const [models, setModels] = useState(() => modelText(initial));
   const [overrides, setOverrides] = useState(overridesText(initial.chat.user_name_overrides));
+  const lastInitialVersion = useRef(initialVersion);
+  useEffect(() => {
+    if (initialVersion !== lastInitialVersion.current) {
+      lastInitialVersion.current = initialVersion;
+      const saved = form.getInitialValues();
+      const hasDraft =
+        form.isDirty() || models !== modelText(saved) || overrides !== overridesText(saved.chat.user_name_overrides);
+      if (!hasDraft) {
+        setVersion(initialVersion);
+        form.setInitialValues(initial);
+        form.setValues(initial);
+        form.resetDirty(initial);
+        setModels(modelText(initial));
+        setOverrides(overridesText(initial.chat.user_name_overrides));
+      }
+    }
+  }, [initial, initialVersion, form, models, overrides]);
   const discovered = useQuery({ queryKey: ["discovered"], queryFn: api.discovered });
   const spaces = useGoogleOptions("spaces");
   const calendars = useGoogleOptions("calendars");
@@ -283,7 +300,7 @@ function SettingsForm({
                       <TextInput label="Name" {...form.getInputProps(`projects.${i}.name`)} />
                       <TextInput
                         label="Shorthand"
-                        placeholder="e.g. ENS"
+                        placeholder="e.g. ALP"
                         {...form.getInputProps(`projects.${i}.shorthand`)}
                       />
                       <ActionIcon
@@ -723,17 +740,17 @@ function SettingsForm({
 function TelegramCard() {
   const qc = useQueryClient();
   const tg = useQuery({ queryKey: ["telegram"], queryFn: api.telegram });
-  const [chatId, setChatId] = useState("");
+  const [linkCode, setLinkCode] = useState<{ command: string; deep_link: string; expires_at: string } | null>(null);
   const done = () => qc.invalidateQueries({ queryKey: ["telegram"] });
 
-  const link = useMutation({
-    mutationFn: () => api.linkTelegram(chatId.trim()),
-    onSuccess: () => {
-      setChatId("");
-      notifications.show({ color: "teal", message: "Telegram linked." });
-      done();
+  const genCode = useMutation({
+    mutationFn: api.createTelegramLinkToken,
+    onSuccess: (data) => {
+      setLinkCode(data);
+      notifications.show({ color: "teal", message: "One-time link code generated (valid for 15 minutes)." });
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Could not link", message: err.message }),
+    onError: (err: Error) =>
+      notifications.show({ color: "red", title: "Could not create link code", message: err.message }),
   });
   const test = useMutation({
     mutationFn: api.testTelegram,
@@ -743,6 +760,7 @@ function TelegramCard() {
   const unlink = useMutation({
     mutationFn: api.disconnectTelegram,
     onSuccess: () => {
+      setLinkCode(null);
       notifications.show({ message: "Telegram disconnected." });
       done();
     },
@@ -753,9 +771,19 @@ function TelegramCard() {
   return (
     <Section
       title="Telegram bot"
-      description="Receive meeting alerts, digests, timed reminders, and capture tasks via text or voice notes."
+      description="Receive meeting alerts, digests, timed reminders, and run /ai text or voice capture in a private chat."
     >
       {tg.isPending && <Loader size="sm" />}
+      {tg.error && (
+        <Alert color="red" title="Could not load Telegram status">
+          <Group justify="space-between" align="center" gap="xs">
+            <Text size="xs">{tg.error.message}</Text>
+            <Button size="compact-xs" variant="light" color="red" onClick={() => tg.refetch()}>
+              Retry
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {conn && (
         <>
           <Group gap="xs" wrap="wrap">
@@ -780,19 +808,58 @@ function TelegramCard() {
               </Button>
             </Group>
           ) : (
-            <Group align="flex-end" wrap="wrap">
-              <TextInput
-                label="Telegram chat ID"
-                description="Send /start to your bot to get your numeric chat ID"
-                placeholder="e.g. 123456789"
-                value={chatId}
-                onChange={(e) => setChatId(e.currentTarget.value)}
-                style={{ flex: 1, minWidth: 220 }}
-              />
-              <Button size="sm" loading={link.isPending} disabled={!chatId.trim()} onClick={() => link.mutate()}>
-                Link Telegram
-              </Button>
-            </Group>
+            <Stack gap="xs">
+              <Group gap="xs" wrap="wrap">
+                <Button
+                  size="sm"
+                  loading={genCode.isPending}
+                  disabled={!conn.bot_configured}
+                  onClick={() => genCode.mutate()}
+                >
+                  {linkCode ? "Regenerate link code" : "Generate link code"}
+                </Button>
+                {linkCode && (
+                  <Button size="sm" variant="default" loading={tg.isFetching} onClick={() => tg.refetch()}>
+                    Check connection
+                  </Button>
+                )}
+              </Group>
+              {!conn.bot_configured && (
+                <Text size="xs" c="dimmed">
+                  TELEGRAM_BOT_TOKEN is not configured on this Worker yet.
+                </Text>
+              )}
+              {linkCode && (
+                <Stack gap={6}>
+                  <Text size="xs" c="dimmed">
+                    Open a private chat with your bot and send this one-time command (valid for 15 minutes):
+                  </Text>
+                  <Group gap="xs" wrap="wrap">
+                    <Code>{linkCode.command}</Code>
+                    <CopyButton value={linkCode.command}>
+                      {({ copied, copy }) => (
+                        <Button size="xs" variant="light" onClick={copy}>
+                          {copied ? "Copied" : "Copy command"}
+                        </Button>
+                      )}
+                    </CopyButton>
+                    {linkCode.deep_link && (
+                      <Button
+                        size="xs"
+                        variant="light"
+                        color="teal"
+                        component="a"
+                        href={linkCode.deep_link}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open in Telegram
+                      </Button>
+                    )}
+                  </Group>
+                </Stack>
+              )}
+            </Stack>
           )}
         </>
       )}
@@ -1238,7 +1305,7 @@ export function SettingsPage() {
     queryKey: ["settings", me.data?.user.email],
     queryFn: api.settings,
     enabled: Boolean(me.data),
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 10_000,
   });
   const tab = settingSections.find(({ value }) => value === search.tab)?.value ?? "profile";
   const chooseSection = (t: string | null) => navigate({ to: "/settings", search: { tab: t ?? "profile" } });

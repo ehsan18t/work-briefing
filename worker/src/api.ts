@@ -21,10 +21,10 @@ import {
   setStatus,
 } from "./tasks.ts";
 import {
+  createTelegramLinkToken,
   disconnectTelegram,
   getTelegramConnection,
   handleTelegramWebhook,
-  saveTelegramConnection,
   sendTestTelegram,
 } from "./telegram.ts";
 import {
@@ -213,38 +213,28 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     }
     if (rem[2] === "complete" && method === "POST") {
       const { settings } = await loadSettings(ws);
-      return json({ reminder: await completeReminder(ws, rid, settings.user.timezone) });
+      const { reminder } = await completeReminder(ws, rid, settings.user.timezone);
+      return json({ reminder });
     }
     if (rem[2] === "snooze" && method === "POST") {
       const { settings } = await loadSettings(ws);
-      const b = await body<{ minutes?: number; remind_at?: string }>(req);
+      const b = await body<{ minutes?: unknown; remind_at?: unknown }>(req);
       return json({ reminder: await snoozeReminder(ws, rid, settings.user.timezone, b) });
     }
   }
 
   if (path === "/api/telegram" && method === "GET") {
-    return json({ telegram: await getTelegramConnection(ws, env) });
+    return json({ telegram: await getTelegramConnection(env, user.id) });
   }
-  if (path === "/api/telegram/link" && method === "POST") {
-    const b = await body<{ chat_id?: unknown; username?: unknown; first_name?: unknown }>(req);
-    const chatId = String(b.chat_id ?? "").trim();
-    if (!/^-?\d{5,20}$/.test(chatId))
-      throw new HttpError(422, "invalid", "chat_id must be your numeric Telegram chat ID.");
-    return json({
-      telegram: await saveTelegramConnection(
-        ws,
-        chatId,
-        typeof b.username === "string" ? b.username.trim() : "",
-        typeof b.first_name === "string" ? b.first_name.trim() : "",
-      ),
-    });
+  if (path === "/api/telegram/link-token" && method === "POST") {
+    return json(await createTelegramLinkToken(env, user));
   }
   if (path === "/api/telegram" && method === "DELETE") {
-    await disconnectTelegram(ws);
+    await disconnectTelegram(env, ws, user.id);
     return json({ ok: true });
   }
   if (path === "/api/telegram/test" && method === "POST") {
-    await sendTestTelegram(ws, env);
+    await sendTestTelegram(env, user.id);
     return json({ ok: true });
   }
 

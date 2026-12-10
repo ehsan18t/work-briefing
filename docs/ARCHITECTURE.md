@@ -13,7 +13,7 @@ In hosted mode, Work Briefing splits responsibilities across three free-tier ser
                     |             Cloudflare Worker             |
                     |  - Web App (React/Mantine static assets)  |
                     |  - REST API (/api/*) & Auth (/auth/*)     |
-                    |  - MCP Server (/mcp, 23 tools)            |
+                    |  - MCP Server (/mcp, 26 tools)            |
                     |  - Google OAuth Token Broker              |
                     |  - Telegram Webhook (/api/telegram/...)   |
                     |  - 1-Minute Cron Trigger:                 |
@@ -54,15 +54,15 @@ In local CLI mode (`app.py`), the same Python `connectors/` and `core/` modules 
 | Prefix | Table | Purpose |
 | :--- | :--- | :--- |
 | `T-xxx` | `tasks` | Work and personal tasks (from live APIs, AI extraction, web UI, MCP, or Telegram). Supports `scope` (`work` / `personal`), `priority` (`urgent` / `high` / `medium` / `low` / unset), `due_date`, `planned_date`, `repeat_rule`, markdown checklists in `notes`, `revision` optimistic locking, and `closed_token` reopen protection. |
-| `F-xxx`, `L-xxx`, `W-xxx` | `notes` | Extracted non-task items: FYI/announcements (`F-`), learning/updates (`L-`), and waiting-on-others commitments (`W-`). |
+| `F-xxx`, `I-xxx`, `L-xxx`, `W-xxx` | `notes` | Extracted non-task items: announcements/FYI (`F-`), reference info/advisories (`I-`), learning/updates (`L-`), and waiting-on-others commitments (`W-`). |
 | `P-xxx` | `personal_notes` | Standalone pinned personal lists and notes (for example, shopping lists, medicine lists, or reference notes) with interactive checklist parsing. |
 | `R-xxx` | `reminders` | Timed one-off or recurring reminders scheduled in UTC (`remind_at`), optionally linked to a `task_id`. |
 | *(internal)* | `raw_items` | Collected emails, chat messages, calendar events, PRs, and Jira issues, keyed by platform ID (`source_key`). |
 | *(internal)* | `transcripts` | Cached Google Meet Docs notes and transcripts, extracted once per document revision. |
 | *(internal)* | `details` | Ticket and PR body descriptions stored separately from `raw_items` so editing a description never reopens a closed task. |
 | *(internal)* | `settings` | Single JSON document validated against `schema/settings.json` (shared between Web UI, Worker, and Python). |
-| *(internal)* | `telegram_connection`, `notification_log` | Linked Telegram `chat_id` and deduplication log (`dedupe_key`) so alerts never fire twice. |
-| *(internal)* | `task_trigrams` | SQLite trigger-maintained trigram index enabling fast, typo-tolerant search across all historical tasks inside the Worker's 10 ms CPU budget. |
+| *(internal)* | `telegram_connection`, `notification_log` | Linked private Telegram `chat_id` (verified via one-time token in `wb-control.telegram_links`) and deduplication log (`dedup_key`) so alerts never fire twice. |
+| *(internal)* | `task_search` | SQLite trigger-maintained FTS5 trigram index enabling fast, typo-tolerant search across all historical tasks inside the Worker's 10 ms CPU budget. |
 
 ### Safe Concurrent Edits and Write-Back
 The GitHub Actions runner downloads a local SQLite snapshot of the user's workspace database, runs the Python engine locally, and writes only changed rows back to Turso in transactional checkpoints.
@@ -134,16 +134,16 @@ The Cloudflare Worker runs a single `* * * * *` (every minute) Cron Trigger (`wo
 
 | Cadence | Task | Behavior |
 | :--- | :--- | :--- |
-| **Every 5 minutes** | `tickCalendarSync` | Calls Google Calendar API directly from the Worker (`now - 2h` to `now + 4d`), updates `raw_items`, and detects rescheduled, cancelled, or newly added (within 24h) timed meetings. Sends a deduplicated Telegram change alert when `calendar_change_alerts` is on. |
-| **Every 1 minute** | `tickNotifications` | Checks upcoming meetings, custom reminders (`R-xxx`), and scheduled daily digests. Right before any meeting reminder fires, `verifyCalendarEventLive` fetches that single event live from Google Calendar; if cancelled, declined, or moved, `raw_items` is updated and the stale alert is suppressed. |
+| **Every 5 minutes (`:02`, `:07`, ...)** | `syncCalendarLive` | Calls Google Calendar API directly from the Worker (`now - 2h` to `now + 4d`), updates `raw_items`, and detects rescheduled, cancelled, or newly added (within 24h) timed meetings. Staggered off `:00/:15` peaks to stay well inside Workers subrequest limits. |
+| **Every 1 minute** | `tickNotificationsForUser` | Checks upcoming meetings, custom reminders (`R-xxx`), and scheduled daily digests for Telegram-linked users. Right before any meeting reminder fires, `verifyCalendarEventLive` fetches that single event live from Google Calendar; if cancelled, declined, or moved, `raw_items` is updated and the stale alert is suppressed. |
 | **Every 15 minutes** | `scheduled` | Checks whether each user's configured `morning_hour` has passed and dispatches their daily GitHub Actions refresh once per day. |
 
 ### Quiet Hours Rule
-* **Meeting reminders** (default 10m and 1m before start), **calendar change alerts**, and **explicit timed reminders (`R-xxx`)** always fire, even during quiet hours or outside normal work hours.
-* **Automatic daily digests** (morning briefing, midday nudge, end-of-day check-in) respect quiet hours and optional weekday-only toggles.
+* **Meeting reminders** (default 10m and 1m before start), **imminent calendar change alerts** (for meetings within 2 hours), and **explicit timed reminders (`R-xxx`)** always fire, even during quiet hours or outside normal work hours.
+* **Non-imminent calendar change alerts** (more than 2 hours away) and **automatic daily digests** (morning briefing, midday nudge, end-of-day check-in) respect quiet hours and optional weekday-only toggles.
 
-### Telegram Natural Language and Voice Capture
-Messages and voice notes (up to 8 MB) sent to the Telegram bot webhook (`/api/telegram/webhook`) are verified with `X-Telegram-Bot-Api-Secret-Token` and parsed using **`gemini-3.5-flash-lite`** (chosen for fast latency and high daily request limits). Supported intents include adding tasks or reminders, updating/toggling checklists on tasks or personal lists, completing tasks, rescheduling today's tasks, updating notification settings, and searching tasks, lists, or meeting context.
+### Telegram On-Demand Text and Voice Capture
+Incoming Telegram webhooks (`/api/telegram/webhook`) are verified with constant-time `X-Telegram-Bot-Api-Secret-Token` validation and restricted to verified private 1-on-1 chats (`wb-control.telegram_links`). To preserve Gemini API quota, natural-language and voice parsing (up to 2 MB audio via **`gemini-3.5-flash-lite`**) runs only when explicitly invoked via `/ai <message>` (or `/ask` / `/voice`) or within a 5-minute armed capture window started by sending `/ai` alone (cancelable with `/cancel`). Plain text and voice messages outside `/ai` never call Gemini. Supported intents include adding tasks or reminders, updating/toggling checklists on tasks or personal lists, completing tasks, rescheduling today's tasks, updating notification settings, and searching tasks, lists, or meeting context.
 
 ---
 
@@ -151,9 +151,9 @@ Messages and voice notes (up to 8 MB) sent to the Telegram bot webhook (`/api/te
 
 The Worker exposes a Streamable HTTP / JSON-RPC MCP endpoint at `/mcp` authenticated via `Authorization: Bearer <bot-key>`.
 
-| Category | Tools (23 total) |
+| Category | Tools (26 total) |
 | :--- | :--- |
-| **Brief & Tasks** | `get_brief`, `search_tasks`, `get_task`, `add_task`, `edit_task`, `bulk_reschedule` |
+| **Brief & Tasks** | `get_brief`, `search_tasks`, `get_task`, `add_task`, `edit_task`, `complete_task`, `drop_task`, `reopen_task`, `bulk_reschedule` |
 | **Notes & Lists** | `dismiss_note`, `reopen_note`, `list_personal_notes`, `save_personal_note`, `edit_personal_note`, `delete_personal_note` |
 | **Context & Memory** | `get_context`, `search_meetings` |
 | **Reminders & Alerts** | `list_reminders`, `add_reminder`, `snooze_reminder`, `complete_reminder`, `delete_reminder`, `get_notification_settings`, `update_notification_settings` |

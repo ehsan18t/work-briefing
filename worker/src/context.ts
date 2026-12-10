@@ -119,18 +119,15 @@ export function parseMeetingYaml(
 
     if (section === "waiting_on_others") {
       if (bullet) {
+        if (curWait && (curWait.item || curWait.owner)) out.waiting_on_others.push(curWait);
+        curWait = { owner: "", item: "", due: "" };
         const kv = /^([a-z_]+):\s*(.*)$/.exec(bullet[1] ?? "");
         if (kv) {
           const k = kv[1] ?? "";
           const v = stripQuotes(kv[2] ?? "");
-          if (k === "owner") {
-            if (curWait && (curWait.item || curWait.owner)) out.waiting_on_others.push(curWait);
-            curWait = { owner: v, item: "", due: "" };
-          } else {
-            if (!curWait) curWait = { owner: "", item: "", due: "" };
-            if (k === "item") curWait.item = v;
-            else if (k === "due" && v !== "null") curWait.due = v;
-          }
+          if (k === "owner") curWait.owner = v;
+          else if (k === "item") curWait.item = v;
+          else if (k === "due" && v !== "null") curWait.due = v;
         }
         continue;
       }

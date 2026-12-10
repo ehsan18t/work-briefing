@@ -4,17 +4,30 @@ import { test } from "node:test";
 import { type CalendarPayload, diffCalendarEvent } from "../src/calendar_sync.ts";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import { migrations } from "../src/migrations.gen.ts";
-import { inQuietHours } from "../src/notify.ts";
+import { inQuietHours, matchScheduledTime } from "../src/notify.ts";
+import { addPersonalNote, editPersonalNote, listPersonalNotes } from "../src/personal_notes.ts";
+import { dueDay } from "../src/ranking.ts";
 import {
   addReminder,
+  advanceReminderUtcIso,
   completeReminder,
   deleteReminder,
+  latestDueRecurringIso,
   listReminders,
   localDateTimeToUtcIso,
   snoozeReminder,
   updateNotificationSettings,
 } from "../src/reminders.ts";
 import { validate } from "../src/settings.ts";
+import { addTask, bulkReschedule, editTask } from "../src/tasks.ts";
+import {
+  armAiCapture,
+  consumeAiCapture,
+  disarmAiCapture,
+  isSafeHttpUrl,
+  parseTelegramCommand,
+  safeTruncateHtml,
+} from "../src/telegram.ts";
 
 function workspace(): { db: Db; sql: DatabaseSync } {
   const sql = new DatabaseSync(":memory:");
@@ -63,10 +76,20 @@ function workspace(): { db: Db; sql: DatabaseSync } {
   return { db, sql };
 }
 
-test("localDateTimeToUtcIso converts Asia/Dhaka wall clock to UTC accurately", () => {
+test("localDateTimeToUtcIso handles Asia/Dhaka, invalid dates, DST spring-forward, and dueDay negative offsets", () => {
   // Asia/Dhaka is UTC+06:00.
   assert.equal(localDateTimeToUtcIso("2026-12-10 18:30", "Asia/Dhaka"), "2026-12-10T12:30:00.000Z");
-  assert.equal(localDateTimeToUtcIso("2026-12-10T09:00:00Z", "Asia/Dhaka"), "2026-12-10T09:00:00.000Z");
+  assert.equal(localDateTimeToUtcIso("2026-12-10T09:00:00z", "Asia/Dhaka"), "2026-12-10T09:00:00.000Z");
+  // Impossible calendar date / time rejected
+  assert.throws(() => localDateTimeToUtcIso("2026-02-31 12:00", "Asia/Dhaka"));
+  assert.throws(() => localDateTimeToUtcIso("2026-12-10 25:00", "Asia/Dhaka"));
+  // DST spring-forward gap in America/New_York (2026-03-08 02:30 does not exist) must not jump backward to 01:30
+  const dstIso = localDateTimeToUtcIso("2026-03-08 02:30", "America/New_York");
+  assert.ok(Date.parse(dstIso) >= Date.parse("2026-03-08T07:00:00.000Z"));
+  // Negative UTC offsets convert accurately in dueDay
+  assert.equal(dueDay("2026-12-10T23:00:00-05:00", "Asia/Dhaka"), "2026-12-11");
+  // Midnight wrap in matchScheduledTime
+  assert.deepEqual(matchScheduledTime("00:00", "23:59", "2026-12-11"), { matched: true, dedupDay: "2026-12-10" });
 });
 
 test("inQuietHours handles overnight and daytime quiet windows", () => {
@@ -105,24 +128,39 @@ test("reminders support add, snooze, recurring completion, and delete", async ()
   const snoozed = await snoozeReminder(db, r.id, "Asia/Dhaka", { minutes: 30 });
   assert.equal(snoozed.sent_at, null);
 
-  const next = await completeReminder(db, r.id, "Asia/Dhaka");
+  const { reminder: next, alreadyHandled } = await completeReminder(db, r.id, "Asia/Dhaka");
+  assert.equal(alreadyHandled, false);
   assert.equal(next.done_at, null);
   assert.ok(next.remind_at > r.remind_at);
+
+  // Double-tap with stale remind_at is idempotent
+  const dup = await completeReminder(db, r.id, "Asia/Dhaka", r.remind_at);
+  assert.equal(dup.alreadyHandled, true);
+  assert.equal(dup.reminder.remind_at, next.remind_at);
+
+  // Late completion past midnight does not skip today's future 21:00 occurrence
+  const afterMidnight = Date.parse("2026-12-10T18:15:00Z"); // 2026-12-11 00:15 Asia/Dhaka
+  const advanced = advanceReminderUtcIso("2026-12-10T15:00:00Z", "daily", "Asia/Dhaka", afterMidnight); // 2026-12-10 21:00 -> 2026-12-11 21:00
+  assert.equal(advanced, "2026-12-11T15:00:00.000Z");
 
   assert.equal((await listReminders(db)).length, 1);
   await deleteReminder(db, r.id);
   assert.equal((await listReminders(db)).length, 0);
+
+  // Deleting R-001 must not reuse R-001
+  const r2 = await addReminder(db, "Asia/Dhaka", { title: "Second reminder", remind_at: "2026-12-12 10:00" });
+  assert.equal(r2.id, "R-002");
 });
 
 test("diffCalendarEvent detects rescheduled, cancelled, and new upcoming meetings accurately", () => {
   const nowMs = Date.parse("2026-12-10T08:00:00Z");
   const base: CalendarPayload = {
-    title: "ENS standup",
+    title: "Platform standup",
     status: "confirmed",
     start: "2026-12-10T09:30:00Z",
     end: "2026-12-10T10:00:00Z",
     my_rsvp: "accepted",
-    organizer: "Yamin",
+    organizer: "Alex",
     link: "",
     meet_link: "https://meet.google.com/abc",
     event_type: "default",
@@ -154,4 +192,93 @@ test("diffCalendarEvent detects rescheduled, cancelled, and new upcoming meeting
   // Declined and marker events are ignored
   assert.equal(diffCalendarEvent(null, { ...base, my_rsvp: "declined" }, nowMs, true), null);
   assert.equal(diffCalendarEvent(null, { ...base, event_type: "workingLocation" }, nowMs, true), null);
+});
+
+test("parseTelegramCommand and AI arm/consume gate natural-language processing", async () => {
+  assert.deepEqual(parseTelegramCommand("/ai Remind me at 6pm"), { cmd: "/ai", arg: "Remind me at 6pm" });
+  assert.deepEqual(parseTelegramCommand("/ai@my_briefing_bot"), { cmd: "/ai", arg: "" });
+  assert.deepEqual(parseTelegramCommand("/done@mybot T-042"), { cmd: "/done", arg: "T-042" });
+  assert.equal(parseTelegramCommand("just a regular message"), null);
+
+  const { db } = workspace();
+  const t0 = Date.parse("2026-12-10T09:00:00Z");
+  assert.equal(await consumeAiCapture(db, t0), false);
+
+  await armAiCapture(db, t0);
+  // Consumes once within 5 minutes
+  assert.equal(await consumeAiCapture(db, t0 + 60_000), true);
+  // Second call is disarmed
+  assert.equal(await consumeAiCapture(db, t0 + 61_000), false);
+
+  // Expired arm returns false
+  await armAiCapture(db, t0);
+  assert.equal(await consumeAiCapture(db, t0 + 6 * 60_000), false);
+
+  // Explicit cancel disarms
+  await armAiCapture(db, t0);
+  await disarmAiCapture(db);
+  assert.equal(await consumeAiCapture(db, t0 + 1_000), false);
+
+  // Safe HTML truncation and URL validation
+  assert.equal(isSafeHttpUrl("https://meet.google.com/abc-def"), true);
+  assert.equal(isSafeHttpUrl("tel:+1234567890"), false);
+  const longHtml = Array.from({ length: 120 }, (_, i) => `• <b>Item ${i}</b> <code>T-${i}</code>`).join("\n");
+  const truncated = safeTruncateHtml(longHtml, 400);
+  assert.ok(truncated.length <= 400);
+  assert.equal((truncated.match(/<b>/g) ?? []).length, (truncated.match(/<\/b>/g) ?? []).length);
+});
+
+test("append_notes/append_body preserve newlines, empty bulkReschedule ids is a no-op, and personal note search scans beyond small limit", async () => {
+  const { db } = workspace();
+  const t = await addTask(db, { title: "Check list", scope: "personal" }, "web");
+  const edited = await editTask(db, t.id, { revision: t.revision, append_notes: "Line 1\nLine 2" }, "web");
+  assert.equal(edited.notes, "Line 1\nLine 2");
+
+  const settings = validate({ user: { timezone: "UTC" } });
+  const emptyMove = await bulkReschedule(db, settings, { to_date: "2026-12-20", ids: [] }, "bot");
+  assert.equal(emptyMove.count, 0);
+
+  for (let i = 1; i <= 8; i++) {
+    await addPersonalNote(db, { title: i === 1 ? "Special medicine list" : `Note ${i}`, body: `Body ${i}` });
+  }
+  const found = await listPersonalNotes(db, { q: "medicine", limit: 3 });
+  assert.equal(found.length, 1);
+  assert.equal(found[0]?.title, "Special medicine list");
+  const editedNote = await editPersonalNote(db, found[0]?.id ?? "P-001", { append_body: "A\nB" });
+  assert.ok(editedNote.body.includes("A\nB"));
+});
+
+test("editTask preserves both my_due and user_project when due_date and project change together, and latestDueRecurringIso is O(1) across 20 years", async () => {
+  const { db, sql } = workspace();
+  const t = await addTask(db, { title: "Dual edit test", scope: "work" }, "web");
+  await editTask(db, t.id, { revision: t.revision, due_date: "2026-12-20", project: "Alpha" }, "web");
+  const raw = sql.prepare("SELECT facts_json, due_date, project FROM tasks WHERE id = ?").get(t.id) as {
+    facts_json: string;
+    due_date: string;
+    project: string;
+  };
+  const facts = JSON.parse(raw.facts_json) as Record<string, unknown>;
+  assert.equal(raw.due_date, "2026-12-20");
+  assert.equal(raw.project, "Alpha");
+  assert.equal(facts.my_due, true);
+  assert.equal(facts.user_project, 1);
+
+  // 20-year gap must resolve instantaneously in O(1) without looping
+  const nowMs = Date.parse("2026-12-10T14:00:00Z"); // 20:00 Asia/Dhaka
+  const daily = latestDueRecurringIso("2006-01-01T03:00:00Z", "daily", "Asia/Dhaka", nowMs); // 09:00 Asia/Dhaka
+  assert.equal(daily, "2026-12-10T03:00:00.000Z");
+  const weekly = latestDueRecurringIso("2006-01-02T03:00:00Z", "weekly", "Asia/Dhaka", nowMs); // Monday 09:00
+  assert.equal(weekly, "2026-12-07T03:00:00.000Z"); // Most recent Monday before Thu Dec 10
+  const monthly = latestDueRecurringIso("2006-01-31T03:00:00Z", "monthly", "Asia/Dhaka", nowMs); // 31st -> Nov 30
+  assert.equal(monthly, "2026-11-30T03:00:00.000Z");
+
+  // Monthly anchor on day 31 must never drift to 28 or return a past timestamp after Feb/Apr clamping
+  const mar29 = Date.parse("2026-03-29T12:00:00Z");
+  const nextFromJan31 = advanceReminderUtcIso("2026-01-31T09:00:00Z", "monthly", "UTC", mar29);
+  assert.equal(nextFromJan31, "2026-03-31T09:00:00.000Z");
+  assert.ok(Date.parse(nextFromJan31) > mar29);
+  const may30 = Date.parse("2026-05-30T12:00:00Z");
+  const nextFromMar31 = advanceReminderUtcIso("2026-03-31T09:00:00Z", "monthly", "UTC", may30);
+  assert.equal(nextFromMar31, "2026-05-31T09:00:00.000Z");
+  assert.ok(Date.parse(nextFromMar31) > may30);
 });

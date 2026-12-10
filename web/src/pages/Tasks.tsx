@@ -28,6 +28,9 @@ export function TasksPage() {
     if (hash === "task-search") searchInput.current?.focus({ preventScroll: true });
   }, [hash]);
   const [q, setQ] = useState(search.q ?? "");
+  useEffect(() => {
+    setQ(search.q ?? "");
+  }, [search.q]);
   const [debounced] = useDebouncedValue(q.trim(), 300);
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
   const [scopeFilter, setScopeFilter] = useState<string>("ALL");
@@ -45,24 +48,25 @@ export function TasksPage() {
   );
   // Only when the list was cut off can older tasks be missing, so then the server searches them too.
   const truncated = Boolean(all.data?.next_cursor);
+  const needsRemote = truncated && (debounced !== "" || scopeFilter !== "ALL" || priorityFilter !== "ALL");
   const remote = useQuery({
-    queryKey: ["tasks", debounced, status],
-    queryFn: () => api.tasks(debounced, status),
-    enabled: truncated && debounced !== "",
+    queryKey: ["tasks", debounced, status, scopeFilter, priorityFilter],
+    queryFn: () => api.tasks(debounced, status, 200, { scope: scopeFilter, priority: priorityFilter }),
+    enabled: needsRemote,
   });
   const shown = useMemo(() => {
     if (!local) return undefined;
     const seen = new Set(local.map((t) => t.id));
     const base =
-      remote.data && debounced && debounced === q.trim()
+      remote.data && needsRemote && debounced === q.trim()
         ? [...local, ...remote.data.tasks.filter((t) => !seen.has(t.id))]
         : local;
     let out = base;
     if (priorityFilter !== "ALL") out = out.filter((t) => (t.priority || "auto") === priorityFilter);
     if (scopeFilter !== "ALL") out = out.filter((t) => t.scope === scopeFilter);
     return out;
-  }, [local, remote.data, debounced, q, priorityFilter, scopeFilter]);
-  const searchingOlder = truncated && q.trim() !== "" && (debounced !== q.trim() || remote.isFetching);
+  }, [local, remote.data, needsRemote, debounced, q, priorityFilter, scopeFilter]);
+  const searchingOlder = needsRemote && (debounced !== q.trim() || remote.isFetching);
 
   return (
     <div className="wb-page wb-all-tasks">
@@ -135,7 +139,7 @@ export function TasksPage() {
             {shown.length} {shown.length === 1 ? "task" : "tasks"}
             {searchingOlder ? " · Searching older tasks…" : ""}
           </Text>
-          {remote.error && q.trim() !== "" && debounced === q.trim() && (
+          {remote.error && needsRemote && debounced === q.trim() && (
             <Alert color="yellow" title="Older tasks could not be searched" mb="sm">
               <Button variant="light" color="yellow" size="xs" onClick={() => remote.refetch()}>
                 Try again

@@ -238,6 +238,7 @@ def _export_doc_as_markdown(
     docs_pacer: QuotaPacer,
     file_id: str,
 ) -> str:
+    single_tab_fallback = ""
     if docs_service is not None:
         try:
             doc = execute_with_retry(
@@ -258,18 +259,26 @@ def _export_doc_as_markdown(
                         sections.append(f"# TAB: {tab_title}\n\n{rendered}")
                 if sections:
                     return "\n\n---\n\n".join(sections)
+            elif len(tabs) == 1:
+                body = (tabs[0][1].get("body") or {}).get("content") or []
+                single_tab_fallback = _render_structural_elements(body)
         except HttpError:
             pass
 
-    raw = execute_with_retry(
-        lambda: drive_service.files()
-        .export(fileId=file_id, mimeType="text/markdown")
-        .execute(),
-        pacer=drive_pacer,
-        cost=1,
-        label="drive",
-    )
-    return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    try:
+        raw = execute_with_retry(
+            lambda: drive_service.files()
+            .export(fileId=file_id, mimeType="text/markdown")
+            .execute(),
+            pacer=drive_pacer,
+            cost=1,
+            label="drive",
+        )
+        return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    except HttpError as exc:
+        if single_tab_fallback and getattr(exc.resp, "status", None) in (403, 413):
+            return single_tab_fallback
+        raise
 
 
 def _format_when(value: str) -> str:

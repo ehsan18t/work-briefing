@@ -29,6 +29,7 @@ import {
   compareSort,
   dayIn,
   daysBetween,
+  dueDay,
   localDay,
   parseIso,
   type Ranked,
@@ -236,7 +237,12 @@ function upcomingMeetings(rows: Row[], today: string, tz: string, at: number): U
       location: String(p.location || ""),
     });
   }
-  out.sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));
+  out.sort((a, b) => {
+    const am = a.all_day ? Date.parse(`${a.day}T00:00:00Z`) : parseIso(a.start);
+    const bm = b.all_day ? Date.parse(`${b.day}T00:00:00Z`) : parseIso(b.start);
+    const diff = (Number.isFinite(am) ? am : 0) - (Number.isFinite(bm) ? bm : 0);
+    return diff || a.title.localeCompare(b.title);
+  });
   return out.slice(0, 30);
 }
 
@@ -602,8 +608,7 @@ function checkDate(v: unknown, field: string): string | null {
 
 function checkText(v: unknown, field: string, max: number, required = false): string {
   if (typeof v !== "string") throw new HttpError(422, "invalid", `${field} must be text.`);
-  const s = v.replace(/\s+/g, field === "notes" ? " " : " ").trim();
-  const value = field === "notes" ? v.trim() : s;
+  const value = field === "notes" || field === "append_notes" ? v.trim() : v.replace(/\s+/g, " ").trim();
   if (required && !value) throw new HttpError(422, "invalid", `${field} cannot be empty.`);
   if (value.length > max) throw new HttpError(422, "invalid", `${field} is longer than ${max} characters.`);
   return value;
@@ -844,16 +849,14 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     args.push(planned);
     changes.planned_date = planned;
   }
+  const factPairs: string[] = [];
   if (input.due_date !== undefined) {
     if (str(row.kind) === "rsvp")
       throw new HttpError(422, "invalid", "An invite's date comes from the calendar. Plan it instead.");
     const due = checkDate(input.due_date, "due_date");
-    sets.push(
-      "due_date = ?",
-      "due_quote = ''",
-      "facts_json = json_set(COALESCE(facts_json, '{}'), '$.my_due', json('true'))",
-    );
+    sets.push("due_date = ?", "due_quote = ''");
     args.push(due);
+    factPairs.push("'$.my_due', json('true')");
     changes.due_date = due;
   }
   let nextNotes = str(row.notes);
@@ -885,7 +888,11 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     const project = checkText(input.project, "project", 80) || "General";
     sets.push("project = ?");
     args.push(project);
+    factPairs.push("'$.user_project', 1");
     changes.project = project;
+  }
+  if (factPairs.length) {
+    sets.push(`facts_json = json_set(COALESCE(NULLIF(facts_json, ''), '{}'), ${factPairs.join(", ")})`);
   }
   if (input.scope !== undefined) {
     const scope = checkScope(input.scope);
@@ -948,11 +955,11 @@ export async function setStatus(
   if (CLOSED.includes(status)) throw new HttpError(422, "invalid", `Task ${id} is already closed.`);
   const note = outcome === undefined ? "" : checkText(outcome, "outcome", 300);
 
-  // Completing a recurring task advances its date(s) and resets checklist items instead of closing it permanently.
+  // Completing a recurring task advances its date(s), resets status to open, and resets checklist items.
   const repeat = normRepeat(row.repeat_rule);
   if (action === "complete" && repeat) {
     const today = dayIn(Date.now(), tz);
-    const curDue = row.due_date === null ? null : str(row.due_date).slice(0, 10) || null;
+    const curDue = row.due_date === null ? null : dueDay(str(row.due_date), tz) || null;
     const curPlan = row.planned_date === null ? null : str(row.planned_date).slice(0, 10) || null;
     const nextDue = curDue ? nextRecurrenceDate(curDue, repeat, today) : null;
     const nextPlan = curPlan
@@ -961,7 +968,7 @@ export async function setStatus(
         ? null
         : nextRecurrenceDate(today, repeat, today);
     const resetNotes = resetChecklist(str(row.notes));
-    const sets = ["due_date = ?", "planned_date = ?", "notes = ?", "last_activity = ?"];
+    const sets = ["status = 'open'", "due_date = ?", "planned_date = ?", "notes = ?", "last_activity = ?"];
     const args: (string | number | null)[] = [nextDue, nextPlan, resetNotes, now()];
     if (note) {
       sets.push("outcome = ?");
@@ -1012,7 +1019,9 @@ export async function bulkReschedule(
   const b = await brief(ws, settings);
   let pool = Object.values(b.tiers).flat();
 
-  if (Array.isArray(input.ids) && input.ids.length) {
+  if (input.ids !== undefined) {
+    if (!Array.isArray(input.ids)) throw new HttpError(422, "invalid", "ids must be a list of task IDs.");
+    if (!input.ids.length) return { moved: [], count: 0, to_date: toDate };
     const idSet = new Set(input.ids.map((x) => String(x).toUpperCase()));
     pool = pool.filter((t) => idSet.has(t.id));
   } else {
@@ -1025,7 +1034,7 @@ export async function bulkReschedule(
       if (scope === "personal" && t.scope !== "personal") return false;
       if (t.tier !== "today" && t.tier !== "now") return false;
       if ((PRIORITY_RANK[t.priority] ?? 2) > maxRank) return false;
-      if (!includeDue && t.due_date && t.due_date.slice(0, 10) < toDate) return false;
+      if (!includeDue && t.due_date && dueDay(t.due_date, settings.user.timezone) < toDate) return false;
       return true;
     });
   }

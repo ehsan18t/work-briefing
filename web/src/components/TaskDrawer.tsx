@@ -72,13 +72,19 @@ function TaskChecklist({ task }: { task: TaskView }) {
   const items = parseChecklist(task.notes);
   const mutate = useMutation({
     mutationFn: (patch: TaskPatch) => api.editTask(task.id, patch),
-    onSuccess: ({ task: saved }) => {
+    onSuccess: ({ task: saved }, vars) => {
+      if (vars.add_checklist_items?.length) setNewItem("");
       qc.setQueryData<TaskDetail>(["task", task.id], (detail) => detail && { ...detail, task: saved });
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["task", task.id] });
+      qc.invalidateQueries({ queryKey: ["context"] });
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
+    onError: (err: Error) => {
+      qc.invalidateQueries({ queryKey: ["task", task.id] });
+      qc.invalidateQueries({ queryKey: ["brief"] });
+      notifications.show({ color: "red", title: "Not saved", message: err.message });
+    },
   });
 
   return (
@@ -116,7 +122,6 @@ function TaskChecklist({ task }: { task: TaskView }) {
           e.preventDefault();
           const val = newItem.trim();
           if (!val || mutate.isPending) return;
-          setNewItem("");
           mutate.mutate({ revision: task.revision, add_checklist_items: [val] });
         }}
       >

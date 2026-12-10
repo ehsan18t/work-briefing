@@ -1,12 +1,16 @@
-// Telegram Bot API client, webhook handler, inline callbacks, and Gemini 3.5 Flash Lite parser.
+// Telegram Bot API client, verified private-chat linking, webhook handler, inline callbacks,
+// and command-gated Gemini 3.5 Flash Lite text/voice parser.
 
 import { parseChecklist } from "../../shared/checklist.ts";
-import type { TelegramConnection } from "../../shared/types.ts";
+import type { Settings, TelegramConnection } from "../../shared/types.ts";
 import { getContext } from "./context.ts";
-import { type Db, str } from "./db.ts";
+import { same, secret, sha256 } from "./crypto.ts";
+import { type Db, DbError, str } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 import { addPersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
+import { dueDay } from "./ranking.ts";
 import {
+  addCalendarDays,
   addReminder,
   completeReminder,
   formatLocalTime,
@@ -21,11 +25,40 @@ import { control, now, toUser, type User, workspace } from "./users.ts";
 
 const TG_API = "https://api.telegram.org";
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
+const AI_ARM_KEY = "tg:ai_armed";
+const AI_ARM_TTL_MS = 5 * 60_000;
+const LINK_TOKEN_TTL_MS = 15 * 60_000;
+const MAX_VOICE_BYTES = 2 * 1024 * 1024; // 2 MB keeps base64 encoding well under Workers 10 ms CPU limit
 
 export type InlineButton = { text: string; callback_data?: string; url?: string };
 
+let cachedBotUsername: string | null = null;
+
 export function escHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function isSafeHttpUrl(url: string): boolean {
+  return /^https?:\/\/\S+$/i.test(url.trim());
+}
+
+/** Truncates Telegram HTML safely on line boundaries so tags are never split mid-tag. */
+export function safeTruncateHtml(html: string, maxLen = 3900): string {
+  if (html.length <= maxLen) return html;
+  const lines = html.split("\n");
+  const out: string[] = [];
+  let len = 0;
+  for (const line of lines) {
+    const add = (out.length ? 1 : 0) + line.length;
+    if (len + add > maxLen - 20) break;
+    out.push(line);
+    len += add;
+  }
+  if (!out.length) {
+    // Strip tags before slicing a single gigantic line.
+    return `${escHtml(html.replace(/<[^>]*>/g, "").slice(0, maxLen - 20))}\n...`;
+  }
+  return `${out.join("\n")}\n...`;
 }
 
 async function tgCall(env: Env, method: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -43,18 +76,61 @@ async function tgCall(env: Env, method: string, payload: Record<string, unknown>
   return data;
 }
 
-export async function sendTelegram(env: Env, chatId: string, html: string, buttons?: InlineButton[][]): Promise<void> {
-  await tgCall(env, "sendMessage", {
-    chat_id: chatId,
-    text: html.slice(0, 4000),
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
-    ...(buttons?.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
-  });
+async function botUsername(env: Env): Promise<string> {
+  if (cachedBotUsername) return cachedBotUsername;
+  if (!env.TELEGRAM_BOT_TOKEN?.trim()) return "";
+  try {
+    const data = await tgCall(env, "getMe", {});
+    const result = data.result as Record<string, unknown> | undefined;
+    const uname = String(result?.username ?? "").trim();
+    if (uname) cachedBotUsername = uname;
+    return uname;
+  } catch {
+    return "";
+  }
 }
 
-export async function getTelegramConnection(ws: Db, env: Env): Promise<TelegramConnection> {
-  const row = await ws.one("SELECT chat_id, username, first_name, linked_at FROM telegram_connection WHERE id = 1");
+export async function sendTelegram(env: Env, chatId: string, html: string, buttons?: InlineButton[][]): Promise<void> {
+  const safeButtons = buttons
+    ?.map((row) =>
+      row.filter((b) => {
+        if (b.url !== undefined) return isSafeHttpUrl(b.url);
+        return Boolean(b.callback_data);
+      }),
+    )
+    .filter((row) => row.length > 0);
+  const text = safeTruncateHtml(html, 3900);
+  const replyMarkup = safeButtons?.length ? { reply_markup: { inline_keyboard: safeButtons } } : {};
+  try {
+    await tgCall(env, "sendMessage", {
+      chat_id: chatId,
+      text,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      ...replyMarkup,
+    });
+  } catch (err) {
+    // Fallback to plain text if Telegram rejects malformed HTML entities.
+    if (err instanceof HttpError && /can't parse entities|parse_mode/i.test(err.message)) {
+      const plain = text.replace(/<[^>]*>/g, "").slice(0, 3900);
+      await tgCall(env, "sendMessage", {
+        chat_id: chatId,
+        text: plain,
+        disable_web_page_preview: true,
+        ...replyMarkup,
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function getTelegramConnection(env: Env, userId: string): Promise<TelegramConnection> {
+  // Control DB telegram_links is the single source of truth used by both cron and webhooks.
+  const row = await control(env).one(
+    "SELECT chat_id, username, first_name, linked_at FROM telegram_links WHERE user_id = ?",
+    [userId],
+  );
   return {
     connected: Boolean(row),
     chat_id: row ? str(row.chat_id) : "",
@@ -65,69 +141,157 @@ export async function getTelegramConnection(ws: Db, env: Env): Promise<TelegramC
   };
 }
 
-export async function saveTelegramConnection(
-  ws: Db,
-  chatId: string,
-  username = "",
-  firstName = "",
-): Promise<TelegramConnection> {
+/** Creates a short-lived one-time verification token so only the owner of the Telegram chat can bind their account. */
+export async function createTelegramLinkToken(
+  env: Env,
+  user: User,
+): Promise<{ token: string; command: string; deep_link: string; expires_at: string }> {
+  if (!env.TELEGRAM_BOT_TOKEN?.trim()) {
+    throw new HttpError(503, "telegram_not_configured", "TELEGRAM_BOT_TOKEN is not set on the Worker.");
+  }
+  const token = secret("wbtg", 18);
+  const hash = await sha256(token);
   const at = now();
-  await ws.run(
-    `INSERT INTO telegram_connection (id, chat_id, username, first_name, linked_at)
-     VALUES (1, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET chat_id = excluded.chat_id, username = excluded.username,
-       first_name = excluded.first_name, linked_at = excluded.linked_at`,
-    [chatId, username, firstName, at],
+  const expiresAt = new Date(Date.now() + LINK_TOKEN_TTL_MS).toISOString();
+  const ctl = control(env);
+  await ctl.many([
+    { sql: "DELETE FROM telegram_link_tokens WHERE expires_at <= ? OR user_id = ?", args: [at, user.id] },
+    {
+      sql: "INSERT INTO telegram_link_tokens (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+      args: [hash, user.id, expiresAt],
+    },
+  ]);
+  const uname = await botUsername(env);
+  return {
+    token,
+    command: `/start ${token}`,
+    deep_link: uname ? `https://t.me/${uname}?start=${encodeURIComponent(token)}` : "",
+    expires_at: expiresAt,
+  };
+}
+
+async function consumeLinkToken(
+  env: Env,
+  token: string,
+  chatId: string,
+  telegramUserId: string,
+  username: string,
+  firstName: string,
+): Promise<{ ok: true; user: User } | { ok: false; message: string }> {
+  const hash = await sha256(token);
+  const ctl = control(env);
+  const at = now();
+  const tokenRow = await ctl.one(
+    "DELETE FROM telegram_link_tokens WHERE token_hash = ? AND expires_at > ? RETURNING user_id",
+    [hash, at],
   );
-  return { connected: true, chat_id: chatId, username, first_name: firstName, linked_at: at, bot_configured: true };
+  if (!tokenRow) {
+    return {
+      ok: false,
+      message:
+        "That link code is invalid or expired. Generate a fresh code in Work Briefing Settings -> Notifications.",
+    };
+  }
+  const userId = str(tokenRow.user_id);
+  const userRow = await ctl.one("SELECT * FROM users WHERE id = ?", [userId]);
+  if (!userRow) return { ok: false, message: "Account not found." };
+  const user = toUser(userRow);
+
+  try {
+    await ctl.tx(
+      [
+        { sql: "DELETE FROM telegram_links WHERE user_id = ?", args: [userId] },
+        {
+          sql: `INSERT INTO telegram_links (chat_id, user_id, telegram_user_id, username, first_name, linked_at)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [chatId, userId, telegramUserId, username, firstName, at],
+        },
+      ],
+      { sql: "NOT EXISTS (SELECT 1 FROM telegram_links WHERE chat_id = ? AND user_id <> ?)", args: [chatId, userId] },
+    );
+  } catch (err) {
+    if (err instanceof DbError && err.guard) {
+      return {
+        ok: false,
+        message: "This Telegram chat is already linked to another Work Briefing account. Disconnect it there first.",
+      };
+    }
+    throw err;
+  }
+  const ws = workspace(env, user);
+  await ws
+    .run(
+      `INSERT INTO telegram_connection (id, chat_id, username, first_name, linked_at)
+       VALUES (1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET chat_id = excluded.chat_id, username = excluded.username,
+         first_name = excluded.first_name, linked_at = excluded.linked_at`,
+      [chatId, username, firstName, at],
+    )
+    .catch(() => undefined);
+  return { ok: true, user };
 }
 
-export async function disconnectTelegram(ws: Db): Promise<void> {
-  await ws.run("DELETE FROM telegram_connection WHERE id = 1");
+export async function disconnectTelegram(env: Env, ws: Db, userId: string): Promise<void> {
+  await control(env).tx([
+    { sql: "DELETE FROM telegram_links WHERE user_id = ?", args: [userId] },
+    { sql: "DELETE FROM telegram_link_tokens WHERE user_id = ?", args: [userId] },
+  ]);
+  await ws.run("DELETE FROM telegram_connection WHERE id = 1").catch(() => undefined);
 }
 
-export async function sendTestTelegram(ws: Db, env: Env): Promise<void> {
-  const conn = await getTelegramConnection(ws, env);
+export async function sendTestTelegram(env: Env, userId: string): Promise<void> {
+  const conn = await getTelegramConnection(env, userId);
   if (!conn.connected) throw new HttpError(422, "not_connected", "Telegram is not linked yet.");
   await sendTelegram(
     env,
     conn.chat_id,
-    "<b>Work Briefing connected.</b>\nNotifications, reminders, and voice/text capture are ready.",
+    "<b>Work Briefing connected.</b>\nMeeting alerts, reminders, and /ai capture are ready.",
   );
 }
 
-/** Finds which user owns this Telegram chat_id (or auto-links if the user is the primary account). */
-async function userForChat(env: Env, chatId: string): Promise<{ user: User; ws: Db } | null> {
-  const users = (await control(env).all("SELECT * FROM users")).map(toUser);
-  for (const user of users) {
-    const ws = workspace(env, user);
-    const row = await ws.one("SELECT chat_id FROM telegram_connection WHERE id = 1");
-    if (row && str(row.chat_id) === chatId) return { user, ws };
-  }
-  return null;
+/** O(1) lookup of the user who owns this verified private Telegram chat. */
+async function userForChat(env: Env, chatId: string, fromUserId: string): Promise<{ user: User; ws: Db } | null> {
+  const row = await control(env).one(
+    `SELECT u.*, l.telegram_user_id FROM telegram_links l
+     JOIN users u ON u.id = l.user_id
+     WHERE l.chat_id = ?`,
+    [chatId],
+  );
+  if (!row) return null;
+  const boundUid = str(row.telegram_user_id);
+  if (boundUid && fromUserId && boundUid !== fromUserId) return null;
+  const user = toUser(row);
+  return { user, ws: workspace(env, user) };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
+  const parts: string[] = [];
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunk)));
   }
-  return btoa(binary);
+  return btoa(parts.join(""));
 }
 
 async function downloadTelegramAudio(env: Env, fileId: string): Promise<{ base64: string; mimeType: string } | null> {
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
   if (!token) return null;
   const info = await tgCall(env, "getFile", { file_id: fileId });
-  const filePath = String((info.result as Record<string, unknown> | undefined)?.file_path ?? "");
-  if (!filePath) return null;
-  const fileRes = await fetch(`${TG_API}/file/bot${token}/${filePath}`);
-  if (!fileRes.ok) return null;
-  const buf = new Uint8Array(await fileRes.arrayBuffer());
-  // Cap audio at 8 MB to stay well inside Worker memory limits.
-  if (buf.byteLength > 8_000_000) return null;
-  const mimeType = filePath.endsWith(".mp3") ? "audio/mpeg" : filePath.endsWith(".m4a") ? "audio/mp4" : "audio/ogg";
+  const result = info.result as Record<string, unknown> | undefined;
+  const filePath = String(result?.file_path ?? "");
+  const fileSize = Number(result?.file_size ?? 0);
+  if (!filePath || fileSize > MAX_VOICE_BYTES) return null;
+  const res = await fetch(`${TG_API}/file/bot${token}/${filePath}`);
+  if (!res.ok) return null;
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > MAX_VOICE_BYTES) return null;
+  const mimeType = filePath.endsWith(".mp3")
+    ? "audio/mpeg"
+    : filePath.endsWith(".m4a")
+      ? "audio/mp4"
+      : filePath.endsWith(".wav")
+        ? "audio/wav"
+        : "audio/ogg";
   return { base64: bytesToBase64(buf), mimeType };
 }
 
@@ -138,126 +302,131 @@ type ParsedIntent = {
     | "update_list"
     | "complete_task"
     | "reschedule_today"
-    | "update_notifications"
     | "get_brief"
     | "get_personal"
     | "get_reminders"
     | "get_context"
     | "search"
-    | "reply";
-  reply?: string;
+    | "update_notifications"
+    | "chat";
   title?: string;
   scope?: "work" | "personal";
   priority?: "urgent" | "high" | "medium" | "low" | "";
   due_date?: string | null;
   planned_date?: string | null;
+  remind_at?: string;
   repeat_rule?: "daily" | "weekdays" | "weekly" | "monthly" | "";
   notes?: string;
   checklist_items?: string[];
-  remind_at?: string;
+  toggle_items?: { item: string; checked?: boolean }[];
   target_id?: string;
-  toggle_items?: { item: string | number; checked?: boolean }[];
   query?: string;
   to_date?: string;
-  max_priority?: "low" | "medium" | "high" | "urgent";
+  max_priority?: "urgent" | "high" | "medium" | "low";
   notification_patch?: Record<string, unknown>;
+  reply?: string;
 };
+
+function cleanDateField(v: string | null | undefined): string | null {
+  if (!v) return null;
+  const s = v.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+function extractGeminiJson(data: Record<string, unknown>): ParsedIntent | null {
+  const candidates = data.candidates as { content?: { parts?: { text?: string; thought?: boolean }[] } }[] | undefined;
+  const parts = candidates?.[0]?.content?.parts ?? [];
+  // Prefer the last non-thought text part so thinking models never break JSON parsing.
+  const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === "string" && p.text.trim());
+  let raw = textPart?.text?.trim() ?? "";
+  if (!raw) return null;
+  raw = raw
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const obj = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (!obj || typeof obj !== "object") return null;
+    return obj as ParsedIntent;
+  } catch {
+    return null;
+  }
+}
 
 async function parseWithGemini(
   env: Env,
   ws: Db,
   tz: string,
   text: string,
-  audio?: { base64: string; mimeType: string } | null,
+  audio: { base64: string; mimeType: string } | null,
 ): Promise<ParsedIntent | null> {
   const apiKey = env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const nowMs = Date.now();
-  const lp = localParts(nowMs, tz);
   const [personalNotes, recentTasks] = await Promise.all([
-    listPersonalNotes(ws, { limit: 25 }),
+    listPersonalNotes(ws, { limit: 20 }),
     ws.all(
-      "SELECT id, title, scope, priority, due_date FROM tasks WHERE status IN ('open', 'in_progress', 'waiting') ORDER BY updated_at DESC LIMIT 30",
+      "SELECT id, title, scope, status FROM tasks WHERE status NOT IN ('completed', 'cancelled') ORDER BY updated_at DESC LIMIT 20",
     ),
   ]);
+  const lp = localParts(Date.now(), tz);
+  const notesHint = personalNotes.map((n) => `${n.id}: ${n.title}`).join("; ") || "none";
+  const tasksHint =
+    recentTasks.map((t) => `${str(t.id)} (${str(t.scope) || "work"}): ${str(t.title)}`).join("; ") || "none";
 
-  const contextLines = [
-    `Current local date/time: ${lp.day} ${lp.hhmm} (${tz}).`,
-    `Open tasks (ID: [scope] title):`,
-    ...recentTasks.map((t) => `- ${str(t.id)}: [${str(t.scope) || "work"}] ${str(t.title)}`),
-    `Personal lists/notes (ID: title):`,
-    ...personalNotes.map((n) => `- ${n.id}: ${n.title}`),
+  const systemPrompt = [
+    "You are the command parser for Work Briefing, a personal & work assistant.",
+    `Current local date & time: ${lp.day} ${lp.hhmm} (${tz}).`,
+    `Existing personal lists (P-xxx): ${notesHint}.`,
+    `Recent open tasks (T-xxx): ${tasksHint}.`,
+    "Convert the user's message or voice note into ONE JSON object with `action` and relevant fields.",
+    "Actions:",
+    "- add_task: new work or personal task (title, scope='personal'|'work', priority='urgent'|'high'|'medium'|'low'|'', due_date='YYYY-MM-DD'|null, planned_date='YYYY-MM-DD'|null, repeat_rule='daily'|'weekdays'|'weekly'|'monthly'|'', checklist_items=[...], notes, optional remind_at='YYYY-MM-DD HH:MM'). Infer priority from urgency words ('today'/'urgent'/'ASAP' -> urgent/high, 'within 3 days' -> medium/high).",
+    "- add_reminder: timed reminder at a specific clock time (title, remind_at='YYYY-MM-DD HH:MM' in user local time, repeat_rule, optional target_id for linked task).",
+    "- update_list: add or check off items on an existing personal list (P-xxx) or task (T-xxx), or create a new list if none matches (target_id, title, checklist_items, toggle_items=[{item, checked}], notes).",
+    "- complete_task: mark a task done (target_id).",
+    "- reschedule_today: move today's tasks to another date (to_date='YYYY-MM-DD', max_priority='medium'|'low'|'high').",
+    "- get_brief: user asks for today's focus/brief/meetings.",
+    "- get_personal: user asks for personal tasks/lists.",
+    "- get_reminders: user asks for upcoming reminders.",
+    "- get_context: user asks about a person, project, meeting, or what they promised (query).",
+    "- search: user asks to look up items like medicines/shopping/specific tasks (query).",
+    "- update_notifications: user wants to change reminder times or toggle alerts (notification_patch with keys from: enabled, meeting_reminders, meeting_minutes_before, meeting_context_on_first, calendar_change_alerts, morning_digest, morning_time, midday_nudge, midday_time, evening_checkin, evening_time, quiet_start, quiet_end).",
+    "- chat: fallback brief answer if nothing above applies (reply).",
+    "Return ONLY valid JSON. Never include markdown fences or extra text.",
   ].join("\n");
 
-  const systemPrompt = `You parse the user's short Telegram message or voice note into ONE JSON object to act on their Work & Personal Briefing workspace.
-Return ONLY valid JSON with no markdown fences or extra text.
+  const parts: Record<string, unknown>[] = [];
+  if (audio) parts.push({ inline_data: { mime_type: audio.mimeType, data: audio.base64 } });
+  parts.push({
+    text: text
+      ? `User message: ${text}`
+      : "Listen to the voice note carefully and extract the exact user intent as JSON.",
+  });
 
-Actions:
-1. "add_task": create a work or personal task (errands, shopping, medicines, family, bills -> scope="personal"; job/PR/Jira/client -> scope="work").
-   Fields: title, scope ("work"|"personal"), priority ("urgent"|"high"|"medium"|"low"|""), due_date ("YYYY-MM-DD"|null), planned_date ("YYYY-MM-DD"|null), repeat_rule ("daily"|"weekdays"|"weekly"|"monthly"|""), notes, checklist_items (string[]), remind_at ("YYYY-MM-DD HH:MM" local time, optional if they asked for a timed reminder too!).
-2. "add_reminder": standalone timed reminder without creating a full task (e.g. "remind me at 6pm to call mom").
-   Fields: title, remind_at ("YYYY-MM-DD HH:MM" local time), repeat_rule, notes, target_id (optional T-xxx if linked to an existing task).
-3. "update_list": add or check/uncheck items on an existing personal list (P-xxx) or task (T-xxx), OR create a new personal list if no match exists (omit target_id to create P-xxx).
-   Fields: target_id ("P-xxx" or "T-xxx", optional), title (if creating new), checklist_items (string[] to append), toggle_items ([{"item": "text", "checked": true}]), notes (optional text to append).
-4. "complete_task": mark a task done. Fields: target_id ("T-xxx").
-5. "reschedule_today": roll unfinished tasks to another date. Fields: to_date ("YYYY-MM-DD"), max_priority ("low"|"medium"|"high"|"urgent").
-6. "update_notifications": change notification settings (e.g. "add a 5 minute meeting reminder", "set evening check-in to 7:30pm").
-   Fields: notification_patch (subset of: enabled, meeting_reminders, meeting_minutes_before (int[]), meeting_context_on_first, morning_digest, morning_time ("HH:MM"), morning_weekdays_only, midday_nudge, midday_time ("HH:MM"), evening_checkin, evening_time ("HH:MM"), quiet_start ("HH:MM"), quiet_end ("HH:MM")).
-7. "get_brief": user asks what they need to do today / their schedule / focus.
-8. "get_personal": user asks for personal tasks or personal lists.
-9. "get_reminders": user asks what reminders are set.
-10. "get_context": user asks what they promised someone, what was decided, or context on a person/project/meeting. Fields: query.
-11. "search": user asks about a specific list or item (e.g. "show me the medicines I need to buy"). Fields: query.
-12. "reply": if unclear, reply briefly asking to clarify. Fields: reply.
-
-Rules:
-- Resolve relative dates ("today", "tomorrow", "within 3 days", "in 30 minutes", "at 6pm") using the current local date/time above.
-- If the user says "add X to my medicine list" and an existing P-xxx or T-xxx matches, ALWAYS use "update_list" with that target_id instead of creating a duplicate!
-- Infer priority sensibly: ASAP/today urgent -> "urgent" or "high"; tomorrow/within 2-3 days -> "high" or "medium"; low-stakes/whenever -> "low".
-- Never use em-dashes in any text.
-
-Workspace context:
-${contextLines}`;
-
-  const parts: Record<string, unknown>[] = [{ text: systemPrompt }];
-  if (audio) {
-    parts.push({ inline_data: { mime_type: audio.mimeType, data: audio.base64 } });
-    parts.push({ text: text ? `User caption: ${text}` : "Listen to the voice note and return the JSON action." });
-  } else {
-    parts.push({ text: `User message: ${text}` });
-  }
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.1,
-          maxOutputTokens: 600,
-        },
-      }),
-    },
-  );
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: "user", parts }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+    }),
+  });
   if (!res.ok) return null;
-  const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
-  };
-  const raw = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as ParsedIntent;
-  } catch {
-    return null;
-  }
+  const data = (await res.json()) as Record<string, unknown>;
+  return extractGeminiJson(data);
 }
 
-export async function formatTodayBriefHtml(ws: Db, tz: string, heading = "Today's Focus"): Promise<string> {
-  const { settings } = await loadSettings(ws);
+export async function formatTodayBriefHtml(
+  ws: Db,
+  tz: string,
+  heading = "Today's Focus",
+  preloadedSettings?: Settings,
+): Promise<string> {
+  const settings = preloadedSettings ?? (await loadSettings(ws)).settings;
   const b = await brief(ws, settings);
   const allOpen = Object.values(b.tiers).flat();
   const focusNow = [
@@ -272,7 +441,7 @@ export async function formatTodayBriefHtml(ws: Db, tz: string, heading = "Today'
       !focusNow.some((x) => x.id === t.id) &&
       (t.priority === "urgent" ||
         t.priority === "high" ||
-        t.due_date?.slice(0, 10) === b.today ||
+        (t.due_date ? dueDay(t.due_date, tz) === b.today : false) ||
         t.planned_date === b.today),
   );
   const todaysMeetings = b.upcoming_meetings.filter((m) => m.day === b.today);
@@ -319,8 +488,7 @@ export async function formatTodayBriefHtml(ws: Db, tz: string, heading = "Today'
   return lines.join("\n");
 }
 
-async function formatPersonalHtml(ws: Db): Promise<string> {
-  const { settings } = await loadSettings(ws);
+async function formatPersonalHtml(ws: Db, settings: Settings): Promise<string> {
   const b = await brief(ws, settings);
   const personalTasks = Object.values(b.tiers)
     .flat()
@@ -331,7 +499,7 @@ async function formatPersonalHtml(ws: Db): Promise<string> {
     for (const t of personalTasks.slice(0, 12)) {
       const meta = [
         t.priority,
-        t.due_date ? `due ${t.due_date.slice(0, 10)}` : "",
+        t.due_date ? `due ${dueDay(t.due_date, settings.user.timezone)}` : "",
         t.checklist.total ? `${t.checklist.done}/${t.checklist.total}` : "",
       ]
         .filter(Boolean)
@@ -369,8 +537,7 @@ async function formatRemindersHtml(ws: Db, tz: string): Promise<string> {
   return lines.join("\n");
 }
 
-async function formatContextHtml(ws: Db, query: string): Promise<string> {
-  const { settings } = await loadSettings(ws);
+async function formatContextHtml(ws: Db, settings: Settings, query: string): Promise<string> {
   const ctx = await getContext(ws, settings, { query });
   const lines = [`<b>Context: ${escHtml(query)}</b>`];
   if (ctx.open_tasks.length) {
@@ -390,13 +557,13 @@ async function formatContextHtml(ws: Db, query: string): Promise<string> {
     lines.push("\n<b>Recent meetings</b>");
     for (const m of ctx.meetings.slice(0, 3)) {
       lines.push(`• <b>${escHtml(m.title)}</b> (${escHtml(m.date)})`);
-      if (m.summary) lines.push(`  ${escHtml(m.summary.slice(0, 220))}`);
-      for (const dec of m.decisions.slice(0, 2)) lines.push(`  Decision: ${escHtml(dec)}`);
+      if (m.decisions.length) lines.push(`  Decision: ${escHtml(m.decisions[0] ?? "")}`);
+      else if (m.summary) lines.push(`  ${escHtml(m.summary.slice(0, 140))}`);
     }
   }
   if (ctx.personal_notes.length) {
     lines.push("\n<b>Personal lists</b>");
-    for (const n of ctx.personal_notes.slice(0, 3)) {
+    for (const n of ctx.personal_notes.slice(0, 4)) {
       lines.push(`• <b>${escHtml(n.title)}</b> <code>${n.id}</code>`);
       for (const it of parseChecklist(n.body).slice(0, 8)) {
         lines.push(`  ${it.checked ? "☑" : "☐"} ${escHtml(it.text)}`);
@@ -407,8 +574,7 @@ async function formatContextHtml(ws: Db, query: string): Promise<string> {
   return lines.join("\n");
 }
 
-async function formatSearchHtml(ws: Db, query: string): Promise<string> {
-  const { settings } = await loadSettings(ws);
+async function formatSearchHtml(ws: Db, settings: Settings, query: string): Promise<string> {
   const [tasksRes, notes] = await Promise.all([
     search(ws, settings, { q: query, status: "active", limit: 8 }),
     listPersonalNotes(ws, { q: query, limit: 6 }),
@@ -432,16 +598,16 @@ async function formatSearchHtml(ws: Db, query: string): Promise<string> {
       lines.push(escHtml(t.notes.slice(0, 260)));
     }
   }
-  if (lines.length === 1) return formatContextHtml(ws, query);
+  if (lines.length === 1) return formatContextHtml(ws, settings, query);
   return lines.join("\n");
 }
 
 async function executeIntent(
   ws: Db,
-  tz: string,
+  settings: Settings,
   intent: ParsedIntent,
 ): Promise<{ html: string; buttons?: InlineButton[][] }> {
-  const { settings } = await loadSettings(ws);
+  const tz = settings.user.timezone;
   switch (intent.action) {
     case "add_task": {
       const title = (intent.title ?? "").trim();
@@ -452,8 +618,8 @@ async function executeIntent(
           title,
           scope: intent.scope ?? "personal",
           priority: intent.priority ?? "",
-          due_date: intent.due_date ?? null,
-          planned_date: intent.planned_date ?? null,
+          due_date: cleanDateField(intent.due_date),
+          planned_date: cleanDateField(intent.planned_date),
           repeat_rule: intent.repeat_rule ?? "",
           notes: intent.notes ?? "",
           ...(intent.checklist_items?.length ? { checklist_items: intent.checklist_items } : {}),
@@ -477,7 +643,7 @@ async function executeIntent(
       const meta = [
         task.scope === "personal" ? "Personal" : "Work",
         task.priority || "auto",
-        task.due_date ? `due ${task.due_date.slice(0, 10)}` : "",
+        task.due_date ? `due ${dueDay(task.due_date, tz)}` : "",
         task.checklist.total ? `${task.checklist.total} items` : "",
       ]
         .filter(Boolean)
@@ -503,7 +669,7 @@ async function executeIntent(
     }
     case "update_list": {
       const tid = (intent.target_id ?? "").toUpperCase();
-      if (/^P-\d+$/.test(tid)) {
+      if (/^P-\d{1,6}$/.test(tid)) {
         const updated = await editPersonalNote(ws, tid, {
           ...(intent.checklist_items?.length ? { add_items: intent.checklist_items } : {}),
           ...(intent.toggle_items?.length ? { toggle_items: intent.toggle_items } : {}),
@@ -516,7 +682,7 @@ async function executeIntent(
           html: `Updated <b>${escHtml(updated.title)}</b> <code>${updated.id}</code> (${updated.checklist.done}/${updated.checklist.total})\n${items}`,
         };
       }
-      if (/^T-\d+$/.test(tid)) {
+      if (/^[TFLW]-\d{1,6}$/.test(tid)) {
         const row = await ws.one("SELECT revision FROM tasks WHERE id = ?", [tid]);
         if (!row) return { html: `Task ${tid} was not found.` };
         const updated = await editTask(
@@ -545,15 +711,16 @@ async function executeIntent(
       };
     }
     case "complete_task": {
-      const tid = (intent.target_id ?? "").toUpperCase();
-      if (!/^T-\d+$/.test(tid)) return { html: "Tell me which task ID (for example T-064) to mark done." };
+      const tid = (intent.target_id ?? "").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
+      if (!/^[TFLW]-\d{1,6}$/.test(tid)) return { html: "Tell me which task ID (for example T-064) to mark done." };
       const row = await ws.one("SELECT revision FROM tasks WHERE id = ?", [tid]);
       if (!row) return { html: `Task ${tid} was not found.` };
       const done = await setStatus(ws, tid, Number(row.revision) || 1, "complete", "bot", undefined, tz);
       return { html: `Done: <b>${escHtml(done.title)}</b> <code>${done.id}</code>` };
     }
     case "reschedule_today": {
-      const toDate = intent.to_date ?? new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const localToday = localParts(Date.now(), tz).day;
+      const toDate = cleanDateField(intent.to_date) ?? addCalendarDays(localToday, 1);
       const res = await bulkReschedule(
         ws,
         settings,
@@ -575,51 +742,89 @@ async function executeIntent(
       };
     }
     case "get_brief":
-      return { html: await formatTodayBriefHtml(ws, tz) };
+      return { html: await formatTodayBriefHtml(ws, tz, "Today's Focus", settings) };
     case "get_personal":
-      return { html: await formatPersonalHtml(ws) };
+      return { html: await formatPersonalHtml(ws, settings) };
     case "get_reminders":
       return { html: await formatRemindersHtml(ws, tz) };
     case "get_context":
-      return { html: await formatContextHtml(ws, intent.query ?? "") };
+      return { html: await formatContextHtml(ws, settings, intent.query ?? "") };
     case "search":
-      return { html: await formatSearchHtml(ws, intent.query ?? "") };
+      return { html: await formatSearchHtml(ws, settings, intent.query ?? "") };
     default:
-      return { html: escHtml(intent.reply || "Got it. Try /today, /personal, /reminders, or send a voice note.") };
+      return { html: escHtml(intent.reply || "Got it. Try /today, /personal, /reminders, or /ai <message>.") };
   }
 }
 
-async function handleCallback(env: Env, cb: Record<string, unknown>): Promise<void> {
+async function claimUpdateDedup(ws: Db, updateId: unknown): Promise<boolean> {
+  if (typeof updateId !== "number" || !Number.isFinite(updateId)) return true;
+  const rows = await ws.all(
+    "INSERT OR IGNORE INTO notification_log (dedup_key, sent_at) VALUES (?, ?) RETURNING dedup_key",
+    [`tgupd:${updateId}`, now()],
+  );
+  return rows.length > 0;
+}
+
+async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: unknown): Promise<void> {
   const cbId = String(cb.id ?? "");
   const data = String(cb.data ?? "");
   const msg = cb.message as Record<string, unknown> | undefined;
-  const chatId = String((msg?.chat as Record<string, unknown> | undefined)?.id ?? "");
+  const chat = msg?.chat as Record<string, unknown> | undefined;
+  const from = cb.from as Record<string, unknown> | undefined;
+  const chatId = String(chat?.id ?? "");
+  const chatType = String(chat?.type ?? "");
+  const fromId = String(from?.id ?? "");
   const messageId = msg?.message_id;
   if (!chatId || !data) return;
 
-  const found = await userForChat(env, chatId);
-  if (!found) {
-    await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Account not linked." });
+  if (chatType !== "private" || (fromId && fromId !== chatId)) {
+    await tgCall(env, "answerCallbackQuery", {
+      callback_query_id: cbId,
+      text: "Only private chats with your linked account are allowed.",
+      show_alert: true,
+    }).catch(() => undefined);
     return;
   }
-  const { ws } = found;
-  const { settings } = await loadSettings(ws);
-  const tz = settings.user.timezone;
 
   try {
+    const found = await userForChat(env, chatId, fromId);
+    if (!found) {
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Account not linked." }).catch(
+        () => undefined,
+      );
+      return;
+    }
+    const { ws } = found;
+    if (!(await claimUpdateDedup(ws, updateId))) {
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Already handled" }).catch(
+        () => undefined,
+      );
+      return;
+    }
+    const { settings } = await loadSettings(ws);
+    const tz = settings.user.timezone;
+
     let answerText = "Updated";
     if (data.startsWith("rem:done:")) {
-      const rid = data.slice("rem:done:".length);
-      const rem = await completeReminder(ws, rid, tz);
-      if (rem.task_id) {
-        const tRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [rem.task_id]);
-        if (tRow && !["completed", "cancelled"].includes(str(tRow.status))) {
-          await setStatus(ws, rem.task_id, Number(tRow.revision) || 1, "complete", "bot", undefined, tz).catch(
-            () => undefined,
-          );
+      const rest = data.slice("rem:done:".length);
+      const colonIdx = rest.indexOf(":");
+      const rid = colonIdx === -1 ? rest : rest.slice(0, colonIdx);
+      const expectedMs = colonIdx === -1 ? Number.NaN : Number(rest.slice(colonIdx + 1));
+      const expectedIso = Number.isFinite(expectedMs) ? new Date(expectedMs).toISOString() : undefined;
+      const { reminder: rem, alreadyHandled } = await completeReminder(ws, rid, tz, expectedIso);
+      if (alreadyHandled) {
+        answerText = "Already handled";
+      } else {
+        if (rem.task_id) {
+          const tRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [rem.task_id]);
+          if (tRow && !["completed", "cancelled"].includes(str(tRow.status))) {
+            await setStatus(ws, rem.task_id, Number(tRow.revision) || 1, "complete", "bot", undefined, tz).catch(
+              () => undefined,
+            );
+          }
         }
+        answerText = rem.repeat_rule ? `Done! Next: ${formatLocalTime(rem.remind_at, tz)}` : "Marked done";
       }
-      answerText = rem.repeat_rule ? `Done! Next: ${formatLocalTime(rem.remind_at, tz)}` : "Marked done";
     } else if (data.startsWith("rem:snooze:")) {
       const [, , rid, minsStr] = data.split(":");
       if (rid) {
@@ -628,25 +833,27 @@ async function handleCallback(env: Env, cb: Record<string, unknown>): Promise<vo
       }
     } else if (data.startsWith("rem:tomorrow:")) {
       const rid = data.slice("rem:tomorrow:".length);
-      const tomorrow = localParts(Date.now() + 86_400_000, tz).day;
+      const tomorrow = addCalendarDays(localParts(Date.now(), tz).day, 1);
       const rem = await snoozeReminder(ws, rid, tz, {
         remind_at: localDateTimeToUtcIso(`${tomorrow} 09:00`, tz),
       });
       answerText = `Moved to ${formatLocalTime(rem.remind_at, tz)}`;
     } else if (data.startsWith("task:done:")) {
       const tid = data.slice("task:done:".length);
-      const tRow = await ws.one("SELECT revision FROM tasks WHERE id = ?", [tid]);
-      if (tRow) {
+      const tRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [tid]);
+      if (tRow && !["completed", "cancelled"].includes(str(tRow.status))) {
         await setStatus(ws, tid, Number(tRow.revision) || 1, "complete", "bot", undefined, tz);
         answerText = `${tid} marked done`;
+      } else {
+        answerText = `${tid} already closed`;
       }
     } else if (data === "eod:rollover") {
-      const tomorrow = localParts(Date.now() + 86_400_000, tz).day;
+      const tomorrow = addCalendarDays(localParts(Date.now(), tz).day, 1);
       const res = await bulkReschedule(ws, settings, { to_date: tomorrow, max_priority: "medium" }, "bot");
       answerText = `Moved ${res.count} task${res.count === 1 ? "" : "s"} to tomorrow`;
     }
 
-    await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: answerText });
+    await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: answerText }).catch(() => undefined);
     if (messageId) {
       await tgCall(env, "editMessageReplyMarkup", {
         chat_id: chatId,
@@ -654,7 +861,7 @@ async function handleCallback(env: Env, cb: Record<string, unknown>): Promise<vo
         reply_markup: { inline_keyboard: [] },
       }).catch(() => undefined);
     }
-    await sendTelegram(env, chatId, `✓ ${escHtml(answerText)}`);
+    await sendTelegram(env, chatId, `✓ ${escHtml(answerText)}`).catch(() => undefined);
   } catch (err) {
     await tgCall(env, "answerCallbackQuery", {
       callback_query_id: cbId,
@@ -664,11 +871,44 @@ async function handleCallback(env: Env, cb: Record<string, unknown>): Promise<vo
   }
 }
 
+export function parseTelegramCommand(text: string): { cmd: string; arg: string } | null {
+  const m = text.trim().match(/^\/([a-z0-9_]+)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (!m) return null;
+  return { cmd: `/${(m[1] ?? "").toLowerCase()}`, arg: (m[2] ?? "").trim() };
+}
+
+export async function armAiCapture(ws: Db, nowMs = Date.now()): Promise<void> {
+  const expiresAt = new Date(nowMs + AI_ARM_TTL_MS).toISOString();
+  await ws.run(
+    `INSERT INTO notification_log (dedup_key, sent_at) VALUES (?, ?)
+     ON CONFLICT(dedup_key) DO UPDATE SET sent_at = excluded.sent_at`,
+    [AI_ARM_KEY, expiresAt],
+  );
+}
+
+export async function disarmAiCapture(ws: Db): Promise<void> {
+  await ws.run("DELETE FROM notification_log WHERE dedup_key = ?", [AI_ARM_KEY]);
+}
+
+export async function consumeAiCapture(ws: Db, nowMs = Date.now()): Promise<boolean> {
+  const row = await ws.one("DELETE FROM notification_log WHERE dedup_key = ? RETURNING sent_at", [AI_ARM_KEY]);
+  if (!row) return false;
+  const expiresMs = Date.parse(str(row.sent_at));
+  return Number.isFinite(expiresMs) && expiresMs > nowMs;
+}
+
+export async function isAiCaptureArmed(ws: Db, nowMs = Date.now()): Promise<boolean> {
+  const row = await ws.one("SELECT sent_at FROM notification_log WHERE dedup_key = ?", [AI_ARM_KEY]);
+  if (!row) return false;
+  const expiresMs = Date.parse(str(row.sent_at));
+  return Number.isFinite(expiresMs) && expiresMs > nowMs;
+}
+
 export async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
-  const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() ?? "";
   const givenSecret = req.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
-  if (!expectedSecret || givenSecret !== expectedSecret) {
+  if (!expectedSecret || !same(givenSecret, expectedSecret)) {
     return json({ error: "forbidden" }, 403);
   }
 
@@ -680,7 +920,7 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
   }
 
   if (update.callback_query && typeof update.callback_query === "object") {
-    await handleCallback(env, update.callback_query as Record<string, unknown>);
+    await handleCallback(env, update.callback_query as Record<string, unknown>, update.update_id);
     return json({ ok: true });
   }
 
@@ -689,92 +929,177 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
   const chat = message.chat as Record<string, unknown> | undefined;
   const from = message.from as Record<string, unknown> | undefined;
   const chatId = String(chat?.id ?? "");
+  const chatType = String(chat?.type ?? "");
+  const fromId = String(from?.id ?? "");
   if (!chatId) return json({ ok: true });
 
-  const text = String(message.text ?? message.caption ?? "").trim();
-  const voice = (message.voice ?? message.audio) as Record<string, unknown> | undefined;
-
-  const found = await userForChat(env, chatId);
-  if (!found) {
-    if (text.startsWith("/start")) {
-      await sendTelegram(
-        env,
-        chatId,
-        `Your Telegram chat ID is <code>${escHtml(chatId)}</code>.\nPaste it in Work Briefing Settings -> Notifications to link your account.`,
-      );
-    }
+  // Only private 1-on-1 chats are permitted; reject groups/channels to protect private workspace data.
+  if (chatType !== "private" || (fromId && fromId !== chatId)) {
     return json({ ok: true });
   }
 
-  const { ws } = found;
-  const { settings } = await loadSettings(ws);
-  const tz = settings.user.timezone;
+  const text = String(message.text ?? message.caption ?? "").trim();
+  const voice = (message.voice ?? message.audio) as Record<string, unknown> | undefined;
+  const parsed = parseTelegramCommand(text);
 
   try {
-    if (text === "/start" || text === "/help") {
+    // Handle one-time verification linking via `/start wbtg_...`
+    if (parsed?.cmd === "/start" && parsed.arg.startsWith("wbtg_")) {
+      const linked = await consumeLinkToken(
+        env,
+        parsed.arg,
+        chatId,
+        fromId || chatId,
+        String(from?.username ?? ""),
+        String(from?.first_name ?? ""),
+      );
+      if (linked.ok) {
+        await sendTelegram(
+          env,
+          chatId,
+          `<b>Linked!</b> Your Telegram account is now connected to Work Briefing (${escHtml(linked.user.email)}).\nSend /help to see commands.`,
+        );
+      } else {
+        await sendTelegram(env, chatId, escHtml(linked.message));
+      }
+      return json({ ok: true });
+    }
+
+    const found = await userForChat(env, chatId, fromId);
+    if (!found) {
+      if (parsed?.cmd === "/start" || parsed?.cmd === "/help") {
+        await sendTelegram(
+          env,
+          chatId,
+          "To connect this bot, open Work Briefing -> <b>Settings -> Notifications -> Telegram bot</b> and click <b>Generate link code</b>.",
+        );
+      }
+      return json({ ok: true });
+    }
+
+    const { ws } = found;
+    if (!(await claimUpdateDedup(ws, update.update_id))) {
+      return json({ ok: true });
+    }
+
+    const { settings } = await loadSettings(ws);
+    const tz = settings.user.timezone;
+
+    if (parsed?.cmd === "/start" || parsed?.cmd === "/help") {
       await sendTelegram(
         env,
         chatId,
         [
           `<b>Work Briefing Bot</b> (connected for ${escHtml(String(from?.first_name ?? "you"))})`,
           "",
-          "Send any message or voice note naturally, for example:",
-          "• <i>Remind me at 6pm to buy Napa and Vitamin D</i>",
-          "• <i>Add eye drops to my medicine list</i>",
-          "• <i>What medicines do I need to buy?</i>",
-          "• <i>What did I promise Yamin?</i>",
+          "<b>AI capture (on demand):</b>",
+          "• <code>/ai Remind me at 6pm to buy Napa and Vitamin D</code>",
+          "• <code>/ai Add eye drops to my medicine list</code>",
+          "• <code>/ai What medicines do I need to buy?</code>",
+          "• <code>/ai What did I promise Alex?</code>",
+          "• Send <code>/ai</code> alone, then send a voice note or text message.",
           "",
-          "Quick commands: /today · /personal · /reminders · /done T-064 · /context &lt;topic&gt;",
+          "<b>Instant commands (no AI):</b>",
+          "/today · /personal · /reminders · /done T-064 · /context &lt;topic&gt; · /cancel",
         ].join("\n"),
       );
       return json({ ok: true });
     }
-    if (text === "/today") {
-      await sendTelegram(env, chatId, await formatTodayBriefHtml(ws, tz));
+    if (parsed?.cmd === "/today") {
+      await sendTelegram(env, chatId, await formatTodayBriefHtml(ws, tz, "Today's Focus", settings));
       return json({ ok: true });
     }
-    if (text === "/personal") {
-      await sendTelegram(env, chatId, await formatPersonalHtml(ws));
+    if (parsed?.cmd === "/personal") {
+      await sendTelegram(env, chatId, await formatPersonalHtml(ws, settings));
       return json({ ok: true });
     }
-    if (text === "/reminders") {
+    if (parsed?.cmd === "/reminders") {
       await sendTelegram(env, chatId, await formatRemindersHtml(ws, tz));
       return json({ ok: true });
     }
-    if (text.startsWith("/done ")) {
-      const tid = text.slice(6).trim().toUpperCase();
-      const res = await executeIntent(ws, tz, { action: "complete_task", target_id: tid });
+    if (parsed?.cmd === "/done") {
+      if (!parsed.arg) {
+        await sendTelegram(env, chatId, "Usage: <code>/done T-064</code>");
+        return json({ ok: true });
+      }
+      const res = await executeIntent(ws, settings, { action: "complete_task", target_id: parsed.arg });
       await sendTelegram(env, chatId, res.html);
       return json({ ok: true });
     }
-    if (text.startsWith("/context ")) {
-      const q = text.slice(9).trim();
-      await sendTelegram(env, chatId, await formatContextHtml(ws, q));
+    if (parsed?.cmd === "/context") {
+      if (!parsed.arg) {
+        await sendTelegram(env, chatId, "Usage: <code>/context &lt;topic or person&gt;</code>");
+        return json({ ok: true });
+      }
+      await sendTelegram(env, chatId, await formatContextHtml(ws, settings, parsed.arg));
       return json({ ok: true });
+    }
+    if (parsed?.cmd === "/cancel") {
+      await disarmAiCapture(ws);
+      await sendTelegram(env, chatId, "Cancelled. AI capture is off.");
+      return json({ ok: true });
+    }
+
+    let aiText = text;
+    const isAiCmd = parsed?.cmd === "/ai" || parsed?.cmd === "/ask" || parsed?.cmd === "/voice";
+    if (isAiCmd) {
+      aiText = parsed.arg;
+      if (!aiText && !voice?.file_id) {
+        await armAiCapture(ws);
+        await sendTelegram(
+          env,
+          chatId,
+          "AI listening for your next text message or voice note (for 5 minutes). Send /cancel to stop.",
+        );
+        return json({ ok: true });
+      }
+      await disarmAiCapture(ws);
+    } else if (parsed) {
+      await sendTelegram(
+        env,
+        chatId,
+        "Unknown command. Try /ai &lt;message&gt;, /today, /personal, /reminders, /done T-064, /context &lt;topic&gt;, or /help.",
+      );
+      return json({ ok: true });
+    } else {
+      if (!aiText && !voice?.file_id) {
+        // Ignore stickers/photos without burning an armed session.
+        if (await isAiCaptureArmed(ws)) {
+          await sendTelegram(env, chatId, "Please send a text message or voice note (or /cancel to stop).");
+        }
+        return json({ ok: true });
+      }
+      const armed = await consumeAiCapture(ws);
+      if (!armed) {
+        await sendTelegram(
+          env,
+          chatId,
+          "AI is off to save quota. Use <code>/ai &lt;message&gt;</code>, or send <code>/ai</code> first before a voice note.\nQuick commands: /today · /personal · /reminders · /done T-064 · /context &lt;topic&gt;",
+        );
+        return json({ ok: true });
+      }
     }
 
     let audio: { base64: string; mimeType: string } | null = null;
     if (voice?.file_id) {
       audio = await downloadTelegramAudio(env, String(voice.file_id));
       if (!audio) {
-        await sendTelegram(env, chatId, "Could not download that voice note (max 8 MB).");
+        await sendTelegram(env, chatId, "Could not download that voice note (max 2 MB).");
         return json({ ok: true });
       }
     }
 
-    const intent = await parseWithGemini(env, ws, tz, text, audio);
+    const intent = await parseWithGemini(env, ws, tz, aiText, audio);
     if (!intent) {
-      if (text) {
-        // Fallback when Gemini is unavailable: add as a personal task.
-        const task = await addTask(ws, { title: text.slice(0, 280), scope: "personal" }, "bot");
-        await sendTelegram(env, chatId, `Saved personal task: <b>${escHtml(task.title)}</b> <code>${task.id}</code>`);
-      } else {
-        await sendTelegram(env, chatId, "Voice parsing is temporarily unavailable. Please try again.");
-      }
+      await sendTelegram(
+        env,
+        chatId,
+        "AI could not parse that right now (Gemini may be busy or out of quota). Nothing was saved; please try again.",
+      );
       return json({ ok: true });
     }
 
-    const out = await executeIntent(ws, tz, intent);
+    const out = await executeIntent(ws, settings, intent);
     await sendTelegram(env, chatId, out.html, out.buttons);
   } catch (err) {
     console.error("telegram webhook error", err instanceof Error ? err.message : "unknown");

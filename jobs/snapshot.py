@@ -25,8 +25,8 @@ ENGINE_TABLES = (
 WRITE_ORDER = (
     "tasks", "notes", "details", "batches", "patch_logs", "pages", "transcripts", "raw_items", "sync_state",
 )
-# Tables the website also writes, and the column every website write changes.
-WEBSITE_WRITES = {"tasks": "revision", "notes": "closed_at"}
+# Tables the website/Worker also writes, and the column every website/Worker write changes.
+WEBSITE_WRITES = {"tasks": "revision", "notes": "closed_at", "raw_items": "fetched_at"}
 PAGE_ROWS = 500
 CHUNK_STATEMENTS = 2000
 CHUNK_BYTES = 4_000_000
@@ -124,9 +124,32 @@ def _seq(value: Any) -> int:
         return 0
 
 
-def _renumber_collisions(remote: Hrana, local: sqlite3.Connection, base_ids: set[str], result: Result) -> None:
+def _parse_utc(value: Any) -> float:
+    s = str(value or "").strip()
+    if not s:
+        return 0.0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        from datetime import datetime, timezone
+
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _renumber_collisions(
+    remote: Hrana,
+    local: sqlite3.Connection,
+    base: sqlite3.Connection,
+    base_ids: set[str],
+    result: Result,
+) -> None:
     """A task the website added during the run may have taken an ID this run also used."""
-    pk, cols = _pk(local, "tasks")
+    pk, cols = _pk(base, "tasks")
     local_rows = {k: row for k, row in _rows(local, "tasks", cols, pk).items() if k not in base_ids}
     if not local_rows:
         return
@@ -262,10 +285,15 @@ def _write_back(
     rest: list[Stmt] = []
     with closing(sqlite3.connect(base_path)) as base, closing(sqlite3.connect(local_path)) as local:
         base_ids = {r[0] for r in base.execute("SELECT id FROM tasks")}
-        _renumber_collisions(remote, local, base_ids, result)
+        _renumber_collisions(remote, local, base, base_ids, result)
         fixes: list[tuple[str, str, dict[str, Any]]] = []
+        local_deletes: list[tuple[str, str, Any]] = []
+        base_updates: list[tuple[str, str, dict[str, Any]]] = []
+        base_deletes: list[tuple[str, str, Any]] = []
         for table in WRITE_ORDER:
-            pk, cols = _pk(local, table)
+            # Derive columns from base (the downloaded remote schema) so local auto-migrations
+            # never query columns that do not yet exist in base or Turso.
+            pk, cols = _pk(base, table)
             watch = WEBSITE_WRITES.get(table)
             old, new = _rows(base, table, cols, pk), _rows(local, table, cols, pk)
             changed = [k for k, row in new.items() if old.get(k) != row]
@@ -278,21 +306,42 @@ def _write_back(
                 mine, was, theirs = new[key], old.get(key), current.get(key)
                 if table == "sync_state" and str(key).startswith("next_"):
                     first.append(_seq_max(key, mine["value"]))
+                    base_updates.append((table, pk, mine))
                     written += 1
                     continue
                 if theirs is None:
                     if was is not None and table != "sync_state":
                         kept += 1  # Removed remotely while the run worked on it.
+                        base_deletes.append((table, pk, key))
+                        local_deletes.append((table, pk, key))
                         continue
                     rest.append(_insert(table, mine) if watch else _upsert(table, pk, mine))
+                    base_updates.append((table, pk, mine))
                     written += 1
                     continue
                 if table == "tasks" and was is None and theirs != mine:
                     raise WriteConflict(f"task {key} was added remotely before merge")
+                if table == "raw_items" and str(theirs.get("source_type") or "") == "calendar":
+                    # Calendar rows are written atomically by both Worker live sync and the runner.
+                    # Always merge whole-row by parsed UTC fetched_at so item_timestamp and payload_json never split-brain.
+                    if _parse_utc(theirs.get("fetched_at")) >= _parse_utc(mine.get("fetched_at")):
+                        kept += 1
+                        fixes.append((table, pk, theirs))
+                        base_updates.append((table, pk, theirs))
+                        continue
+                    merged = mine
+                    if merged == theirs:
+                        base_updates.append((table, pk, theirs))
+                        continue
+                    rest += _conditional(table, pk, key, merged, watch, theirs[watch])
+                    base_updates.append((table, pk, merged))
+                    written += 1
+                    continue
                 merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
                 if was is not None and any(theirs[c] != was[c] for c in cols):
                     kept += 1
                     fixes.append((table, pk, merged))
+                base_updates.append((table, pk, merged))
                 if merged == theirs:
                     continue
                 rest += _conditional(table, pk, key, merged, watch, theirs[watch]) if watch else [_upsert(table, pk, merged)]
@@ -300,14 +349,18 @@ def _write_back(
             for key in removed:
                 theirs = current.get(key)
                 if theirs is None:
+                    base_deletes.append((table, pk, key))
                     continue
                 if theirs != old[key]:
                     kept += 1
+                    fixes.append((table, pk, theirs))
+                    base_updates.append((table, pk, theirs))
                     continue
                 if watch:
                     rest += _conditional(table, pk, key, None, watch, theirs[watch])
                 else:
                     rest.append((f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key]))
+                base_deletes.append((table, pk, key))
                 deleted += 1
             if written:
                 result.written[table] = written
@@ -316,12 +369,20 @@ def _write_back(
             if kept:
                 result.kept_remote[table] = kept
         _send(remote, first + rest, guard, guard_args, heartbeat)
-        # The engine sees the website's edits from here on.
+        # The engine sees the website's edits and deletions from here on.
         for table, pk, row in fixes:
             stmt = _upsert(table, pk, row)
             local.execute(stmt[0], stmt[1])
+        for table, pk, key in local_deletes:
+            local.execute(f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key])
         local.commit()
-    copy(local_path, base_path)
+        # Update base in-place (preserving its downloaded Turso schema across checkpoints).
+        for table, pk, row in base_updates:
+            stmt = _upsert(table, pk, row)
+            base.execute(stmt[0], stmt[1])
+        for table, pk, key in base_deletes:
+            base.execute(f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key])
+        base.commit()
     return result
 
 

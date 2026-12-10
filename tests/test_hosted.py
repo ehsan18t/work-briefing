@@ -13,7 +13,7 @@ import threading
 import unittest
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -1236,25 +1236,25 @@ class ProjectBindings(unittest.TestCase):
 
     def test_build_config_compiles_project_repos_spaces_and_jira_targets(self):
         settings = validate({
-            "user": {"name": "Ehsan", "email": "ehsan@example.com", "timezone": "Asia/Dhaka"},
+            "user": {"name": "Jordan", "email": "jordan@example.com", "timezone": "Asia/Dhaka"},
             "chat": {**DEFAULTS["chat"], "include_group_chats": False},
             "projects": [
                 {
-                    "name": "Ensurily",
-                    "shorthand": "ENS",
-                    "keywords": ["Medrec", "React"],
-                    "chat_spaces": ["Ensurily", "Ensurily Engineers"],
-                    "github_repos": ["Ensurily/ensurily-backend", "Ensurily/ensurily-web"],
-                    "jira_site": "https://ensurily.atlassian.net",
-                    "jira_project_keys": ["ENS"],
+                    "name": "Alpha",
+                    "shorthand": "ALP",
+                    "keywords": ["Billing", "React"],
+                    "chat_spaces": ["Alpha", "Alpha Engineers"],
+                    "github_repos": ["acme/alpha-backend", "acme/alpha-web"],
+                    "jira_site": "https://alpha.atlassian.net",
+                    "jira_project_keys": ["ALP"],
                 },
                 {
-                    "name": "Drift",
-                    "shorthand": "DFT",
-                    "chat_spaces": ["Learners Program - Jakuan Ahmed"],
-                    "github_repos": ["SazimLearnerProgram/drift"],
-                    "jira_site": "https://drift.atlassian.net",
-                    "jira_project_keys": ["DFT"],
+                    "name": "Beacon",
+                    "shorthand": "BCN",
+                    "chat_spaces": ["Beacon Team"],
+                    "github_repos": ["acme-labs/beacon"],
+                    "jira_site": "https://beacon.atlassian.net",
+                    "jira_project_keys": ["BCN"],
                 },
             ],
         })
@@ -1262,18 +1262,18 @@ class ProjectBindings(unittest.TestCase):
         self.assertEqual(
             cfg["github"]["repos"],
             [
-                {"repo": "Ensurily/ensurily-backend", "project": "ENS"},
-                {"repo": "Ensurily/ensurily-web", "project": "ENS"},
-                {"repo": "SazimLearnerProgram/drift", "project": "DFT"},
+                {"repo": "acme/alpha-backend", "project": "ALP"},
+                {"repo": "acme/alpha-web", "project": "ALP"},
+                {"repo": "acme-labs/beacon", "project": "BCN"},
             ],
         )
         self.assertEqual(
             cfg["chat"]["project_spaces"],
-            {"ENS": ["Ensurily", "Ensurily Engineers"], "DFT": ["Learners Program - Jakuan Ahmed"]},
+            {"ALP": ["Alpha", "Alpha Engineers"], "BCN": ["Beacon Team"]},
         )
         self.assertEqual(len(cfg["jira"]["targets"]), 2)
-        self.assertEqual(cfg["jira"]["targets"][0]["base_url"], "https://ensurily.atlassian.net")
-        self.assertEqual(cfg["jira"]["targets"][1]["base_url"], "https://drift.atlassian.net")
+        self.assertEqual(cfg["jira"]["targets"][0]["base_url"], "https://alpha.atlassian.net")
+        self.assertEqual(cfg["jira"]["targets"][1]["base_url"], "https://beacon.atlassian.net")
 
     def test_group_chat_allowlist_and_project_binding(self):
         from connectors.chat import resolve_chat_project, resolve_chat_role
@@ -1282,28 +1282,28 @@ class ProjectBindings(unittest.TestCase):
             "include_dms": True,
             "include_group_chats": False,
             "channels": {"general": ["General"]},
-            "project_spaces": {"ENS": ["Ensurily", "Ensurily Engineers"]},
+            "project_spaces": {"ALP": ["Alpha", "Alpha Engineers"]},
         }
         # Bound GROUP_CHAT is read as work even when include_group_chats is False.
-        self.assertEqual(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Ensurily Engineers"), "work")
-        self.assertEqual(resolve_chat_project(chat_cfg, container_label="Ensurily Engineers (GROUP_CHAT)"), "ENS")
+        self.assertEqual(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Alpha Engineers"), "work")
+        self.assertEqual(resolve_chat_project(chat_cfg, container_label="Alpha Engineers (GROUP_CHAT)"), "ALP")
         # Unlisted bot/social GROUP_CHAT is skipped.
         self.assertIsNone(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Notify me about emails"))
-        self.assertIsNone(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Chicken Gang"))
+        self.assertIsNone(resolve_chat_role(chat_cfg, space_type="GROUP_CHAT", display_name="Lunch Club"))
 
     def test_multi_site_jira_pins_each_token_to_its_own_origin(self):
         settings = validate({
             "projects": [
-                {"name": "Ensurily", "shorthand": "ENS", "jira_site": "https://ensurily.atlassian.net", "jira_project_keys": ["ENS"]},
-                {"name": "Drift", "shorthand": "DFT", "jira_site": "https://drift.atlassian.net", "jira_project_keys": ["DFT"]},
+                {"name": "Alpha", "shorthand": "ALP", "jira_site": "https://alpha.atlassian.net", "jira_project_keys": ["ALP"]},
+                {"name": "Beacon", "shorthand": "BCN", "jira_site": "https://beacon.atlassian.net", "jira_project_keys": ["BCN"]},
             ],
         })
         cfg = build_config(settings, "/tmp")
         env = {
             "GITHUB_TOKEN": "",
-            "JIRA_API_TOKEN": "tok-ens",
-            "JIRA_SITE": "https://ensurily.atlassian.net",
-            "JIRA_SITES_JSON": json.dumps({"https://drift.atlassian.net": "tok-dft"}),
+            "JIRA_API_TOKEN": "tok-alp",
+            "JIRA_SITE": "https://alpha.atlassian.net",
+            "JIRA_SITES_JSON": json.dumps({"https://beacon.atlassian.net": "tok-bcn"}),
         }
         import os
 
@@ -1313,20 +1313,127 @@ class ProjectBindings(unittest.TestCase):
         self.assertTrue(cfg["jira"]["enabled"])
         self.assertEqual(
             [(t["base_url"], t["token"]) for t in cfg["jira"]["targets"]],
-            [("https://ensurily.atlassian.net", "tok-ens"), ("https://drift.atlassian.net", "tok-dft")],
+            [("https://alpha.atlassian.net", "tok-alp"), ("https://beacon.atlassian.net", "tok-bcn")],
         )
 
-        # Remove drift token: only ensurily stays authorized, drift never gets ensurily's token.
+        # Remove beacon token: only alpha stays authorized, beacon never gets alpha's token.
         cfg2 = build_config(settings, "/tmp")
         job2 = refresh.Job(FakeHrana(Path(tempfile.mkdtemp()) / "r.db"), "run", 1, refresh.Log(False), Path("/tmp"))
         with mock.patch.dict(os.environ, {**env, "JIRA_SITES_JSON": ""}, clear=False):
             job2.mark_unconfigured(cfg2)
         self.assertTrue(cfg2["jira"]["enabled"])
-        self.assertEqual([(t["base_url"], t["token"]) for t in cfg2["jira"]["targets"]], [("https://ensurily.atlassian.net", "tok-ens")])
+        self.assertEqual([(t["base_url"], t["token"]) for t in cfg2["jira"]["targets"]], [("https://alpha.atlassian.net", "tok-alp")])
 
     def test_structured_project_matches_case_insensitive_key_and_repo_name(self):
         from core.structured import _project
 
-        cfg = {"projects": [{"name": "Drift", "shorthand": "DFT"}, {"name": "Ensurily", "shorthand": "ENS"}]}
-        self.assertEqual(_project("Dft 99 settings page", cfg), "DFT")
-        self.assertEqual(_project("Update layout", cfg, "SazimLearnerProgram/drift-frontend"), "DFT")
+        cfg = {"projects": [{"name": "Beacon", "shorthand": "BCN"}, {"name": "Alpha", "shorthand": "ALP"}]}
+        self.assertEqual(_project("Bcn 99 settings page", cfg), "BCN")
+        self.assertEqual(_project("Update layout", cfg, "acme-labs/beacon-frontend"), "BCN")
+
+    def test_sync_calendar_handles_timed_all_day_and_recurring_doc_metadata(self):
+        from connectors.calendar import sync_calendar
+        from core import localtime
+        from core.db import WorkspaceDB
+
+        tmp = Path(tempfile.mkdtemp())
+        db = WorkspaceDB(tmp / "cal.db")
+        localtime.set_timezone("Asia/Dhaka")
+        past1 = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT09:00:00+06:00")
+        past2 = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT09:00:00+06:00")
+        future = (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%dT09:00:00+06:00")
+        all_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+        events = [
+            {
+                "id": "ev-allday",
+                "summary": "Company Holiday",
+                "status": "confirmed",
+                "start": {"date": all_day},
+                "end": {"date": all_day},
+                "attachments": [{"fileId": "doc_allday_1234567890", "mimeType": "application/vnd.google-apps.document", "title": "Holiday Schedule"}],
+            },
+            {
+                "id": "ev-old",
+                "summary": "Alpha Standup",
+                "status": "confirmed",
+                "start": {"dateTime": past1},
+                "end": {"dateTime": past1},
+                "attachments": [{"fileId": "doc_shared_1234567890", "mimeType": "application/vnd.google-apps.document", "title": ""}],
+            },
+            {
+                "id": "ev-recent",
+                "summary": "Alpha Standup",
+                "status": "confirmed",
+                "start": {"dateTime": past2},
+                "end": {"dateTime": past2},
+                "attachments": [{"fileId": "doc_shared_1234567890", "mimeType": "application/vnd.google-apps.document", "title": "Notes by Gemini"}],
+            },
+            {
+                "id": "ev-future",
+                "summary": "Alpha Standup",
+                "status": "confirmed",
+                "start": {"dateTime": future},
+                "end": {"dateTime": future},
+                "attachments": [{"fileId": "doc_shared_1234567890", "mimeType": "application/vnd.google-apps.document", "title": "Notes by Gemini"}],
+            },
+        ]
+
+        class FakeCalService:
+            def events(self):
+                return self
+
+            def list(self, **_kwargs):
+                return self
+
+            def execute(self):
+                return {"items": events}
+
+        cfg = {
+            "user": {"email": "jordan@example.com", "timezone": "Asia/Dhaka"},
+            "calendar": {"enabled": True, "calendar_ids": ["primary"], "lookback_days": 3, "lookahead_days": 7},
+            "drive_transcripts": {"enabled": True, "include_calendar_attachments": True},
+        }
+        stats, doc_meta = sync_calendar(FakeCalService(), db, cfg)
+        self.assertEqual(stats["inserted"], 4)
+        self.assertIn("doc_allday_1234567890", doc_meta)
+        self.assertEqual(doc_meta["doc_shared_1234567890"]["doc_title"], "Notes by Gemini")
+        self.assertEqual(doc_meta["doc_shared_1234567890"]["event_start"], past2)
+        self.assertNotIn("_start_utc", doc_meta["doc_shared_1234567890"])
+
+    def test_snapshot_multi_checkpoint_preserves_remote_delete_and_remote_edit(self):
+        tmp = Path(tempfile.mkdtemp())
+        remote = FakeHrana(tmp / "remote.db")
+        migrate.apply(remote, "workspace")
+        now_iso = "2026-12-10T09:00:00Z"
+        remote.execute(
+            "INSERT INTO notes(id, type, title, first_seen, closed_at) VALUES ('F-001', 'announcement', 'Note A', ?, NULL)",
+            [now_iso],
+        )
+        remote.execute(
+            "INSERT INTO notes(id, type, title, first_seen, closed_at) VALUES ('F-002', 'announcement', 'Note B', ?, NULL)",
+            [now_iso],
+        )
+
+        local_p, base_p = tmp / "local.db", tmp / "base.db"
+        snapshot.download(remote, local_p)
+        snapshot.copy(local_p, base_p)
+
+        # Remote deletes F-001 and edits F-002 while local edits F-001 and deletes F-002.
+        remote.execute("DELETE FROM notes WHERE id = 'F-001'")
+        remote.execute("UPDATE notes SET closed_at = '2026-12-10T10:00:00Z' WHERE id = 'F-002'")
+
+        with closing(sqlite3.connect(local_p)) as loc:
+            loc.execute("UPDATE notes SET title = 'Local edited A' WHERE id = 'F-001'")
+            loc.execute("DELETE FROM notes WHERE id = 'F-002'")
+            loc.commit()
+
+        # Checkpoint 1 keeps both remote decisions.
+        snapshot.write_back(remote, base_p, local_p)
+        # Checkpoint 2 (simulating chunk/review commit later in the same run) must NOT reverse them!
+        snapshot.write_back(remote, base_p, local_p)
+
+        rows = {r["id"]: r for r in remote.execute("SELECT id, title, closed_at FROM notes")}
+        self.assertNotIn("F-001", rows)
+        self.assertIn("F-002", rows)
+        self.assertEqual(rows["F-002"]["closed_at"], "2026-12-10T10:00:00Z")

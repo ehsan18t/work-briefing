@@ -3,13 +3,12 @@
 import { REPEAT_RULES, type ReminderView, type RepeatRule, type Settings } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, str } from "./db.ts";
 import { HttpError } from "./http.ts";
-import { dayIn } from "./ranking.ts";
-import { validate } from "./settings.ts";
-import { loadSettings, nextRecurrenceDate } from "./tasks.ts";
+import { SettingsError, validate } from "./settings.ts";
+import { loadSettings } from "./tasks.ts";
 import { now } from "./users.ts";
 
 const VALID_REPEATS = new Set<string>(REPEAT_RULES);
-const LOCAL_DT = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
+const LOCAL_DT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
 
 export function reminderView(row: Row): ReminderView {
   const rep = str(row.repeat_rule);
@@ -55,11 +54,136 @@ export function localParts(
   };
 }
 
+function isValidYmd(y: number, mo: number, d: number): boolean {
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  return probe.getUTCFullYear() === y && probe.getUTCMonth() + 1 === mo && probe.getUTCDate() === d;
+}
+
+/** Adds whole calendar days to a YYYY-MM-DD string safely (DST-independent). */
+export function addCalendarDays(ymd: string, days: number): string {
+  const [y, mo, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y ?? 2026, (mo ?? 1) - 1, (d ?? 1) + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+/** Advances a YYYY-MM-DD date by one cycle of `rule` without clamping to today (preserves anchor weekday/day-of-month). */
+function stepRuleDate(ymd: string, rule: RepeatRule): string {
+  const [y, mo, d] = ymd.split("-").map(Number);
+  const base = new Date(Date.UTC(y ?? 2026, (mo ?? 1) - 1, d ?? 1));
+  if (rule === "daily") {
+    base.setUTCDate(base.getUTCDate() + 1);
+  } else if (rule === "weekdays") {
+    base.setUTCDate(base.getUTCDate() + 1);
+    while (base.getUTCDay() === 0 || base.getUTCDay() === 6) base.setUTCDate(base.getUTCDate() + 1);
+  } else if (rule === "weekly") {
+    base.setUTCDate(base.getUTCDate() + 7);
+  } else if (rule === "monthly") {
+    const targetDay = base.getUTCDate();
+    base.setUTCDate(1);
+    base.setUTCMonth(base.getUTCMonth() + 1);
+    const lastDay = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
+    base.setUTCDate(Math.min(targetDay, lastDay));
+  }
+  return base.toISOString().slice(0, 10);
+}
+
+function monthDateClamped(year: number, month1: number, targetDom: number): string {
+  // Normalize month overflow/underflow cleanly.
+  const dt = new Date(Date.UTC(year, month1 - 1, 1));
+  const y = dt.getUTCFullYear();
+  const m = dt.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const d = Math.min(targetDom, lastDay);
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/**
+ * Returns the latest recurring occurrence strictly AFTER `remindAtIso` and `<= nowMs` in O(1),
+ * or `null` if the next occurrence has not arrived yet. Never loops over years.
+ */
+export function latestDueRecurringIso(remindAtIso: string, rule: RepeatRule, tz: string, nowMs: number): string | null {
+  const baseMs = Date.parse(remindAtIso);
+  if (Number.isNaN(baseMs)) return null;
+  const anchor = localParts(baseMs, tz);
+  const firstNextDay = stepRuleDate(anchor.day, rule);
+  const firstNextIso = localDateTimeToUtcIso(`${firstNextDay} ${anchor.hhmm}`, tz);
+  if (Date.parse(firstNextIso) > nowMs) return null;
+
+  const cur = localParts(nowMs, tz);
+  let candidateDay = cur.day;
+  if (rule === "daily") {
+    const iso = localDateTimeToUtcIso(`${candidateDay} ${anchor.hhmm}`, tz);
+    if (Date.parse(iso) <= nowMs) return iso;
+    return localDateTimeToUtcIso(`${addCalendarDays(candidateDay, -1)} ${anchor.hhmm}`, tz);
+  }
+  if (rule === "weekdays") {
+    for (let back = 0; back < 5; back++) {
+      const d = addCalendarDays(cur.day, -back);
+      const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
+      if (wd === 0 || wd === 6) continue;
+      const iso = localDateTimeToUtcIso(`${d} ${anchor.hhmm}`, tz);
+      if (Date.parse(iso) <= nowMs) return iso;
+    }
+    return firstNextIso;
+  }
+  if (rule === "weekly") {
+    const offset = (cur.weekday - anchor.weekday + 7) % 7;
+    candidateDay = addCalendarDays(cur.day, -offset);
+    const iso = localDateTimeToUtcIso(`${candidateDay} ${anchor.hhmm}`, tz);
+    if (Date.parse(iso) <= nowMs) return iso;
+    return localDateTimeToUtcIso(`${addCalendarDays(candidateDay, -7)} ${anchor.hhmm}`, tz);
+  }
+  if (rule === "monthly") {
+    const targetDom = Number(anchor.day.slice(8, 10)) || 1;
+    const cy = Number(cur.day.slice(0, 4));
+    const cm = Number(cur.day.slice(5, 7));
+    const thisMonth = monthDateClamped(cy, cm, targetDom);
+    const iso = localDateTimeToUtcIso(`${thisMonth} ${anchor.hhmm}`, tz);
+    if (Date.parse(iso) <= nowMs) return iso;
+    const prevMonth = monthDateClamped(cy, cm - 1, targetDom);
+    return localDateTimeToUtcIso(`${prevMonth} ${anchor.hhmm}`, tz);
+  }
+  return firstNextIso;
+}
+
+/**
+ * Advances a recurring reminder's timestamp from its original local wall-clock anchor
+ * in O(1) until it falls strictly after `afterMs`, preserving original weekday / day-of-month
+ * and never skipping a future same-day occurrence.
+ */
+export function advanceReminderUtcIso(remindAtIso: string, rule: RepeatRule, tz: string, afterMs = Date.now()): string {
+  const baseMs = Date.parse(remindAtIso) || afterMs;
+  const anchor = localParts(baseMs, tz);
+  const firstNextDay = stepRuleDate(anchor.day, rule);
+  const firstNextIso = localDateTimeToUtcIso(`${firstNextDay} ${anchor.hhmm}`, tz);
+  if (Date.parse(firstNextIso) > afterMs) return firstNextIso;
+
+  const latestDue = latestDueRecurringIso(remindAtIso, rule, tz, afterMs);
+  if (latestDue) {
+    const latestParts = localParts(Date.parse(latestDue), tz);
+    if (rule === "monthly") {
+      // Preserve the original anchor day-of-month (29/30/31) instead of clamping drift from short months like Feb.
+      const targetDom = Number(anchor.day.slice(8, 10)) || 1;
+      const ly = Number(latestParts.day.slice(0, 4));
+      const lm = Number(latestParts.day.slice(5, 7));
+      const candidate = localDateTimeToUtcIso(`${monthDateClamped(ly, lm + 1, targetDom)} ${anchor.hhmm}`, tz);
+      if (Date.parse(candidate) > afterMs) return candidate;
+      return localDateTimeToUtcIso(`${monthDateClamped(ly, lm + 2, targetDom)} ${anchor.hhmm}`, tz);
+    }
+    const nextDay = stepRuleDate(latestParts.day, rule);
+    const candidate = localDateTimeToUtcIso(`${nextDay} ${anchor.hhmm}`, tz);
+    if (Date.parse(candidate) > afterMs) return candidate;
+    return localDateTimeToUtcIso(`${stepRuleDate(nextDay, rule)} ${anchor.hhmm}`, tz);
+  }
+  return firstNextIso;
+}
+
 /** Converts a local wall-clock date+time (YYYY-MM-DD HH:MM) in `tz` to a UTC ISO string. */
 export function localDateTimeToUtcIso(value: string, tz: string): string {
   const raw = value.trim();
-  // Already has an explicit Z or timezone offset.
-  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(raw)) {
+  // Already has an explicit Z/z or timezone offset.
+  if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(raw)) {
     const parsed = Date.parse(raw);
     if (Number.isNaN(parsed)) throw new HttpError(422, "invalid", "remind_at must be a valid ISO timestamp.");
     return new Date(parsed).toISOString();
@@ -72,18 +196,34 @@ export function localDateTimeToUtcIso(value: string, tz: string): string {
       "remind_at must be YYYY-MM-DD HH:MM (local time) or an ISO timestamp with timezone.",
     );
   }
-  const [y, mo, d] = (m[1] ?? "").split("-").map(Number);
-  const hh = Number(m[2] ?? "0");
-  const mm = Number(m[3] ?? "0");
-  const ss = Number(m[4] ?? "0");
-  const targetUtcGuess = Date.UTC(y ?? 2026, (mo ?? 1) - 1, d ?? 1, hh, mm, ss);
-  // Two-step fixed-point offset solve handles DST transitions accurately.
-  let utcMs = targetUtcGuess;
-  for (let i = 0; i < 2; i++) {
-    const p = localParts(utcMs, tz);
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const hh = Number(m[4]);
+  const mm = Number(m[5]);
+  const ss = Number(m[6] ?? "0");
+  if (!isValidYmd(y, mo, d) || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
+    throw new HttpError(422, "invalid", "remind_at is not a valid calendar date and time.");
+  }
+  const targetUtcGuess = Date.UTC(y, mo - 1, d, hh, mm, ss);
+  const wallAsUtc = (ms: number): number => {
+    const p = localParts(ms, tz);
     const [py, pmo, pd] = p.day.split("-").map(Number);
-    const asUtc = Date.UTC(py ?? 2026, (pmo ?? 1) - 1, pd ?? 1, p.hour, p.minute, ss);
-    utcMs += targetUtcGuess - asUtc;
+    return Date.UTC(py ?? y, (pmo ?? mo) - 1, pd ?? d, p.hour, p.minute, ss);
+  };
+  let utcMs = targetUtcGuess;
+  let lastDiff = 0;
+  for (let i = 0; i < 3; i++) {
+    const diff = targetUtcGuess - wallAsUtc(utcMs);
+    if (diff === 0) return new Date(utcMs).toISOString();
+    // On a DST spring-forward nonexistent wall time (e.g. 02:30), the offset flips back and forth.
+    // Push forward to the post-transition wall time rather than jumping backward 1 hour.
+    if (i > 0 && Math.abs(diff) === Math.abs(lastDiff) && Math.sign(diff) === -Math.sign(lastDiff)) {
+      if (diff > 0) utcMs += diff;
+      return new Date(utcMs).toISOString();
+    }
+    utcMs += diff;
+    lastDiff = diff;
   }
   return new Date(utcMs).toISOString();
 }
@@ -150,22 +290,34 @@ export async function addReminder(
     throw new HttpError(422, "invalid", "remind_at is required (YYYY-MM-DD HH:MM or ISO timestamp).");
   const remindAt = localDateTimeToUtcIso(input.remind_at, tz);
   const notes = typeof input.notes === "string" ? input.notes.trim().slice(0, 1000) : "";
-  const taskId =
-    typeof input.task_id === "string" && /^[TFLW]-\d{1,6}$/.test(input.task_id.trim().toUpperCase())
-      ? input.task_id.trim().toUpperCase()
-      : null;
+  let taskId: string | null = null;
+  if (input.task_id !== undefined && input.task_id !== null && input.task_id !== "") {
+    if (typeof input.task_id !== "string" || !/^[TFLW]-\d{1,6}$/i.test(input.task_id.trim())) {
+      throw new HttpError(422, "invalid", "task_id must look like T-001.");
+    }
+    taskId = input.task_id.trim().toUpperCase();
+  }
   const repeat = checkRepeat(input.repeat_rule);
 
   for (let attempt = 0; attempt < 4; attempt++) {
     const seqRow = await ws.one(
-      "SELECT COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1 AS seq FROM reminders WHERE id LIKE 'R-%'",
+      `SELECT MAX(n) AS seq FROM (
+         SELECT COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1 AS n FROM reminders WHERE id LIKE 'R-%'
+         UNION ALL
+         SELECT COALESCE(CAST(value AS INTEGER), 1) AS n FROM sync_state WHERE key = 'next_reminder_seq'
+       )`,
     );
-    const seq = num(seqRow?.seq) || 1;
+    const seq = Math.max(num(seqRow?.seq) || 1, 1);
     const id = `R-${String(seq).padStart(3, "0")}`;
     const at = now();
     try {
       const res = await ws.tx(
         [
+          {
+            sql: `INSERT INTO sync_state (key, value) VALUES ('next_reminder_seq', ?)
+                  ON CONFLICT(key) DO UPDATE SET value = CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`,
+            args: [String(seq + 1)],
+          },
           {
             sql: `INSERT INTO reminders (id, title, notes, task_id, remind_at, repeat_rule, created_at, updated_at)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -175,7 +327,7 @@ export async function addReminder(
         ],
         { sql: "NOT EXISTS (SELECT 1 FROM reminders WHERE id = ?)", args: [id] },
       );
-      const row = res[1]?.[0];
+      const row = res[2]?.[0];
       if (!row) throw new HttpError(500, "internal", "Reminder could not be read back.");
       return reminderView(row);
     } catch (err) {
@@ -190,14 +342,21 @@ export async function snoozeReminder(
   ws: Db,
   id: string,
   tz: string,
-  opts: { minutes?: number; remind_at?: string },
+  opts: { minutes?: unknown; remind_at?: unknown },
 ): Promise<ReminderView> {
   await getReminder(ws, id);
   let nextIso: string;
-  if (opts.remind_at) {
+  if (opts.remind_at !== undefined && opts.remind_at !== null && opts.remind_at !== "") {
+    if (typeof opts.remind_at !== "string") {
+      throw new HttpError(422, "invalid", "remind_at must be a date/time string.");
+    }
     nextIso = localDateTimeToUtcIso(opts.remind_at, tz);
   } else {
-    const mins = Math.min(Math.max(Math.round(opts.minutes ?? 15), 1), 10_080);
+    const rawMins = opts.minutes === undefined || opts.minutes === null ? 15 : opts.minutes;
+    if (typeof rawMins !== "number" || !Number.isFinite(rawMins)) {
+      throw new HttpError(422, "invalid", "minutes must be a finite number.");
+    }
+    const mins = Math.min(Math.max(Math.round(rawMins), 1), 10_080);
     nextIso = new Date(Date.now() + mins * 60_000).toISOString();
   }
   const at = now();
@@ -213,32 +372,41 @@ export async function snoozeReminder(
   return reminderView(row);
 }
 
-export async function completeReminder(ws: Db, id: string, tz: string): Promise<ReminderView> {
+export async function completeReminder(
+  ws: Db,
+  id: string,
+  tz: string,
+  expectedRemindAt?: string,
+): Promise<{ reminder: ReminderView; alreadyHandled: boolean }> {
   const existing = await getReminder(ws, id);
+  if (expectedRemindAt && Date.parse(existing.remind_at) !== Date.parse(expectedRemindAt)) {
+    return { reminder: existing, alreadyHandled: true };
+  }
   const at = now();
   if (existing.repeat_rule) {
-    const p = localParts(Date.parse(existing.remind_at) || Date.now(), tz);
-    const today = dayIn(Date.now(), tz);
-    const nextDay = nextRecurrenceDate(p.day, existing.repeat_rule, today);
-    const nextIso = localDateTimeToUtcIso(`${nextDay} ${p.hhmm}`, tz);
+    const nextIso = advanceReminderUtcIso(existing.remind_at, existing.repeat_rule, tz, Date.now());
     const res = await ws.tx([
       {
-        sql: "UPDATE reminders SET remind_at = ?, sent_at = NULL, done_at = NULL, updated_at = ? WHERE id = ?",
-        args: [nextIso, at, id],
+        sql: "UPDATE reminders SET remind_at = ?, sent_at = NULL, done_at = NULL, updated_at = ? WHERE id = ? AND remind_at = ? RETURNING *",
+        args: [nextIso, at, id, existing.remind_at],
       },
-      { sql: "SELECT * FROM reminders WHERE id = ?", args: [id] },
     ]);
-    const row = res[1]?.[0];
-    if (!row) throw new HttpError(404, "not_found", `Reminder ${id} was not found.`);
-    return reminderView(row);
+    const row = res[0]?.[0];
+    if (!row) return { reminder: await getReminder(ws, id), alreadyHandled: true };
+    return { reminder: reminderView(row), alreadyHandled: false };
+  }
+  if (existing.done_at) {
+    return { reminder: existing, alreadyHandled: true };
   }
   const res = await ws.tx([
-    { sql: "UPDATE reminders SET done_at = ?, updated_at = ? WHERE id = ?", args: [at, at, id] },
-    { sql: "SELECT * FROM reminders WHERE id = ?", args: [id] },
+    {
+      sql: "UPDATE reminders SET done_at = ?, updated_at = ? WHERE id = ? AND done_at IS NULL RETURNING *",
+      args: [at, at, id],
+    },
   ]);
-  const row = res[1]?.[0];
-  if (!row) throw new HttpError(404, "not_found", `Reminder ${id} was not found.`);
-  return reminderView(row);
+  const row = res[0]?.[0];
+  if (!row) return { reminder: await getReminder(ws, id), alreadyHandled: true };
+  return { reminder: reminderView(row), alreadyHandled: false };
 }
 
 export async function deleteReminder(ws: Db, id: string): Promise<void> {
@@ -246,26 +414,56 @@ export async function deleteReminder(ws: Db, id: string): Promise<void> {
   if (!res[0]?.length) throw new HttpError(404, "not_found", `Reminder ${id} was not found.`);
 }
 
-/** Updates only the notifications block of settings and saves with validation. */
+/** Updates only the notifications block of settings and saves with validation and optimistic concurrency. */
 export async function updateNotificationSettings(
   ws: Db,
   patch: Record<string, unknown>,
 ): Promise<Settings["notifications"]> {
   const loaded = await loadSettings(ws);
-  const merged: Settings = validate({
-    ...loaded.settings,
-    notifications: {
-      ...loaded.settings.notifications,
-      ...patch,
-    },
-  });
+  if (loaded.invalid) {
+    throw new HttpError(
+      409,
+      "settings_invalid",
+      "Your saved settings could not be read cleanly. Open Settings in the web app to review and save them first.",
+    );
+  }
+  let merged: Settings;
+  try {
+    merged = validate({
+      ...loaded.settings,
+      notifications: {
+        ...loaded.settings.notifications,
+        ...patch,
+      },
+    });
+  } catch (err) {
+    if (err instanceof SettingsError) throw new HttpError(422, "invalid", err.message);
+    throw err;
+  }
   const at = now();
-  await ws.tx([
-    {
-      sql: `INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET version = version + 1, data_json = excluded.data_json, updated_at = excluded.updated_at`,
-      args: [JSON.stringify(merged), at],
-    },
-  ]);
+  const payload = JSON.stringify(merged);
+  try {
+    if (loaded.version === 0) {
+      await ws.tx(
+        [{ sql: "INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)", args: [payload, at] }],
+        { sql: "NOT EXISTS (SELECT 1 FROM settings WHERE id = 1)", args: [] },
+      );
+    } else {
+      await ws.tx(
+        [
+          {
+            sql: "UPDATE settings SET version = version + 1, data_json = ?, updated_at = ? WHERE id = 1",
+            args: [payload, at],
+          },
+        ],
+        { sql: "(SELECT version FROM settings WHERE id = 1) = ?", args: [loaded.version] },
+      );
+    }
+  } catch (err) {
+    if (err instanceof DbError && err.guard) {
+      throw new HttpError(409, "conflict", "Settings were updated elsewhere. Please try again.");
+    }
+    throw err;
+  }
   return merged.notifications;
 }

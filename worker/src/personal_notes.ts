@@ -23,7 +23,7 @@ export function noteView(row: Row): PersonalNoteView {
 
 function checkText(v: unknown, field: string, max: number, required = false): string {
   if (typeof v !== "string") throw new HttpError(422, "invalid", `${field} must be text.`);
-  const value = field === "body" ? v.trim() : v.replace(/\s+/g, " ").trim();
+  const value = field === "body" || field === "append_body" ? v.trim() : v.replace(/\s+/g, " ").trim();
   if (required && !value) throw new HttpError(422, "invalid", `${field} cannot be empty.`);
   if (value.length > max) throw new HttpError(422, "invalid", `${field} is longer than ${max} characters.`);
   return value;
@@ -57,19 +57,23 @@ export async function listPersonalNotes(
   opts?: { q?: string; pinnedOnly?: boolean; limit?: number },
 ): Promise<PersonalNoteView[]> {
   const limit = Math.min(Math.max(opts?.limit ?? 100, 1), 200);
+  const q = (opts?.q ?? "").trim().toLowerCase();
+  // When searching, scan up to 200 rows before filtering so older notes are not cut off by a small limit.
+  const sqlLimit = q ? 200 : limit;
   const rows = await ws.all(
     `SELECT * FROM personal_notes ${opts?.pinnedOnly ? "WHERE pinned = 1" : ""}
      ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
-    [limit],
+    [sqlLimit],
   );
   const all = rows.map(noteView);
-  const q = (opts?.q ?? "").trim().toLowerCase();
   if (!q) return all;
   const words = q.split(/\s+/).filter(Boolean);
-  return all.filter((n) => {
-    const hay = `${n.id} ${n.title} ${n.body}`.toLowerCase();
-    return words.every((w) => hay.includes(w));
-  });
+  return all
+    .filter((n) => {
+      const hay = `${n.id} ${n.title} ${n.body}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    })
+    .slice(0, limit);
 }
 
 export async function getPersonalNote(ws: Db, id: string): Promise<PersonalNoteView> {
@@ -91,18 +95,31 @@ export async function addPersonalNote(ws: Db, input: AddPersonalNoteInput): Prom
   if (input.items !== undefined) {
     body = addChecklistItems(body, checkStringList(input.items, "items"));
   }
+  if (body.length > 8000) throw new HttpError(422, "invalid", "body is longer than 8000 characters.");
+  if (input.pinned !== undefined && typeof input.pinned !== "boolean") {
+    throw new HttpError(422, "invalid", "pinned must be true or false.");
+  }
   const pinned = input.pinned === true ? 1 : 0;
 
   for (let attempt = 0; attempt < 4; attempt++) {
     const seqRow = await ws.one(
-      "SELECT COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1 AS seq FROM personal_notes WHERE id LIKE 'P-%'",
+      `SELECT MAX(n) AS seq FROM (
+         SELECT COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1 AS n FROM personal_notes WHERE id LIKE 'P-%'
+         UNION ALL
+         SELECT COALESCE(CAST(value AS INTEGER), 1) AS n FROM sync_state WHERE key = 'next_personal_note_seq'
+       )`,
     );
-    const seq = num(seqRow?.seq) || 1;
+    const seq = Math.max(num(seqRow?.seq) || 1, 1);
     const id = `P-${String(seq).padStart(3, "0")}`;
     const at = now();
     try {
       const res = await ws.tx(
         [
+          {
+            sql: `INSERT INTO sync_state (key, value) VALUES ('next_personal_note_seq', ?)
+                  ON CONFLICT(key) DO UPDATE SET value = CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`,
+            args: [String(seq + 1)],
+          },
           {
             sql: `INSERT INTO personal_notes (id, title, body, pinned, revision, created_at, updated_at)
                   VALUES (?, ?, ?, ?, 1, ?, ?)`,
@@ -112,7 +129,7 @@ export async function addPersonalNote(ws: Db, input: AddPersonalNoteInput): Prom
         ],
         { sql: "NOT EXISTS (SELECT 1 FROM personal_notes WHERE id = ?)", args: [id] },
       );
-      const row = res[1]?.[0];
+      const row = res[2]?.[0];
       if (!row) throw new HttpError(500, "internal", "The note could not be read back.");
       return noteView(row);
     } catch (err) {

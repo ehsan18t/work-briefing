@@ -10,9 +10,9 @@ Your refreshes run inside your own GitHub Actions runner repository (the main re
 
 1. Open your Work Briefing website URL and click **Sign in with Google**.
 2. Open **Settings -> Profile**:
-   * Enter your **Name**, **Aliases** (nicknames or first name colleagues use in chat/meetings), **Email**, **Timezone** (for example, `Asia/Dhaka` or `America/New_York`), and **Morning hour** (the local hour when your daily automatic refresh triggers).
-   * Click **Save**.
-3. Open **Settings -> Sources** and turn on the Google sources you want (**Gmail**, **Calendar**, **Chat**, **Meeting notes**), then click **Save**.
+   * Enter your **Name**, **Other names people use for you** (nicknames or first name colleagues use in chat/meetings), **Work email**, **Timezone** (for example, `Asia/Dhaka` or `America/New_York`), and **Morning refresh hour** (the local hour when your daily automatic refresh triggers).
+   * Click **Save settings**.
+3. Open **Settings -> Sources** and turn on the Google sources you want (**Gmail**, **Calendar**, **Chat**, **Meeting notes**), then click **Save settings**.
 4. Open **Settings -> Connections -> Google** and click **Connect Google**.
    * Approve the read-only permissions for the sources you enabled.
    * *(If the app is an External unverified app, click **Advanced -> Go to Work Briefing (unsafe)** to complete consent.)*
@@ -80,7 +80,7 @@ If your projects live on separate Jira Cloud sites, add one `JIRA_SITES_JSON` se
 
 ## Step 4: Connect Your Runner Repository to Work Briefing
 
-This lets the website trigger your GitHub Actions workflow whenever you click **Refresh now** or when your morning schedule fires.
+This lets the website trigger your GitHub Actions workflow whenever you click **Refresh** or when your morning schedule fires.
 
 1. On GitHub, open **Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens -> Generate new token**.
 2. Configure the token:
@@ -98,22 +98,22 @@ This lets the website trigger your GitHub Actions workflow whenever you click **
 
 ## Step 5: Run Your First Refresh and Configure Projects
 
-1. Go to **Today** and click **Refresh now**.
+1. Go to **Today** and click **Refresh**.
    * The status pill progresses through **Waiting for GitHub**, **Running**, and **Finished**, with a link to run details and logs.
    * Your first refresh reads back **30 days** by default (configurable in **Settings -> Sources -> First refresh**; set to `0` to skip backfill).
    * During this first run, the runner discovers your available **Google Chat spaces**, **GitHub repositories**, and **Jira projects/statuses** so you can select them from dropdowns instead of typing them by hand.
 2. Once the first run finishes, open **Settings -> Projects** to set up your projects:
    * Add a project card for each project you work on.
    * Pick its **Google Chat spaces / group chats**, **GitHub repositories**, and **Jira Cloud site & project keys** directly from the discovered lists.
-   * Click **Save**.
+   * Click **Save settings**.
 3. *(Optional)* To pull historical messages for newly selected Chat spaces or repos, open **Settings -> Connections -> Runs**, enter the number of days under **Backfill** (up to 90), and click **Backfill now**.
 
 ---
 
 ## How Ongoing Refreshes Work
 
-* **Automatic daily refresh:** Every 15 minutes the Cloudflare Worker checks if your configured **Morning hour** (**Settings -> Profile**) has passed for today and dispatches one automatic refresh per day.
-* **Manual refresh:** Click **Refresh now** on **Today**, run the `request_refresh` MCP tool, or trigger **Actions -> refresh -> Run workflow** directly on GitHub (leaving `run_id` blank).
+* **Automatic daily refresh:** Every 15 minutes the Cloudflare Worker checks if your configured **Morning refresh hour** (**Settings -> Profile**) has passed for today and dispatches one automatic refresh per day.
+* **Manual refresh:** Click **Refresh** on **Today**, run the `request_refresh` MCP tool, or trigger **Actions -> refresh -> Run workflow** directly on GitHub (leaving `run_id` blank).
 * **Skip AI option:** In GitHub's **Run workflow** form, turning on `skip_briefing` syncs all sources and extracts transcripts while leaving briefing chunks pending (useful if you want to process a large backlog manually with [docs/MANUAL_AI.md](MANUAL_AI.md)).
 * **6-hour backstop schedule:** The workflow's `cron: "23 */6 * * *"` only picks up runs that the website queued but failed to dispatch. It never starts duplicate runs on its own.
 * **Live Calendar sync (no runner needed):** Independently of GitHub Actions, the Cloudflare Worker syncs your Google Calendar live every 5 minutes and re-verifies each meeting right before Telegram alerts fire.

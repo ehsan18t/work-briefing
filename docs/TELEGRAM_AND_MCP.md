@@ -3,7 +3,7 @@
 Work Briefing gives you two fast ways to interact with your tasks, lists, reminders, and meeting memory without opening the web app:
 
 1. **Telegram Bot:** Live 1-minute meeting alerts (with zero false positives on reschedules), daily digests, custom timed reminders, and natural-language text or voice note capture.
-2. **MCP Server:** Direct access to 23 tools from any AI assistant that supports HTTP MCP with a `Bearer` token (such as Claude Desktop, Cursor, Antigravity, or Gemini CLI).
+2. **MCP Server:** Direct access to 26 tools from any AI assistant that supports HTTP MCP with a `Bearer` token (such as Claude Desktop, Cursor, Antigravity, or Gemini CLI).
 
 ---
 
@@ -57,11 +57,13 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setMyCommands" \
   -H "Content-Type: application/json" \
   -d '{
     "commands": [
+      { "command": "ai", "description": "Parse text or arm a 5-min window for a voice note" },
       { "command": "today", "description": "Today focus, meetings, and pinned lists" },
       { "command": "personal", "description": "Personal tasks and shopping/medicine lists" },
       { "command": "reminders", "description": "Upcoming timed reminders" },
       { "command": "done", "description": "Mark a task done, e.g. /done T-064" },
       { "command": "context", "description": "Search tasks, promises, and meetings on a topic" },
+      { "command": "cancel", "description": "Cancel an armed /ai capture session" },
       { "command": "help", "description": "Show examples and commands" }
     ]
   }'
@@ -71,11 +73,11 @@ Both commands should return `{"ok":true,...}`.
 
 ### Step 4 (Each User): Link Your Telegram Account
 
-1. Open your bot in Telegram (`https://t.me/<your_bot_username>`) and tap **Start** (or send `/start`).
-2. The bot replies with your numeric **Telegram chat ID** (for example, `123456789`).
-3. Open Work Briefing -> **Settings -> Notifications -> Telegram bot**.
-4. Paste your **Telegram chat ID** and click **Link**.
-5. Click **Send test message** to verify delivery.
+Telegram linking uses a verified one-time link code in a **private 1-on-1 chat** (group chats are blocked to protect your private workspace data):
+
+1. Open Work Briefing -> **Settings -> Notifications -> Telegram bot** and click **Generate link code**.
+2. Either click **Open in Telegram** (and tap **Start**) or copy and send the `/start wbtg_...` command directly in a private chat with your bot.
+3. Click **Check connection** in Work Briefing, then click **Send test message** to verify delivery.
 
 ---
 
@@ -94,20 +96,24 @@ All notification settings live in **Settings -> Notifications** (and can also be
 * **Daily digests and check-ins (respect Quiet hours):**
   * **Morning briefing digest** (default `09:00`): today's meetings, needs-attention tasks, personal priorities, and pinned lists.
   * **Midday urgent & overdue nudge** (default `14:00`, weekdays): overdue and urgent items still open.
-  * **End-of-day check-in** (default `19:00`): remaining items with a one-tap **Move lower-priority items to tomorrow** button.
+  * **End-of-day check-in** (default `19:00`): remaining items with a one-tap **Roll normal tasks to tomorrow** button.
 * **Custom timed reminders (`R-xxx`):**
-  * Always fire at their scheduled time with inline **Done**, **Snooze 15m**, **Snooze 1h**, and **Tomorrow 9am** buttons.
+  * Always fire at their scheduled time with inline **Done**, **+15m**, **+1h**, and **Tomorrow 9am** buttons.
 
-### Natural Language Text & Voice Notes
-Send any text message or voice note (up to 8 MB) directly to the bot:
-* *"Remind me today at 6pm to buy Napa and Vitamin D"* -> creates a personal task with checklist items and a 6:00 PM reminder.
-* *"Add eye drops to my medicine list"* -> appends to your matching pinned personal list (`P-xxx`), or creates one.
-* *"What medicines do I need to buy?"* -> shows the unchecked items on your list.
-* *"What did I promise Alex?"* -> searches your open tasks, commitments, and meeting memory.
-* *"Move my non-urgent tasks to tomorrow"* -> runs a bulk reschedule while keeping urgent items on today.
-* *"Also send me a 5-minute meeting reminder"* -> updates `notifications.meeting_minutes_before` to `[10, 5, 1]`.
+### On-Demand AI Text & Voice Notes (`/ai`)
+To save Gemini API quota, plain messages and voice notes are **not** sent to the AI unless you explicitly use `/ai` (aliases: `/ask`, `/voice`):
+* **One-shot text:** Prefix your message with `/ai`:
+  * `/ai Remind me today at 6pm to buy Napa and Vitamin D` -> creates a personal task with checklist items and a 6:00 PM reminder.
+  * `/ai Add eye drops to my medicine list` -> appends to your matching pinned personal list (`P-xxx`), or creates one.
+  * `/ai What medicines do I need to buy?` -> shows the unchecked items on your list.
+  * `/ai What did I promise Alex?` -> searches your open tasks, commitments, and meeting memory.
+  * `/ai Move my non-urgent tasks to tomorrow` -> runs a bulk reschedule while keeping urgent items on today.
+  * `/ai Also send me a 5-minute meeting reminder` -> updates `notifications.meeting_minutes_before` to `[10, 5, 1]`.
+* **Voice notes (up to 2 MB) or follow-up text:** Send `/ai` by itself first. The bot listens for your next text message or voice note for 5 minutes (send `/cancel` to stop early).
 
-### Quick Slash Commands
+### Quick Slash Commands (No AI Quota Used)
+* `/ai [message]` - Parse a message with Gemini 3.5 Flash Lite, or arm a 5-minute capture window for a voice note.
+* `/cancel` - Cancel an armed `/ai` capture window.
 * `/today` - Today's meetings, focus tasks, personal priorities, and pinned lists.
 * `/personal` - All open personal tasks and checklists/lists.
 * `/reminders` - Upcoming scheduled reminders.
@@ -145,17 +151,18 @@ Example generic MCP JSON config (works in Cursor, Windsurf, Antigravity, Claude 
 }
 ```
 
-### Available MCP Tools (23)
+### Available MCP Tools (26)
 
 | Group | Tool | What It Does |
 | :--- | :--- | :--- |
 | **Brief & Tasks** | `get_brief` | Returns today's ranked brief, upcoming meetings, waiting-on-others, FYI notes, and personal lists (`scope`: `all`, `work`, or `personal`). |
-| | `search_tasks` | Fast trigram + fuzzy search across all historical tasks (supports `q`, `status`, `scope`, `since`, `until`, `cursor`). |
+| | `search_tasks` | Fast trigram + fuzzy search across all historical tasks (supports `query`, `status`, `scope`, `since`, `until`, `cursor`). |
 | | `get_task` | Fetches full details, checklist, evidence, and history for one task ID. |
-| | `add_task` | Adds a work or personal task with optional priority, due/planned date, checklist items, and recurrence (`daily`, `weekdays`, `weekly`, `monthly`, `every:N:days`). |
-| | `edit_task` | Updates title, status (`complete`/`cancel`/`reopen`), priority, dates, scope, recurrence, or safely appends/toggles checklist items without overwriting existing notes. |
+| | `add_task` | Adds a work or personal task with optional priority, due/planned date, checklist items, and recurrence (`daily`, `weekdays`, `weekly`, `monthly`). |
+| | `edit_task` | Updates title, priority, dates, project, scope, recurrence, notes, or safely appends/toggles checklist items without overwriting existing notes. |
+| | `complete_task` / `drop_task` / `reopen_task` | Marks a task completed (advancing recurring tasks), drops/cancels a task, or reopens a closed task. |
 | | `bulk_reschedule` | Moves eligible today tasks (up to `max_priority`) to a target date while keeping higher-priority items untouched. |
-| **Notes & Lists** | `dismiss_note` / `reopen_note` | Dismisses or reopens extracted FYI / learning / waiting notes (`F-`, `L-`, `W-`). |
+| **Notes & Lists** | `dismiss_note` / `reopen_note` | Dismisses or reopens extracted FYI / info / learning / waiting notes (`F-`, `I-`, `L-`, `W-`). |
 | | `list_personal_notes` | Lists or searches pinned personal lists and notes (`P-xxx`). |
 | | `save_personal_note` | Creates a new personal list/note with optional checklist items and pinned flag. |
 | | `edit_personal_note` | Renames, pins/unpins, appends notes, adds checklist items, or toggles checklist items on a `P-xxx` list. |

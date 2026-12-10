@@ -60,8 +60,8 @@ export function hourIn(ms: number, tz: string): number {
 }
 
 export function dueDay(due: string, tz: string): string {
-  // Times without an offset come from the AI and are already local.
-  if (due.length === 10 || (!due.includes("+") && !due.endsWith("Z"))) return due.slice(0, 10);
+  // Times without an explicit Z or +/-HH:MM offset come from the AI and are already local.
+  if (due.length === 10 || !/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(due)) return due.slice(0, 10);
   return localDay(due, tz);
 }
 

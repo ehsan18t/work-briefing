@@ -2,7 +2,7 @@
 
 import type { Runner, RunView } from "../../shared/types.ts";
 import { open, seal } from "./crypto.ts";
-import { type Db, num, type Row, str } from "./db.ts";
+import { type Db, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { dayIn, hourIn } from "./ranking.ts";
 import { loadSettings } from "./tasks.ts";
@@ -115,25 +115,29 @@ export async function getRun(ws: Db, id: string): Promise<RunView> {
   return runView(row);
 }
 
-/** Marks runs that stopped responding, or never started, as failed. */
-async function expire(ws: Db): Promise<void> {
-  const t = Date.now();
-  await ws.many([
+function expireStmts(t = Date.now()): Stmt[] {
+  const stamp = now();
+  return [
     {
       // A new claim generation fences off the old job: its later writes and its finish are refused.
       sql: "UPDATE runs SET state = 'failed', claim_gen = claim_gen + 1, problem = 'The job stopped responding.', finished_at = ? WHERE state = 'running' AND heartbeat_at < ?",
-      args: [now(), new Date(t - 2 * LEASE_MS).toISOString()],
+      args: [stamp, new Date(t - 2 * LEASE_MS).toISOString()],
     },
     {
       sql: "UPDATE runs SET state = 'failed', problem = 'The job never claimed this run. Check the Actions tab of your runner repository: workflows may be disabled, or TURSO_AUTH_TOKEN may have expired (Settings → Connections).', finished_at = ? WHERE state = 'dispatched' AND dispatched_at < ?",
-      args: [now(), new Date(t - START_TIMEOUT_MS).toISOString()],
+      args: [stamp, new Date(t - START_TIMEOUT_MS).toISOString()],
     },
     {
       // The six-hourly backstop or a manual GitHub run would have claimed it by now.
       sql: "UPDATE runs SET state = 'failed', problem = CASE WHEN problem = '' THEN 'The refresh never started.' ELSE problem END, finished_at = ? WHERE state = 'queued' AND created_at < ?",
-      args: [now(), new Date(t - QUEUED_TIMEOUT_MS).toISOString()],
+      args: [stamp, new Date(t - QUEUED_TIMEOUT_MS).toISOString()],
     },
-  ]);
+  ];
+}
+
+/** Marks runs that stopped responding, or never started, as failed. */
+async function expire(ws: Db): Promise<void> {
+  await ws.many(expireStmts());
 }
 
 /** Returns the active run, or queues and dispatches a new one. Repeat requests return the same ID. */
@@ -246,17 +250,27 @@ async function markRunner(env: Env, user: User, status: string): Promise<void> {
 }
 
 /** Every 15 minutes: retry queued runs, expire stuck ones, and start the morning refresh. */
-export async function scheduled(env: Env): Promise<void> {
-  const users = (await control(env).all("SELECT * FROM users")).map(toUser);
+export async function scheduled(
+  env: Env,
+  prefetchedUsers?: User[],
+  settingsCache?: Map<string, { settings: import("./settings.ts").Settings; version: number }>,
+  runnerUserIds?: Set<string>,
+): Promise<void> {
+  const users = prefetchedUsers ?? (await control(env).all("SELECT * FROM users")).map(toUser);
   for (const user of users) {
     try {
       const ws = workspace(env, user);
-      await expire(ws);
-      const queued = await ws.one("SELECT id, debug FROM runs WHERE state = 'queued' ORDER BY created_at LIMIT 1");
+      // Batch expire + queued-run lookup into one Turso subrequest using the exact same rules as expire().
+      const [, , , queuedRows = []] = await ws.many([
+        ...expireStmts(),
+        { sql: "SELECT id, debug FROM runs WHERE state = 'queued' ORDER BY created_at LIMIT 1" },
+      ]);
+      const queued = queuedRows[0];
       if (queued) await dispatch(env, user, ws, str(queued.id), num(queued.debug) === 1);
-      const { settings, version } = await loadSettings(ws);
-      // Without a runner repository the morning refresh could only wait in the queue.
-      if (!version || !(await runner(env, user))) continue;
+      const hasRunner = runnerUserIds ? runnerUserIds.has(user.id) : Boolean(await runner(env, user));
+      if (!hasRunner) continue;
+      const { settings, version } = settingsCache?.get(user.id) ?? (await loadSettings(ws));
+      if (!version) continue;
       const tz = settings.user.timezone;
       const day = dayIn(Date.now(), tz);
       if (user.last_scheduled_day === day || hourIn(Date.now(), tz) < settings.user.morning_hour) continue;

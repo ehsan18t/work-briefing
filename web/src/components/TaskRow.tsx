@@ -32,6 +32,7 @@ export function useTaskActions() {
     qc.invalidateQueries({ queryKey: ["brief"] });
     qc.invalidateQueries({ queryKey: ["tasks"] });
     qc.invalidateQueries({ queryKey: ["task"] });
+    qc.invalidateQueries({ queryKey: ["context"] });
   };
   const onError = (err: Error) => {
     const conflict = err instanceof ApiError && err.status === 409;
@@ -91,8 +92,10 @@ export function TaskRow({
   useEffect(() => {
     if (menuOpen) (menuView === "actions" ? firstItem : backItem).current?.focus({ preventScroll: true });
   }, [menuOpen, menuView]);
+  const qc = useQueryClient();
+  const briefData = qc.getQueryData<{ today?: string }>(["brief"]);
   const closed = task.status === "completed" || task.status === "cancelled";
-  const todayStr = dayjs().format("YYYY-MM-DD");
+  const todayStr = briefData?.today ?? dayjs().format("YYYY-MM-DD");
   const plannedToday = task.planned_date === todayStr;
   const plan = (value: string | null) => {
     setMenuOpen(false);
@@ -106,7 +109,7 @@ export function TaskRow({
     ? "Jira"
     : task.source_id?.startsWith("github:") || task.source_id?.startsWith("review:")
       ? "GitHub"
-      : ORIGIN_LABEL[task.origin] || (task.created_by === "website" ? "Manual" : "");
+      : ORIGIN_LABEL[task.origin] || (task.created_by === "web" || task.created_by === "website" ? "Manual" : "");
   const followUp = task.kind === "review" && task.re_review;
   const context = [
     showProject && task.project !== "General" && task.project !== "Personal" ? task.project : "",
@@ -206,6 +209,7 @@ export function TaskRow({
                 size={36}
                 variant="subtle"
                 color="gray"
+                className="wb-row-plan"
                 aria-label="Plan for today"
                 onClick={() => plan(todayStr)}
               >

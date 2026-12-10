@@ -1,15 +1,15 @@
 // 1-minute notification scheduler: meeting alerts (always fire, even outside work hours),
-// custom timed reminders (always fire), and morning / midday / end-of-day digests.
+// custom timed reminders (always fire, with recurring auto-advance), and morning/midday/EOD digests.
 
-import { type CalendarPayload, verifyCalendarEventLive } from "./calendar_sync.ts";
+import { type CalendarPayload, type TokenCache, verifyCalendarEventLive } from "./calendar_sync.ts";
 import { getContext } from "./context.ts";
-import { type Db, str } from "./db.ts";
-import { parseIso } from "./ranking.ts";
-import { formatLocalTime, localParts, reminderView } from "./reminders.ts";
+import { type Db, type Row, str } from "./db.ts";
+import { dueDay, parseIso } from "./ranking.ts";
+import { addCalendarDays, formatLocalTime, latestDueRecurringIso, localParts, reminderView } from "./reminders.ts";
 import type { Settings } from "./settings.ts";
-import { brief, loadSettings } from "./tasks.ts";
-import { escHtml, formatTodayBriefHtml, type InlineButton, sendTelegram } from "./telegram.ts";
-import { control, now, toUser, type User, workspace } from "./users.ts";
+import { brief } from "./tasks.ts";
+import { escHtml, formatTodayBriefHtml, type InlineButton, isSafeHttpUrl, sendTelegram } from "./telegram.ts";
+import { now, type User } from "./users.ts";
 
 const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "focusTime"]);
 
@@ -28,10 +28,21 @@ export function inQuietHours(hhmm: string, quietStart: string, quietEnd: string)
   return cur >= start || cur < end;
 }
 
-/** True when current local time is at or 1 minute past target HH:MM (resilient to minor cron jitter). */
-function atScheduledTime(curHhmm: string, targetHhmm: string): boolean {
-  const diff = hhmmToMinutes(curHhmm) - hhmmToMinutes(targetHhmm);
-  return diff === 0 || diff === 1;
+/**
+ * Checks whether current local HH:MM is at or 1 minute past target HH:MM (handles midnight wrap 23:59 -> 00:00).
+ * Returns the logical dedup day (yesterday if wrapped across midnight).
+ */
+export function matchScheduledTime(
+  curHhmm: string,
+  targetHhmm: string,
+  curDay: string,
+): { matched: boolean; dedupDay: string } {
+  const cur = hhmmToMinutes(curHhmm);
+  const target = hhmmToMinutes(targetHhmm);
+  const diff = (cur - target + 1440) % 1440;
+  if (diff !== 0 && diff !== 1) return { matched: false, dedupDay: curDay };
+  const wrapped = cur < target;
+  return { matched: true, dedupDay: wrapped ? addCalendarDays(curDay, -1) : curDay };
 }
 
 async function claimDedup(ws: Db, key: string): Promise<boolean> {
@@ -42,43 +53,93 @@ async function claimDedup(ws: Db, key: string): Promise<boolean> {
   return res.length > 0;
 }
 
-async function processDueReminders(ws: Db, env: Env, chatId: string, tz: string, nowIso: string): Promise<void> {
-  const due = await ws.all(
-    `SELECT * FROM reminders
-     WHERE done_at IS NULL AND sent_at IS NULL AND remind_at <= ?
-     ORDER BY remind_at ASC LIMIT 20`,
-    [nowIso],
-  );
-  for (const row of due) {
+async function releaseDedup(ws: Db, key: string): Promise<void> {
+  await ws.run("DELETE FROM notification_log WHERE dedup_key = ?", [key]).catch(() => undefined);
+}
+
+async function sendReminderAlert(
+  ws: Db,
+  env: Env,
+  chatId: string,
+  tz: string,
+  r: ReturnType<typeof reminderView>,
+  nowIso: string,
+): Promise<void> {
+  const lines = [`<b>Reminder</b>: ${escHtml(r.title)}`];
+  if (r.notes) lines.push(escHtml(r.notes));
+  const meta = [
+    formatLocalTime(r.remind_at, tz),
+    r.repeat_rule ? `repeats ${r.repeat_rule}` : "",
+    r.task_id ? `linked ${r.task_id}` : "",
+    r.id,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  lines.push(`<i>${escHtml(meta)}</i>`);
+
+  const remindMs = Date.parse(r.remind_at);
+  const doneToken = Number.isFinite(remindMs) ? `${r.id}:${remindMs}` : r.id;
+  const buttons: InlineButton[][] = [
+    [
+      { text: "Done", callback_data: `rem:done:${doneToken}` },
+      { text: "+15m", callback_data: `rem:snooze:${r.id}:15` },
+      { text: "+1h", callback_data: `rem:snooze:${r.id}:60` },
+      { text: "Tomorrow 9am", callback_data: `rem:tomorrow:${r.id}` },
+    ],
+  ];
+  try {
+    await sendTelegram(env, chatId, lines.join("\n"), buttons);
+  } catch (err) {
+    // Revert sent_at so the next cron tick can retry after transient Telegram failures.
+    await ws
+      .run("UPDATE reminders SET sent_at = NULL WHERE id = ? AND sent_at = ?", [r.id, nowIso])
+      .catch(() => undefined);
+    throw err;
+  }
+}
+
+async function processDueReminders(
+  ws: Db,
+  env: Env,
+  chatId: string,
+  tz: string,
+  nowMs: number,
+  nowIso: string,
+  dueRows: Row[],
+  sentRecurringRows: Row[],
+): Promise<void> {
+  // 1. Auto-advance unacknowledged recurring reminders whose next cycle has arrived (O(1), never loops).
+  for (const row of sentRecurringRows) {
     const r = reminderView(row);
-    // Mark sent first so a retry never double-notifies.
+    if (!r.repeat_rule) continue;
+    const fireIso = latestDueRecurringIso(r.remind_at, r.repeat_rule, tz, nowMs);
+    if (!fireIso) continue;
+    const updated = await ws.all(
+      `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
+       WHERE id = ? AND remind_at = ? RETURNING *`,
+      [fireIso, nowIso, nowIso, r.id, r.remind_at],
+    );
+    if (!updated[0]) continue;
+    try {
+      await sendReminderAlert(ws, env, chatId, tz, reminderView(updated[0]), nowIso);
+    } catch (err) {
+      console.error("recurring reminder send failed", err instanceof Error ? err.message : "unknown");
+    }
+  }
+
+  // 2. Fire all newly due reminders (isolated so one failure never starves later alerts).
+  for (const row of dueRows) {
+    const r = reminderView(row);
     const claimed = await ws.all(
       "UPDATE reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id",
       [nowIso, nowIso, r.id],
     );
     if (!claimed.length) continue;
-
-    const lines = [`<b>Reminder</b>: ${escHtml(r.title)}`];
-    if (r.notes) lines.push(escHtml(r.notes));
-    const meta = [
-      formatLocalTime(r.remind_at, tz),
-      r.repeat_rule ? `repeats ${r.repeat_rule}` : "",
-      r.task_id ? `linked ${r.task_id}` : "",
-      r.id,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    lines.push(`<i>${escHtml(meta)}</i>`);
-
-    const buttons: InlineButton[][] = [
-      [
-        { text: "Done", callback_data: `rem:done:${r.id}` },
-        { text: "+15m", callback_data: `rem:snooze:${r.id}:15` },
-        { text: "+1h", callback_data: `rem:snooze:${r.id}:60` },
-        { text: "Tomorrow 9am", callback_data: `rem:tomorrow:${r.id}` },
-      ],
-    ];
-    await sendTelegram(env, chatId, lines.join("\n"), buttons);
+    try {
+      await sendReminderAlert(ws, env, chatId, tz, r, nowIso);
+    } catch (err) {
+      console.error("reminder send failed", err instanceof Error ? err.message : "unknown");
+    }
   }
 }
 
@@ -88,29 +149,19 @@ async function processMeetingReminders(
   user: User,
   chatId: string,
   settings: Settings,
+  tokenCache: TokenCache,
+  eventRows: Row[],
+  existingDedupKeys: Set<string>,
   nowMs: number,
 ): Promise<void> {
   const cfg = settings.notifications;
-  if (!cfg.meeting_reminders || !cfg.meeting_minutes_before.length) return;
+  if (!cfg.meeting_reminders || !cfg.meeting_minutes_before.length || !eventRows.length) return;
 
   const offsets = [...cfg.meeting_minutes_before].sort((a, b) => b - a);
-  const maxOffset = offsets[0] ?? 10;
-  const fromIso = new Date(nowMs - 60_000).toISOString();
-  const toIso = new Date(nowMs + (maxOffset + 3) * 60_000).toISOString();
-
-  const events = await ws.all(
-    `SELECT source_key, item_timestamp, payload_json FROM raw_items
-     WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
-     ORDER BY item_timestamp ASC LIMIT 40`,
-    [fromIso, toIso],
-  );
-  if (!events.length) return;
-
   const tz = settings.user.timezone;
   const firstOffset = offsets[0];
-  const tokenCache: { token?: string; failed?: boolean } = {};
 
-  for (const row of events) {
+  for (const row of eventRows) {
     let p: Record<string, unknown> = {};
     try {
       p = JSON.parse(str(row.payload_json) || "{}") as Record<string, unknown>;
@@ -121,7 +172,6 @@ async function processMeetingReminders(
     if (typeof p.event_type === "string" && MARKER_EVENTS.has(p.event_type)) continue;
 
     const start = String(p.start || str(row.item_timestamp) || "");
-    // Skip all-day events (no exact start time).
     if (start.length <= 10) continue;
     const startMs = parseIso(start);
     if (Number.isNaN(startMs)) continue;
@@ -135,17 +185,19 @@ async function processMeetingReminders(
     for (const offset of offsets) {
       // Fire inside a 2-minute window [offset - 2, offset] to survive cron jitter without missing.
       if (minsLeft > offset || minsLeft <= offset - 2) continue;
-      // Avoid firing a 10-min alert when the meeting is already 1 min away (e.g. after a late calendar sync).
       const nextSmaller = offsets.find((o) => o < offset);
       if (nextSmaller !== undefined && minsLeft <= nextSmaller) continue;
 
       const dedupKey = `meeting:${sourceKey}:${start}:${offset}`;
-      // Verify live against Google Calendar right before alerting so last-second reschedules/cancellations never false-fire.
+      // Skip live Google verification if this alert already fired on the previous minute's tick!
+      if (existingDedupKeys.has(dedupKey)) continue;
+
       const verified = await verifyCalendarEventLive(
         env,
         ws,
         user,
         settings,
+        chatId,
         sourceKey,
         p as Partial<CalendarPayload>,
         tokenCache,
@@ -154,6 +206,7 @@ async function processMeetingReminders(
       if (!verified.stillValid) break;
 
       if (!(await claimDedup(ws, dedupKey))) continue;
+      existingDedupKeys.add(dedupKey);
 
       const liveTitle = verified.payload.title || title;
       const liveMeet = verified.payload.meet_link || meetLink;
@@ -202,16 +255,30 @@ async function processMeetingReminders(
 
       const buttons: InlineButton[][] = [];
       const rowBtns: InlineButton[] = [];
-      if (liveMeet) rowBtns.push({ text: "Join Google Meet", url: liveMeet });
-      if (liveCal) rowBtns.push({ text: "Calendar", url: liveCal });
+      if (isSafeHttpUrl(liveMeet)) rowBtns.push({ text: "Join Google Meet", url: liveMeet });
+      if (isSafeHttpUrl(liveCal)) rowBtns.push({ text: "Calendar", url: liveCal });
       if (rowBtns.length) buttons.push(rowBtns);
 
-      await sendTelegram(env, chatId, lines.join("\n"), buttons);
+      try {
+        await sendTelegram(env, chatId, lines.join("\n"), buttons);
+      } catch (err) {
+        await releaseDedup(ws, dedupKey);
+        console.error("meeting alert send failed", err instanceof Error ? err.message : "unknown");
+      }
     }
   }
 }
 
-async function processMiddayNudge(ws: Db, env: Env, chatId: string, settings: Settings, day: string): Promise<void> {
+async function processMiddayNudge(
+  ws: Db,
+  env: Env,
+  chatId: string,
+  settings: Settings,
+  day: string,
+  existingDedupKeys: Set<string>,
+): Promise<void> {
+  const dedupKey = `digest:midday:${day}`;
+  if (existingDedupKeys.has(dedupKey)) return;
   const b = await brief(ws, settings);
   const allOpen = Object.values(b.tiers).flat();
   const overdue = allOpen.filter((t) => (t.overdue ?? 0) > 0);
@@ -220,7 +287,7 @@ async function processMiddayNudge(ws: Db, env: Env, chatId: string, settings: Se
     (t) => t.kind === "review" && t.re_review && t.tier !== "later" && t.tier !== "stale",
   );
   if (!overdue.length && !urgent.length && !followUps.length) return;
-  if (!(await claimDedup(ws, `digest:midday:${day}`))) return;
+  if (!(await claimDedup(ws, dedupKey))) return;
 
   const lines = ["<b>Midday check-in</b>"];
   if (overdue.length) {
@@ -235,21 +302,36 @@ async function processMiddayNudge(ws: Db, env: Env, chatId: string, settings: Se
     lines.push("\n<b>Follow-up PR reviews</b>");
     for (const t of followUps.slice(0, 4)) lines.push(`• ${escHtml(t.title)} <code>${t.id}</code>`);
   }
-  await sendTelegram(env, chatId, lines.join("\n"));
+  try {
+    await sendTelegram(env, chatId, lines.join("\n"));
+  } catch (err) {
+    await releaseDedup(ws, dedupKey);
+    throw err;
+  }
 }
 
-async function processEveningCheckin(ws: Db, env: Env, chatId: string, settings: Settings, day: string): Promise<void> {
+async function processEveningCheckin(
+  ws: Db,
+  env: Env,
+  chatId: string,
+  settings: Settings,
+  day: string,
+  existingDedupKeys: Set<string>,
+): Promise<void> {
+  const dedupKey = `digest:evening:${day}`;
+  if (existingDedupKeys.has(dedupKey)) return;
   const b = await brief(ws, settings);
+  const tz = settings.user.timezone;
   const allOpen = Object.values(b.tiers).flat();
   const dueOrPlannedToday = allOpen.filter(
     (t) =>
-      t.due_date?.slice(0, 10) === b.today ||
+      (t.due_date ? dueDay(t.due_date, tz) === b.today : false) ||
       t.planned_date === b.today ||
       (t.overdue ?? 0) > 0 ||
       (t.scope === "personal" && (t.priority === "urgent" || t.priority === "high")),
   );
   if (!dueOrPlannedToday.length) return;
-  if (!(await claimDedup(ws, `digest:evening:${day}`))) return;
+  if (!(await claimDedup(ws, dedupKey))) return;
 
   const workItems = dueOrPlannedToday.filter((t) => t.scope !== "personal");
   const personalItems = dueOrPlannedToday.filter((t) => t.scope === "personal");
@@ -269,63 +351,109 @@ async function processEveningCheckin(ws: Db, env: Env, chatId: string, settings:
     }
   }
   const buttons: InlineButton[][] = [[{ text: "Roll normal tasks to tomorrow", callback_data: "eod:rollover" }]];
-  await sendTelegram(env, chatId, lines.join("\n"), buttons);
+  try {
+    await sendTelegram(env, chatId, lines.join("\n"), buttons);
+  } catch (err) {
+    await releaseDedup(ws, dedupKey);
+    throw err;
+  }
 }
 
-/** Runs every minute from the Cloudflare Worker cron trigger. */
-export async function tickNotifications(env: Env, nowMs = Date.now()): Promise<void> {
-  if (!env.TELEGRAM_BOT_TOKEN?.trim()) return;
-  const users = (await control(env).all("SELECT * FROM users")).map(toUser);
+/** Runs every minute for one Telegram-linked user using a single batched Turso read. */
+export async function tickNotificationsForUser(
+  env: Env,
+  ws: Db,
+  user: User,
+  chatId: string,
+  settings: Settings,
+  tokenCache: TokenCache,
+  nowMs = Date.now(),
+  pruneLog = false,
+): Promise<void> {
+  if (!env.TELEGRAM_BOT_TOKEN?.trim() || !chatId) return;
+  const cfg = settings.notifications;
+  if (!cfg.enabled) return;
+
   const nowIso = new Date(nowMs).toISOString();
+  const tz = settings.user.timezone;
+  const lp = localParts(nowMs, tz);
+  const isWeekday = lp.weekday >= 1 && lp.weekday <= 5;
+  const quiet = inQuietHours(lp.hhmm, cfg.quiet_start, cfg.quiet_end);
 
-  for (const user of users) {
-    try {
-      const ws = workspace(env, user);
-      const tg = await ws.one("SELECT chat_id FROM telegram_connection WHERE id = 1");
-      if (!tg) continue;
-      const chatId = str(tg.chat_id);
-      if (!chatId) continue;
+  const offsets = [...cfg.meeting_minutes_before].sort((a, b) => b - a);
+  const maxOffset = offsets[0] ?? 10;
+  const fromIso = new Date(nowMs - 60_000).toISOString();
+  const toIso = new Date(nowMs + (maxOffset + 3) * 60_000).toISOString();
+  const recentLogSince = new Date(nowMs - 48 * 3_600_000).toISOString();
 
-      const { settings } = await loadSettings(ws);
-      const cfg = settings.notifications;
-      if (!cfg.enabled) continue;
+  // Combine all per-minute reads into ONE Turso HTTP subrequest.
+  const stmts = [
+    {
+      sql: `SELECT * FROM reminders
+            WHERE done_at IS NULL AND sent_at IS NULL AND remind_at <= ?
+            ORDER BY remind_at ASC LIMIT 20`,
+      args: [nowIso],
+    },
+    {
+      sql: `SELECT * FROM reminders
+            WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
+            ORDER BY remind_at ASC LIMIT 20`,
+      args: [nowIso],
+    },
+    {
+      sql: `SELECT source_key, item_timestamp, payload_json FROM raw_items
+            WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
+            ORDER BY item_timestamp ASC LIMIT 40`,
+      args: [fromIso, toIso],
+    },
+    {
+      sql: "SELECT dedup_key FROM notification_log WHERE sent_at >= ?",
+      args: [recentLogSince],
+    },
+  ];
+  if (pruneLog) {
+    stmts.push({
+      sql: "DELETE FROM notification_log WHERE dedup_key <> 'tg:ai_armed' AND sent_at < ?",
+      args: [new Date(nowMs - 14 * 86_400_000).toISOString()],
+    });
+  }
 
-      const tz = settings.user.timezone;
-      const lp = localParts(nowMs, tz);
-      const isWeekday = lp.weekday >= 1 && lp.weekday <= 5;
-      const quiet = inQuietHours(lp.hhmm, cfg.quiet_start, cfg.quiet_end);
+  const [dueRows = [], sentRecurringRows = [], eventRows = [], logRows = []] = await ws.many(stmts);
+  const existingDedupKeys = new Set(logRows.map((r) => str(r.dedup_key)));
 
-      // 1. Custom timed reminders ALWAYS fire (even during quiet hours).
-      await processDueReminders(ws, env, chatId, tz, nowIso);
+  // 1. Custom timed reminders ALWAYS fire (even during quiet hours).
+  await processDueReminders(ws, env, chatId, tz, nowMs, nowIso, dueRows, sentRecurringRows);
 
-      // 2. Meeting reminders ALWAYS fire (even outside work hours / quiet hours).
-      await processMeetingReminders(ws, env, user, chatId, settings, nowMs);
+  // 2. Meeting reminders ALWAYS fire (even outside work hours / quiet hours).
+  await processMeetingReminders(ws, env, user, chatId, settings, tokenCache, eventRows, existingDedupKeys, nowMs);
 
-      // 3. Digests & nudges respect quiet hours and weekday settings.
-      if (!quiet) {
-        if (
-          cfg.morning_digest &&
-          (!cfg.morning_weekdays_only || isWeekday) &&
-          atScheduledTime(lp.hhmm, cfg.morning_time) &&
-          (await claimDedup(ws, `digest:morning:${lp.day}`))
-        ) {
-          await sendTelegram(env, chatId, await formatTodayBriefHtml(ws, tz, "Good morning: Today's Brief"));
-        }
-
-        if (cfg.midday_nudge && (!cfg.midday_weekdays_only || isWeekday) && atScheduledTime(lp.hhmm, cfg.midday_time)) {
-          await processMiddayNudge(ws, env, chatId, settings, lp.day);
-        }
-
-        if (
-          cfg.evening_checkin &&
-          (!cfg.evening_weekdays_only || isWeekday) &&
-          atScheduledTime(lp.hhmm, cfg.evening_time)
-        ) {
-          await processEveningCheckin(ws, env, chatId, settings, lp.day);
+  // 3. Digests & nudges respect quiet hours and weekday settings.
+  if (!quiet) {
+    const morning = matchScheduledTime(lp.hhmm, cfg.morning_time, lp.day);
+    if (cfg.morning_digest && (!cfg.morning_weekdays_only || isWeekday) && morning.matched) {
+      const mKey = `digest:morning:${morning.dedupDay}`;
+      if (!existingDedupKeys.has(mKey) && (await claimDedup(ws, mKey))) {
+        try {
+          await sendTelegram(env, chatId, await formatTodayBriefHtml(ws, tz, "Good morning: Today's Brief", settings));
+        } catch (err) {
+          await releaseDedup(ws, mKey);
+          console.error("morning digest send failed", err instanceof Error ? err.message : "unknown");
         }
       }
-    } catch (err) {
-      console.error("notification tick failed for a user", err instanceof Error ? err.message : "unknown");
+    }
+
+    const midday = matchScheduledTime(lp.hhmm, cfg.midday_time, lp.day);
+    if (cfg.midday_nudge && (!cfg.midday_weekdays_only || isWeekday) && midday.matched) {
+      await processMiddayNudge(ws, env, chatId, settings, midday.dedupDay, existingDedupKeys).catch((err) =>
+        console.error("midday nudge failed", err instanceof Error ? err.message : "unknown"),
+      );
+    }
+
+    const evening = matchScheduledTime(lp.hhmm, cfg.evening_time, lp.day);
+    if (cfg.evening_checkin && (!cfg.evening_weekdays_only || isWeekday) && evening.matched) {
+      await processEveningCheckin(ws, env, chatId, settings, evening.dedupDay, existingDedupKeys).catch((err) =>
+        console.error("evening check-in failed", err instanceof Error ? err.message : "unknown"),
+      );
     }
   }
 }

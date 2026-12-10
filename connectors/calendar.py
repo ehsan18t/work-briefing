@@ -10,7 +10,7 @@ from connectors.rate_limit import QuotaPacer, execute_with_retry
 from core import localtime
 from core.db import WorkspaceDB
 
-_DOC_URL_RE = re.compile(r"docs\.google\.com/document/d/([a-zA-Z0-9_-]{15,})")
+_DOC_URL_RE = re.compile(r"docs\.google\.com/(?:a/[^/\s]+/)?document/(?:u/\d+/)?d/([a-zA-Z0-9_-]{15,})")
 
 
 def _extract_event_time(time_obj: dict[str, str] | None) -> str:
@@ -92,7 +92,11 @@ def sync_calendar(
 
     now = datetime.now(timezone.utc)
     if since_dt is None:
-        since_dt = now - timedelta(days=int(cal_cfg.get("lookback_days", 2)))
+        lookback = int(cal_cfg.get("lookback_days", 3))
+        drive_cfg = config.get("drive_transcripts") or {}
+        if drive_cfg.get("enabled", True) and drive_cfg.get("include_calendar_attachments", True):
+            lookback = max(lookback, 3)
+        since_dt = now - timedelta(days=lookback)
     if until_dt is None:
         until_dt = now + timedelta(days=int(cal_cfg.get("lookahead_days", 14)))
 
@@ -102,6 +106,8 @@ def sync_calendar(
 
     stats = {"inserted": 0, "updated": 0, "unchanged": 0}
     calendar_doc_meta: dict[str, dict[str, str]] = {}
+    doc_start_utc: dict[str, str] = {}
+    now_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     for cal_id in calendar_ids:
         page_token: str | None = None
@@ -166,15 +172,30 @@ def sync_calendar(
                         event.get("attendees", []) or [], user_email
                     )
                     doc_links = _extract_doc_links(event)
-                    for doc_id, doc_title in doc_links.items():
-                        calendar_doc_meta.setdefault(
-                            doc_id,
-                            {
-                                "event_title": title,
-                                "doc_title": doc_title,
-                                "event_start": start_str,
-                            },
+                    if doc_links:
+                        start_utc = (
+                            localtime.utc_stamp(localtime.day_start_utc(start_str))
+                            if start_str and len(start_str) == 10
+                            else localtime.utc_stamp(start_str) if start_str else ""
                         )
+                        for doc_id, doc_title in doc_links.items():
+                            prev_meta = calendar_doc_meta.get(doc_id)
+                            # Prefer richer metadata or newer past/current occurrences over older/future recurring instances.
+                            if prev_meta is None:
+                                calendar_doc_meta[doc_id] = {
+                                    "event_title": title,
+                                    "doc_title": doc_title,
+                                    "event_start": start_str,
+                                }
+                                doc_start_utc[doc_id] = start_utc
+                            else:
+                                if doc_title and not prev_meta.get("doc_title"):
+                                    prev_meta["doc_title"] = doc_title
+                                prev_utc = doc_start_utc.get(doc_id, "")
+                                if start_utc and start_utc <= now_utc and (not prev_utc or prev_utc > now_utc or start_utc > prev_utc):
+                                    prev_meta["event_title"] = title
+                                    prev_meta["event_start"] = start_str
+                                    doc_start_utc[doc_id] = start_utc
 
                     change_hints: list[str] = []
                     if prev:

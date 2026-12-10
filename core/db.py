@@ -897,6 +897,8 @@ class WorkspaceDB:
             "status": row["status"],
             "priority": row["priority"] or "",
             "user_priority": bool(row["user_priority"]) if "user_priority" in row.keys() else False,
+            "scope": (row["scope"] or "work") if "scope" in row.keys() else "work",
+            "repeat_rule": (row["repeat_rule"] or "") if "repeat_rule" in row.keys() else "",
             "due_date": row["due_date"],
             "requester": row["requester"],
             "notes": row["notes"],

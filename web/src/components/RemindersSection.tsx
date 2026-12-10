@@ -42,11 +42,31 @@ function formatReminderAt(iso: string, tz: string): string {
   }
 }
 
-function AddReminderModal({ onClose }: { onClose: () => void }) {
+function defaultLocalDateTime(tz: string): { date: string; time: string } {
+  const target = new Date(Date.now() + 3_600_000);
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hour12: false,
+    }).formatToParts(target);
+    const map = new Map(parts.map((p) => [p.type, p.value]));
+    const hh = String(Number(map.get("hour") ?? "9") % 24).padStart(2, "0");
+    return { date: `${map.get("year")}-${map.get("month")}-${map.get("day")}`, time: `${hh}:00` };
+  } catch {
+    return { date: dayjs(target).format("YYYY-MM-DD"), time: dayjs(target).format("HH:00") };
+  }
+}
+
+function AddReminderModal({ timezone, onClose }: { timezone: string; onClose: () => void }) {
   const qc = useQueryClient();
+  const initial = defaultLocalDateTime(timezone);
   const [title, setTitle] = useState("");
-  const [date, setDate] = useState(dayjs().format("YYYY-MM-DD"));
-  const [time, setTime] = useState(dayjs().add(1, "hour").format("HH:00"));
+  const [date, setDate] = useState(initial.date);
+  const [time, setTime] = useState(initial.time);
   const [repeat, setRepeat] = useState<RepeatRule>("");
   const [notes, setNotes] = useState("");
 
@@ -243,7 +263,7 @@ export function RemindersSection({ reminders, timezone }: { reminders: ReminderV
       ) : (
         <EmptyState message="No timed reminders scheduled. Add one here, via MCP, or by messaging your Telegram bot." />
       )}
-      {adding && <AddReminderModal onClose={() => setAdding(false)} />}
+      {adding && <AddReminderModal timezone={timezone} onClose={() => setAdding(false)} />}
     </Stack>
   );
 }

@@ -63,7 +63,7 @@
     "calendar": {
       "enabled": true,
       "calendar_ids": ["primary"],
-      "lookback_days": 2,
+      "lookback_days": 3,
       "lookahead_days": 14
     },
     "chat": {

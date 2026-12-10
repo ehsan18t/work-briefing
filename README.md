@@ -25,7 +25,7 @@ Work Briefing can run in two modes:
 * **Unified Today View:** Organizes work into clear sections (**Focus**, **Personal**, **Direct asks**, **PR reviews**, **Jira & my PRs**, **Later & stale**, **Waiting & FYI**) with upcoming meetings in an Agenda panel.
 * **Work and Personal Scopes:** Keep personal errands, shopping/medicine lists, and daily reminders alongside work tasks. Toggle **Work only** when screen-sharing to hide personal tasks and lists.
 * **Checklists and Pinned Lists (`P-xxx`):** Add interactive markdown checklists to any task or standalone personal list, with progress counts (`3/5`) and one-click ticking.
-* **Recurrence:** Repeat tasks and reminders on `daily`, `weekdays`, `weekly`, `monthly`, or `every:N:days` schedules. Completing a recurring task advances its date and resets its checklist.
+* **Recurrence:** Repeat tasks and reminders on `daily`, `weekdays`, `weekly`, or `monthly` schedules. Completing a recurring task advances its date and resets its checklist.
 * **Priorities and Planning:** Set `urgent`, `high`, `medium`, or `low` priority overrides, plan dates, bulk-reschedule lower-priority tasks, and inspect tasks in place without losing your scroll position.
 * **Command Palette and Themes:** Press `Ctrl+K` (or `Cmd+K`) to search tasks, lists, or meeting context, or switch between light, dark, and system themes.
 
@@ -45,10 +45,10 @@ Work Briefing can run in two modes:
 * **Meeting Alerts That Never Miss:** Checked every minute via Cloudflare Cron. Fires configurable reminders (default: **10 minutes** and **1 minute** before start), even during quiet hours or outside work hours, with relevant open tasks and promises attached to the first alert.
 * **Zero False Positives on Reschedules:** Syncs Google Calendar live every 5 minutes directly from the Worker and re-verifies each meeting live right before an alert fires. Rescheduled, cancelled, or newly added meetings trigger an instant Telegram update instead of a stale reminder.
 * **Daily Digests and Custom Reminders (`R-xxx`):** Configurable morning digest, midday urgent/overdue nudge, end-of-day check-in (with one-tap rollover to tomorrow), and one-off or recurring timed reminders with snooze buttons.
-* **Natural Text and Voice Note Capture:** Send a regular text message or voice note to the bot (powered by `gemini-3.5-flash-lite`) to add tasks, set reminders, append to shopping/medicine lists, or query your workspace.
+* **On-Demand Text and Voice Note Capture (`/ai`):** Use `/ai <message>` for one-shot natural-language commands, or send `/ai` alone to arm a 5-minute window for a voice note or text message (powered by `gemini-3.5-flash-lite`, cancelable with `/cancel`). Plain messages never spend Gemini quota.
 
 ### MCP Server for AI Assistants
-* Exposes **23 MCP tools** at `https://<your-worker>/mcp` authenticated with a per-user `Authorization: Bearer <key>` header. Works with any MCP client that supports custom HTTP headers.
+* Exposes **26 MCP tools** at `https://<your-worker>/mcp` authenticated with a per-user `Authorization: Bearer <key>` header. Works with any MCP client that supports custom HTTP headers.
 
 ---
 
@@ -155,7 +155,7 @@ work-briefing/
 │   │   ├── calendar_sync.ts     # 5-minute live Google Calendar sync and pre-alert verification
 │   │   ├── notify.ts            # 1-minute meeting alerts, custom reminders, and daily digests
 │   │   ├── telegram.ts          # Telegram webhook, inline buttons, and Gemini 3.5 Flash Lite capture
-│   │   ├── mcp.ts               # MCP JSON-RPC endpoint (23 tools)
+│   │   ├── mcp.ts               # MCP JSON-RPC endpoint (26 tools)
 │   │   ├── tasks.ts             # Tasks, checklists, recurrence, bulk reschedule, trigram search
 │   │   ├── personal_notes.ts    # Pinned personal lists and notes (P-xxx)
 │   │   ├── reminders.ts         # One-off and recurring timed reminders (R-xxx)

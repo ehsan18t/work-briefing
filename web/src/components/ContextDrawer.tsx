@@ -2,11 +2,22 @@ import { Alert, Anchor, Badge, Button, Divider, Drawer, Group, Loader, Paper, St
 import { IconExternalLink } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { parseChecklist } from "../../../shared/checklist";
 import { api } from "../api";
-import { day } from "../format";
+import { day, meetingTime } from "../format";
 import { EmptyState, SectionHeader } from "./ui";
 
-export function ContextDrawer({ query, onClose }: { query: string; onClose: () => void }) {
+export function ContextDrawer({
+  query,
+  timezone = "UTC",
+  onClose,
+  onSelectTask,
+}: {
+  query: string;
+  timezone?: string;
+  onClose: () => void;
+  onSelectTask?: (id: string) => void;
+}) {
   const navigate = useNavigate();
   const ctx = useQuery({
     queryKey: ["context", query],
@@ -15,8 +26,12 @@ export function ContextDrawer({ query, onClose }: { query: string; onClose: () =
   });
   const d = ctx.data;
   const openTask = (id: string) => {
-    onClose();
-    navigate({ to: ".", search: (prev) => ({ ...prev, id }), resetScroll: false });
+    if (onSelectTask) {
+      onSelectTask(id);
+    } else {
+      onClose();
+      navigate({ to: ".", search: (prev) => ({ ...prev, id }), resetScroll: false });
+    }
   };
 
   return (
@@ -164,6 +179,77 @@ export function ContextDrawer({ query, onClose }: { query: string; onClose: () =
             </Stack>
           )}
 
+          {d.upcoming_meetings.length > 0 && (
+            <Stack gap="xs">
+              <SectionHeader title="Upcoming meetings" count={d.upcoming_meetings.length} />
+              {d.upcoming_meetings.map((m) => (
+                <Paper key={m.id} p="xs" radius="md" className="wb-surface-subtle">
+                  <Group justify="space-between" wrap="nowrap" gap="xs">
+                    <Stack gap={1} style={{ minWidth: 0 }}>
+                      <Text size="sm" fw={500} truncate>
+                        {m.title}
+                      </Text>
+                      <Text size="xs" c="dimmed" className="wb-mono">
+                        {day(m.day)} · {meetingTime(m.start, m.end, timezone, m.all_day)}
+                      </Text>
+                    </Stack>
+                    {(m.meet_link || m.link) && (
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        component="a"
+                        href={m.meet_link || m.link}
+                        target="_blank"
+                        rel="noreferrer"
+                        rightSection={<IconExternalLink size={12} />}
+                      >
+                        {m.meet_link ? "Meet" : "Open"}
+                      </Button>
+                    )}
+                  </Group>
+                </Paper>
+              ))}
+            </Stack>
+          )}
+
+          {d.personal_notes.length > 0 && (
+            <Stack gap="xs">
+              <SectionHeader title="Personal lists & notes" count={d.personal_notes.length} />
+              {d.personal_notes.map((n) => {
+                const items = parseChecklist(n.body);
+                return (
+                  <Paper key={n.id} p="xs" radius="md" className="wb-surface-subtle">
+                    <Stack gap={4}>
+                      <Group justify="space-between" wrap="nowrap" gap="xs">
+                        <Text size="sm" fw={600}>
+                          {n.title}
+                        </Text>
+                        <Text size="xs" c="dimmed" className="wb-mono">
+                          {n.id}
+                        </Text>
+                      </Group>
+                      {items.length > 0 ? (
+                        <Stack gap={2}>
+                          {items.slice(0, 8).map((it) => (
+                            <Text key={`${it.index}-${it.text}`} size="xs" {...(it.checked ? { c: "dimmed" } : {})}>
+                              {it.checked ? "☑" : "☐"} {it.text}
+                            </Text>
+                          ))}
+                        </Stack>
+                      ) : (
+                        n.body && (
+                          <Text size="xs" c="dimmed" lh={1.45}>
+                            {n.body.slice(0, 240)}
+                          </Text>
+                        )
+                      )}
+                    </Stack>
+                  </Paper>
+                );
+              })}
+            </Stack>
+          )}
+
           {d.notes.length > 0 && (
             <Stack gap="xs">
               <SectionHeader title="Related notes" count={d.notes.length} />
@@ -198,6 +284,8 @@ export function ContextDrawer({ query, onClose }: { query: string; onClose: () =
           {!d.open_tasks.length &&
             !d.waiting_on_others.length &&
             !d.meetings.length &&
+            !d.upcoming_meetings.length &&
+            !d.personal_notes.length &&
             !d.notes.length &&
             !d.recently_closed_tasks.length && (
               <EmptyState message={`No stored tasks, meetings, or notes match "${query}".`} />

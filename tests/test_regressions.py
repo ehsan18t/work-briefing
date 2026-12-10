@@ -620,9 +620,9 @@ class IngestionAndPromptFixes(Base):
         opts = dict(skip_calendar=True, skip_gemini_notes=True, skip_jira_updates=True, synced_repos={"org/app"})
         self.assertTrue(_is_noise_email("Gemini <gemini-notes@google.com>", "Notes: Standup", "Quick Notes", [], **opts))
         self.assertTrue(_is_noise_email("Ana <ana@co.com>", "Updated invitation: Standup", "Join with Google Meet", ["invite.ics"], **opts))
-        self.assertTrue(_is_noise_email("Ana (Jira) <jira@co.atlassian.net>", "[JIRA] (ENS-1) Foo", "Ana 1 made an update", [], **opts))
+        self.assertTrue(_is_noise_email("Ana (Jira) <jira@co.atlassian.net>", "[JIRA] (ALP-1) Foo", "Ana 1 made an update", [], **opts))
         self.assertTrue(_is_noise_email("Bot <notifications@github.com>", "Re: gist", "@x commented on this gist:", [], **opts))
-        self.assertFalse(_is_noise_email("Ana (Jira) <jira@co.atlassian.net>", "[JIRA] Ana mentioned you on ENS-1", "@Sam check this", [], **opts))
+        self.assertFalse(_is_noise_email("Ana (Jira) <jira@co.atlassian.net>", "[JIRA] Ana mentioned you on ALP-1", "@Sam check this", [], **opts))
         self.assertFalse(_is_noise_email("Bob <notifications@github.com>", "Re: [Other/repo] Fix (PR #2)", "@bob requested your review on: Other/repo#2 Fix.", [], **opts))
 
     def test_users_all_becomes_at_all_and_flags_broadcast_asks(self):
@@ -760,9 +760,9 @@ class IngestionAndPromptFixes(Base):
             "storage": {**self.config.get("storage", {}), "transcripts_dir": str(self.root / "transcripts")},
         }
         cal_meta = {
-            "doc_missing": {"event_title": "ENS standup", "doc_title": "Notes - ENS standup", "event_start": late_mtime},
-            "doc_late": {"event_title": "ENS standup", "doc_title": "Notes by Gemini", "event_start": late_mtime},
-            "doc_ancient": {"event_title": "ENS standup", "doc_title": "Old series notes", "event_start": late_mtime},
+            "doc_missing": {"event_title": "Alpha standup", "doc_title": "Notes - Alpha standup", "event_start": late_mtime},
+            "doc_late": {"event_title": "Alpha standup", "doc_title": "Notes by Gemini", "event_start": late_mtime},
+            "doc_ancient": {"event_title": "Alpha standup", "doc_title": "Old series notes", "event_start": late_mtime},
         }
         with mock.patch("builtins.print"):
             stats = sync_drive_transcripts(drive_svc, None, self.db, cfg, calendar_doc_meta=cal_meta)

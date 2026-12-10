@@ -174,7 +174,7 @@ You are extracting structured, durable task memory from a full meeting transcrip
 My Name: {user_name}
 My Aliases: {user_aliases}
 My Email: {user_email}
-My Projects & Domain Vocabulary (use these exact spellings to fix speech-to-text typos like "Creio" -> "Creatio", "Medric" -> "Medrec", "Mouna" -> "Mohona", "Tactile" -> "Taktile"):
+My Projects & Domain Vocabulary (use these exact spellings to fix speech-to-text typos in project, product, or tool names):
 {projects}
 Google Drive File ID (COPY VERBATIM): {file_id}
 Document Title: {title}
@@ -186,7 +186,7 @@ Calendar, to resolve "tomorrow", "Friday" or "next Monday" ("next Monday" is the
 1. Read the entire document carefully. Do NOT miss casual verbal promises or commitments I volunteer ("I'll check that", "Sure, I can send it tomorrow", "I'll follow up with X", "Can you handle X?"). Record who I promised it to in `requester` so I can recall what I promised whom.
 2. If the document has BOTH a Gemini "Notes" summary tab and a verbatim "Transcript" tab, extract each action item ONCE (never duplicate an item from both tabs) and take `quote` as an actual verbatim spoken line from the Transcript tab (never a third-person summary paraphrase).
 3. Ownership is critical:
-   - `my_action_items`: ONLY tasks explicitly assigned TO ME or promises volunteered BY ME. Never confuse teammates with similar names (e.g. a coworker whose name shares a prefix with `{user_name}`) with me. If someone else is supposed to review my doc/PR or deliver something to me (e.g. "Yamin: Review the PRD shared by {user_name}"), that is `waiting_on_others`, NEVER `my_action_items`. Ignore garbled speech-to-text fragments where it is unclear whether I was actually addressed.
+   - `my_action_items`: ONLY tasks explicitly assigned TO ME or promises volunteered BY ME. Never confuse teammates with similar names (e.g. a coworker whose name shares a prefix with `{user_name}`) with me. If someone else is supposed to review my doc/PR or deliver something to me (e.g. "Alex: Review the PRD shared by {user_name}"), that is `waiting_on_others`, NEVER `my_action_items`. Ignore garbled speech-to-text fragments where it is unclear whether I was actually addressed.
    - `waiting_on_others`: ONLY commitments that another person owes ME personally or that directly unblock my work. Include `{user_name}` in `item` when they owe it to me. Omit unrelated tasks teammates do for each other.
 4. Include a short verbatim spoken `quote` and real speaker name (strip screen-share suffixes like "'s Presentation") for every action item. Set `due` ONLY when a real deadline was asked or agreed (event, release, or firm commitment); do NOT turn casual self-estimates ("I'll try by tomorrow", "should be done by 5 or 6") into hard deadlines. When `due` is set, make sure `quote` contains the exact words stating that deadline.
 5. Keep `decisions` concise and high-signal (durable architectural, scope or process decisions, not routine status updates or demo recaps).

@@ -317,7 +317,7 @@ def build_config(settings: dict[str, Any], workdir: str | Path) -> dict[str, Any
 
     # Multi-site Jira targets: each project may bind its own Jira Cloud site, plus legacy jira.base_url.
     jira_targets: list[dict[str, Any]] = []
-    seen_jira_origins: set[str] = set()
+    covered_keys_by_origin: dict[str, set[str]] = {}
     default_handed_off = list(s["jira"].get("handed_off_statuses") or ["QA"])
     for p in s["projects"]:
         site = str(p.get("jira_site") or "").strip().rstrip("/")
@@ -337,10 +337,12 @@ def build_config(settings: dict[str, Any], workdir: str | Path) -> dict[str, Any
         })
         site_origin = origin(site)
         if site_origin:
-            seen_jira_origins.add(site_origin)
+            covered_keys_by_origin.setdefault(site_origin, set()).update(keys)
 
     legacy_base = str(s["jira"].get("base_url") or "").strip().rstrip("/")
-    if legacy_base and origin(legacy_base) not in seen_jira_origins:
+    if legacy_base:
+        legacy_origin = origin(legacy_base)
+        covered = covered_keys_by_origin.get(legacy_origin, set())
         legacy_keys = [k.upper() for k in (s["jira"].get("project_keys") or []) if k]
         if not legacy_keys:
             legacy_keys = [
@@ -348,14 +350,16 @@ def build_config(settings: dict[str, Any], workdir: str | Path) -> dict[str, Any
                 for p in s["projects"]
                 if p.get("shorthand") and not p.get("jira_site")
             ]
-        jira_targets.append({
-            "base_url": legacy_base,
-            "email": str(s["jira"].get("email") or ""),
-            "project_keys": legacy_keys,
-            "handed_off_statuses": default_handed_off,
-            "project": "",
-            "token_env": "JIRA_API_TOKEN",
-        })
+        uncovered_keys = [k for k in legacy_keys if k not in covered]
+        if legacy_origin not in covered_keys_by_origin or uncovered_keys:
+            jira_targets.append({
+                "base_url": legacy_base,
+                "email": str(s["jira"].get("email") or ""),
+                "project_keys": uncovered_keys if legacy_origin in covered_keys_by_origin else legacy_keys,
+                "handed_off_statuses": default_handed_off,
+                "project": "",
+                "token_env": "JIRA_API_TOKEN",
+            })
 
     chat_cfg = {**s["chat"]}
     if project_spaces:

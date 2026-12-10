@@ -331,12 +331,27 @@ export function TodayPage() {
   const brief = useQuery({ queryKey: ["brief"], queryFn: api.brief });
   const run = useLatestRun();
   const navigate = useNavigate();
+  const routeTab = useRouterState({
+    select: (s) => (s.location.search as { tab?: string }).tab,
+  });
   const b = brief.data;
   const [scopeMode, setScopeMode] = useLocalStorage<"all" | "work" | "personal">({
     key: "wb-scope-mode",
     defaultValue: "all",
   });
-  const [tab, setTab] = useState<string>("focus");
+  const VALID_TABS = new Set(["focus", "personal", "direct", "reviews", "tracked", "later", "fyi"]);
+  const tab = routeTab && VALID_TABS.has(routeTab) ? routeTab : "focus";
+  const setTab = (next: string) => {
+    navigate({
+      to: "/",
+      search: (prev) => {
+        const { tab: _old, ...rest } = prev as Record<string, unknown>;
+        return next === "focus" ? rest : { ...rest, tab: next };
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
   const [groupMode, setGroupMode] = useState<"urgency" | "project">("urgency");
@@ -488,8 +503,11 @@ export function TodayPage() {
   const currentView = tabs.find(({ id }) => id === effectiveTab) ?? focusTab;
   const stats = b
     ? [
-        { label: "open", value: b.counts.open },
-        { label: "overdue", value: b.counts.overdue },
+        { label: "open", value: scopeMode === "all" ? b.counts.open : allTasks.length },
+        {
+          label: "overdue",
+          value: scopeMode === "all" ? b.counts.overdue : allTasks.filter((t) => (t.overdue ?? 0) > 0).length,
+        },
         { label: "done in 24h", value: b.counts.closed_today },
       ]
     : [];
@@ -522,7 +540,12 @@ export function TodayPage() {
             size="xs"
             aria-label="Visibility scope"
             value={scopeMode}
-            onChange={(v) => setScopeMode(v as "all" | "work" | "personal")}
+            onChange={(v) => {
+              const next = v as "all" | "work" | "personal";
+              setScopeMode(next);
+              if (next === "personal") setProjectFilter(null);
+              if (next === "work" && tab === "personal") setTab("focus");
+            }}
             data={[
               { value: "all", label: "All" },
               { value: "work", label: "Work only" },

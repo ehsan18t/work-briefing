@@ -73,20 +73,20 @@ test("project-centric bindings validate repos, Jira sites and chat spaces", () =
   const clean = validate({
     projects: [
       {
-        name: "Ensurily",
-        shorthand: "ENS",
-        keywords: ["Medrec", "React"],
-        chat_spaces: ["Ensurily", "Ensurily Engineers"],
-        github_repos: ["Ensurily/ensurily-web"],
-        jira_site: "https://ensurily.atlassian.net",
+        name: "Alpha",
+        shorthand: "ALP",
+        keywords: ["Billing", "React"],
+        chat_spaces: ["Alpha", "Alpha Engineers"],
+        github_repos: ["acme/alpha-web"],
+        jira_site: "https://alpha.atlassian.net",
         jira_email: "dev@example.com",
-        jira_project_keys: ["ENS"],
+        jira_project_keys: ["ALP"],
         jira_handed_off_statuses: ["QA"],
       },
     ],
   });
-  assert.equal(clean.projects[0]?.jira_site, "https://ensurily.atlassian.net");
-  assert.deepEqual(clean.projects[0]?.github_repos, ["Ensurily/ensurily-web"]);
+  assert.equal(clean.projects[0]?.jira_site, "https://alpha.atlassian.net");
+  assert.deepEqual(clean.projects[0]?.github_repos, ["acme/alpha-web"]);
   assert.throws(() => validate({ projects: [{ name: "Bad", github_repos: ["not-a-repo"] }] }), SettingsError);
   assert.throws(
     () => validate({ projects: [{ name: "Bad", jira_site: "http://insecure.atlassian.net" }] }),

@@ -255,6 +255,7 @@ function Shell() {
       {activeContext && (
         <ContextDrawer
           query={activeContext}
+          timezone={me.data.timezone}
           onClose={() => {
             setContextQuery(null);
             if (routeContext) {
@@ -268,6 +269,17 @@ function Shell() {
                 resetScroll: false,
               });
             }
+          }}
+          onSelectTask={(id) => {
+            setContextQuery(null);
+            navigate({
+              to: ".",
+              search: (prev) => {
+                const { ctx: _ctx, ...rest } = prev;
+                return { ...rest, id };
+              },
+              resetScroll: false,
+            });
           }}
         />
       )}
@@ -288,9 +300,13 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Shell,
 });
 
+const TODAY_TABS = new Set(["focus", "personal", "direct", "reviews", "tracked", "later", "fyi"]);
+
 const todayRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  validateSearch: (s: Record<string, unknown>): { tab?: string } =>
+    typeof s.tab === "string" && TODAY_TABS.has(s.tab) ? { tab: s.tab } : {},
   component: lazyRouteComponent(() => import("./pages/Today"), "TodayPage"),
 });
 

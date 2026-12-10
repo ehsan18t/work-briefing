@@ -5,6 +5,7 @@ import type { PersonalNoteView } from "../../shared/types.ts";
 import { getContext, searchMeetings } from "./context.ts";
 import { bearer, HttpError, json } from "./http.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
+import { dueDay } from "./ranking.ts";
 import {
   addReminder,
   completeReminder,
@@ -27,7 +28,7 @@ import {
   setStatus,
   type TaskView,
 } from "./tasks.ts";
-import { userByKey, workspace } from "./users.ts";
+import { type User, userByKey, workspace } from "./users.ts";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const DATE = { type: ["string", "null"], description: "YYYY-MM-DD, or null to clear" };
@@ -269,7 +270,7 @@ const TOOLS = [
         query: {
           type: "string",
           description:
-            "Person name, project name/shorthand, meeting title, or topic (e.g. 'Yamin', 'ENS standup', 'Tactile pricing').",
+            "Person name, project name/shorthand, meeting title, or topic (e.g. 'Alex', 'Platform standup', 'Q3 pricing').",
         },
         include_closed: { type: "boolean", description: "Include tasks closed in the last 30 days (default true)." },
       },
@@ -437,9 +438,7 @@ function compactPersonalNote(n: PersonalNoteView) {
   };
 }
 
-async function call(env: Env, key: string, name: string, args: Record<string, unknown>): Promise<unknown> {
-  const user = await userByKey(env, "bot", key);
-  if (!user) throw new HttpError(401, "bad_key", "Bot key refused.");
+async function call(env: Env, user: User, name: string, args: Record<string, unknown>): Promise<unknown> {
   const ws = workspace(env, user);
   const id = String(args.id ?? "").toUpperCase();
   switch (name) {
@@ -452,6 +451,14 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
         Object.entries(b.tiers).map(([k, v]) => [k, v.filter(keep)]),
       ) as typeof b.tiers;
       const allOpen = Object.values(filteredTiers).flat();
+      const filteredCounts =
+        scopeFilter === "all"
+          ? b.counts
+          : {
+              open: allOpen.length,
+              overdue: allOpen.filter((t) => (t.overdue ?? 0) > 0).length,
+              closed_today: b.counts.closed_today,
+            };
       const focusNow = [
         ...filteredTiers.now,
         ...allOpen.filter(
@@ -463,11 +470,11 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
           t.scope === "personal" &&
           (t.priority === "urgent" ||
             t.priority === "high" ||
-            t.due_date?.slice(0, 10) === b.today ||
+            (t.due_date ? dueDay(t.due_date, b.timezone) === b.today : false) ||
             t.planned_date === b.today),
       );
       const todaysMeetings = b.upcoming_meetings.filter((m) => m.day === b.today);
-      const pinnedNotes = b.personal_notes.filter((n) => n.pinned);
+      const pinnedNotes = scopeFilter === "work" ? [] : b.personal_notes.filter((n) => n.pinned);
       return {
         today: b.today,
         timezone: b.timezone,
@@ -478,7 +485,7 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
           pinned_personal_notes: pinnedNotes.map(compactPersonalNote),
         },
         upcoming_meetings: b.upcoming_meetings,
-        counts: b.counts,
+        counts: filteredCounts,
         top: b.top.filter(keep).map(compact),
         tiers: Object.fromEntries(Object.entries(filteredTiers).map(([k, v]) => [k, v.map(compact)])),
         waiting_on_others: b.waiting_on_others,
@@ -601,7 +608,8 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
     case "complete_reminder": {
       if (!/^R-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a reminder ID such as R-001.");
       const { settings } = await loadSettings(ws);
-      return { reminder: await completeReminder(ws, id, settings.user.timezone) };
+      const { reminder } = await completeReminder(ws, id, settings.user.timezone);
+      return { reminder };
     }
     case "delete_reminder": {
       if (!/^R-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a reminder ID such as R-001.");
@@ -631,7 +639,7 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
   }
 }
 
-async function handle(env: Env, key: string, msg: Rpc): Promise<Record<string, unknown> | null> {
+async function handle(env: Env, user: User, msg: Rpc): Promise<Record<string, unknown> | null> {
   const reply = (result: unknown) => ({ jsonrpc: "2.0", id: msg.id ?? null, result });
   const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id: msg.id ?? null, error: { code, message } });
   if (msg.id === undefined) return null; // A notification.
@@ -651,9 +659,13 @@ async function handle(env: Env, key: string, msg: Rpc): Promise<Record<string, u
       return reply({ tools: TOOLS });
     case "tools/call": {
       const name = String(msg.params?.name ?? "");
-      const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
+      const rawArgs = msg.params?.arguments ?? {};
+      if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+        return fail(-32602, "params.arguments must be a JSON object.");
+      }
+      const args = rawArgs as Record<string, unknown>;
       try {
-        const data = await call(env, key, name, args);
+        const data = await call(env, user, name, args);
         return reply({
           content: [{ type: "text", text: JSON.stringify(data) }],
           structuredContent: data,
@@ -676,7 +688,8 @@ async function handle(env: Env, key: string, msg: Rpc): Promise<Record<string, u
 export async function handleMcp(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const key = bearer(req);
-  if (!(await userByKey(env, "bot", key))) {
+  const user = await userByKey(env, "bot", key);
+  if (!user) {
     return json({ error: "bad_key", message: "Send Authorization: Bearer <bot key>." }, 401, {
       "WWW-Authenticate": 'Bearer realm="work-briefing"',
     });
@@ -688,9 +701,9 @@ export async function handleMcp(req: Request, env: Env): Promise<Response> {
     return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
   }
   if (Array.isArray(msg)) {
-    const out = (await Promise.all(msg.map((m) => handle(env, key, m)))).filter(Boolean);
+    const out = (await Promise.all(msg.map((m) => handle(env, user, m)))).filter(Boolean);
     return out.length ? json(out) : new Response(null, { status: 202 });
   }
-  const out = await handle(env, key, msg);
+  const out = await handle(env, user, msg);
   return out ? json(out) : new Response(null, { status: 202 });
 }

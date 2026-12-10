@@ -176,44 +176,44 @@ test("personal notes support pinned lists, checklists, search, and deletion", as
 test("context and meeting memory parse decisions, promises, and related tasks", async () => {
   const { db, sql } = workspace();
   const sampleYaml = [
-    "file_id: doc-ens-1",
-    'meeting_title: "ENS standup"',
+    "file_id: doc-alpha-1",
+    'meeting_title: "Alpha standup"',
     "meeting_date: '2026-12-08'",
-    "summary: Aligned on December release priorities and Taktile pricing.",
+    "summary: Aligned on December release priorities and Billing pricing.",
     "decisions:",
-    "- Separate Taktile pricing flows for existing vs new HCPs.",
+    "- Separate Billing pricing flows for existing vs new accounts.",
     "my_action_items:",
-    "- task: Prepare Creatio ticketing WIP demo",
-    "  requester: Yamin Faruque",
+    "- task: Prepare ticketing WIP demo",
+    "  requester: Alex Rivera",
     "  due: '2026-12-11'",
-    "  quote: 'Ehsan: I will prepare the demo for Friday'",
+    "  quote: 'Jordan: I will prepare the demo for Friday'",
     "waiting_on_others:",
-    "- owner: Yamin Faruque",
+    "- owner: Alex Rivera",
     "  item: Review the ticketing PRD",
     "  due: '2026-12-10'",
     "open_questions:",
-    "- How to version Taktile pricing?",
+    "- How to version Billing pricing?",
   ].join("\n");
 
-  const parsed = parseMeetingYaml("doc-ens-1", "Fallback", "2026-12-08T10:00:00Z", sampleYaml);
+  const parsed = parseMeetingYaml("doc-alpha-1", "Fallback", "2026-12-08T10:00:00Z", sampleYaml);
   assert.equal(parsed.decisions.length, 1);
-  assert.equal(parsed.my_action_items[0]?.requester, "Yamin Faruque");
-  assert.equal(parsed.waiting_on_others[0]?.owner, "Yamin Faruque");
+  assert.equal(parsed.my_action_items[0]?.requester, "Alex Rivera");
+  assert.equal(parsed.waiting_on_others[0]?.owner, "Alex Rivera");
 
   sql
     .prepare(
       `INSERT INTO transcripts (file_id, title, modified_time, raw_markdown, extracted_yaml, status, updated_at)
        VALUES (?, ?, ?, ?, ?, 'bundled', ?)`,
     )
-    .run("doc-ens-1", "ENS standup", "2026-12-08T10:00:00Z", "raw", sampleYaml, "2026-12-08T10:00:00Z");
+    .run("doc-alpha-1", "Alpha standup", "2026-12-08T10:00:00Z", "raw", sampleYaml, "2026-12-08T10:00:00Z");
 
-  await addTask(db, { title: "Prepare Creatio demo for Yamin", project: "ENS", priority: "high" }, "web");
+  await addTask(db, { title: "Prepare ticketing demo for Alex", project: "ALP", priority: "high" }, "web");
 
-  const meetings = await searchMeetings(db, { q: "Taktile" });
+  const meetings = await searchMeetings(db, { q: "Billing" });
   assert.equal(meetings.length, 1);
-  assert.equal(meetings[0]?.file_id, "doc-ens-1");
+  assert.equal(meetings[0]?.file_id, "doc-alpha-1");
 
-  const ctx = await getContext(db, DEFAULTS, { query: "Yamin" });
+  const ctx = await getContext(db, DEFAULTS, { query: "Alex" });
   assert.equal(ctx.open_tasks.length, 1);
   assert.equal(ctx.meetings.length, 1);
 });

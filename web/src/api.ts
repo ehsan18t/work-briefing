@@ -69,11 +69,12 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
 export const api = {
   me: () => call<Me>("GET", "/api/me"),
   brief: () => call<Brief>("GET", "/api/brief"),
-  tasks: (q: string, status: string, limit = 200) =>
-    call<{ tasks: TaskView[]; next_cursor: string | null }>(
-      "GET",
-      `/api/tasks?${new URLSearchParams({ q, status, limit: String(limit) })}`,
-    ),
+  tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string }) => {
+    const params = new URLSearchParams({ q, status, limit: String(limit) });
+    if (opts?.scope && opts.scope !== "ALL") params.set("scope", opts.scope);
+    if (opts?.priority && opts.priority !== "ALL") params.set("priority", opts.priority);
+    return call<{ tasks: TaskView[]; next_cursor: string | null }>("GET", `/api/tasks?${params}`);
+  },
   task: (id: string) => call<TaskDetail>("GET", `/api/tasks/${id}`),
   addTask: (data: {
     title: string;
@@ -149,7 +150,12 @@ export const api = {
   completeReminder: (id: string) => call<{ reminder: ReminderView }>("POST", `/api/reminders/${id}/complete`, {}),
   deleteReminder: (id: string) => call<{ ok: true }>("DELETE", `/api/reminders/${id}`),
   telegram: () => call<{ telegram: TelegramConnection }>("GET", "/api/telegram"),
-  linkTelegram: (chat_id: string) => call<{ telegram: TelegramConnection }>("POST", "/api/telegram/link", { chat_id }),
+  createTelegramLinkToken: () =>
+    call<{ token: string; command: string; deep_link: string; expires_at: string }>(
+      "POST",
+      "/api/telegram/link-token",
+      {},
+    ),
   disconnectTelegram: () => call<{ ok: true }>("DELETE", "/api/telegram"),
   testTelegram: () => call<{ ok: true }>("POST", "/api/telegram/test", {}),
   logout: async () => {

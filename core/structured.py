@@ -168,11 +168,11 @@ def _github(
 def _project(title: str, config: dict[str, Any], repo: str = "") -> str:
     projects = config.get("projects") or []
     known = {str(p.get("shorthand") or "").upper() for p in projects if p.get("shorthand")}
-    # 1. Exact Jira key prefix (e.g. DFT-99)
+    # 1. Exact Jira key prefix (e.g. BCN-99)
     found = next((k.split("-")[0] for k in _KEY_RE.findall(title) if k.split("-")[0] in known), None)
     if found:
         return found
-    # 2. Case-insensitive key with space or hyphen (e.g. "Dft 99 settings page")
+    # 2. Case-insensitive key with space or hyphen (e.g. "Bcn 99 settings page")
     for m in re.finditer(r"\b([A-Za-z][A-Za-z0-9]{1,9})[-\s]\d+\b", title):
         prefix = m.group(1).upper()
         if prefix in known:
@@ -322,16 +322,17 @@ def sync_structured(
                 asked = str(w.facts.get("requested_at") or "")
                 reopen = bool(asked and row["completed_at"] and _after(asked, row["completed_at"]))
             status = "open" if reopen else row["status"]
-            known = {} if reopen else {k: True for k in ("my_due", "ai_due", "ai_waiting") if row["facts"].get(k)}
+            known = {} if reopen else {k: True for k in ("my_due", "ai_due", "ai_waiting", "user_project") if row["facts"].get(k)}
             facts |= known
             due = row["due_date"] if known.get("my_due") or known.get("ai_due") else w.due
             waiting = row["waiting_on_me"] if known.get("ai_waiting") else w.waiting
             priority = row["priority"] if row.get("user_priority") else (w.priority or row["priority"])
+            project = row["project"] if known.get("user_project") else w.project
             seen = max(row["last_activity"], w.seen)
             conn.execute(
                 "UPDATE tasks SET title = ?, link = ?, project = ?, priority = ?, due_date = ?, waiting_on_me = ?, "
                 "refs_json = ?, facts_json = ?, last_activity = ?, status = ?, updated_at = ? WHERE id = ?",
-                (row["title"] if row["user_title"] else w.title, w.link, w.project, priority, due, waiting,
+                (row["title"] if row["user_title"] else w.title, w.link, project, priority, due, waiting,
                  json.dumps(w.refs), json.dumps(facts), seen, status, stamp, row["id"]),
             )
             if reopen:

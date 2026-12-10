@@ -32,6 +32,7 @@ export function CommandPalette({
     onSuccess: ({ task }) => {
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["context"] });
       notifications.show({ message: `Added ${task.scope} task ${task.id}` });
       onClose();
     },
@@ -42,6 +43,8 @@ export function CommandPalette({
     mutationFn: (title: string) => api.addPersonalNote({ title, pinned: true }),
     onSuccess: ({ note }) => {
       qc.invalidateQueries({ queryKey: ["brief"] });
+      qc.invalidateQueries({ queryKey: ["personal-notes"] });
+      qc.invalidateQueries({ queryKey: ["context"] });
       notifications.show({ message: `Created list ${note.id}` });
       onClose();
     },
@@ -50,21 +53,33 @@ export function CommandPalette({
 
   const query = q.trim();
   const needle = query.toLowerCase();
+  const hidePersonal = (() => {
+    try {
+      const raw = localStorage.getItem("wb-scope-mode");
+      return raw === "work" || raw === '"work"';
+    } catch {
+      return false;
+    }
+  })();
 
   const matches = useMemo(() => {
     const b = brief.data;
     if (!b) return { tasks: [], notes: [] };
-    const allTasks = TIER_NAMES.flatMap((tier) => b.tiers[tier]);
+    const allTasks = TIER_NAMES.flatMap((tier) => b.tiers[tier]).filter((t) =>
+      hidePersonal ? t.scope !== "personal" : true,
+    );
     const tasks = needle
       ? allTasks.filter((t) =>
           `${t.id} ${t.title} ${t.project} ${t.notes} ${t.requester}`.toLowerCase().includes(needle),
         )
       : allTasks.slice(0, 8);
-    const notes = needle
-      ? b.personal_notes.filter((n) => `${n.id} ${n.title} ${n.body}`.toLowerCase().includes(needle))
-      : b.personal_notes.slice(0, 5);
+    const notes = hidePersonal
+      ? []
+      : needle
+        ? b.personal_notes.filter((n) => `${n.id} ${n.title} ${n.body}`.toLowerCase().includes(needle))
+        : b.personal_notes.slice(0, 5);
     return { tasks: tasks.slice(0, 10), notes: notes.slice(0, 6) };
-  }, [brief.data, needle]);
+  }, [brief.data, needle, hidePersonal]);
 
   return (
     <Modal opened={opened} onClose={onClose} withCloseButton={false} size="lg" padding="sm" radius="lg" yOffset="10vh">
@@ -144,7 +159,7 @@ export function CommandPalette({
                     style={{ cursor: "pointer" }}
                     onClick={() => {
                       onClose();
-                      navigate({ to: "/" });
+                      navigate({ to: "/", search: { tab: "personal" } });
                     }}
                   >
                     <Group justify="space-between" wrap="nowrap" gap="xs">

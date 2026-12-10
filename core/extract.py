@@ -220,7 +220,7 @@ def build_prompt(
         "recently_closed": [
             {"id": t["id"], "title": t["title"], "outcome": t["outcome"]}
             for t in db.get_completed_tasks_window(days=history)
-            if not t["source_id"]
+            if not t["source_id"] and (t.get("scope") or "work") != "personal"
         ],
         **({"about": known} if known else {}),
         "groups": blocks,
@@ -478,6 +478,10 @@ def check(
                 or (entry["id"] not in tasks and entry["id"] not in resolvable_note_ids)
             ):
                 problem = f"unknown task id '{entry.get('id')}'."
+            elif section in ("updates", "reopened") and (tasks[entry["id"]].get("scope") or "work") == "personal":
+                problem = f"{entry['id']} is a personal task and cannot be modified by work extraction."
+            elif section == "resolved" and entry["id"] in tasks and (tasks[entry["id"]].get("scope") or "work") == "personal":
+                problem = f"{entry['id']} is a personal task and cannot be resolved by work extraction."
             elif section == "updates" and tasks[entry["id"]]["status"] in CLOSED_STATUSES:
                 problem = f"{entry['id']} is closed. Use reopened, or new_tasks for a new ask."
             elif section == "reopened" and tasks[entry["id"]]["source_id"]:

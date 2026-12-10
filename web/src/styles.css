@@ -627,7 +627,7 @@ body {
 
 .wb-task-toolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(130px, 165px) max-content;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 150px) minmax(130px, 165px) max-content;
   align-items: center;
   gap: 8px;
   padding-block: 4px;
@@ -692,7 +692,7 @@ body {
 }
 
 .wb-task-row .wb-row-layout {
-  grid-template-columns: 33px minmax(0, 1fr) minmax(99px, 120px) 72px;
+  grid-template-columns: 33px minmax(0, 1fr) minmax(99px, 120px) auto;
 }
 
 .wb-task-row .wb-row-actions {
@@ -1368,8 +1368,10 @@ body {
   }
 
   .wb-day-actions {
-    grid-column: 2;
-    grid-row: 1;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
 
   .wb-day-actions .mantine-Button-root {
@@ -1396,7 +1398,7 @@ body {
 
   .wb-task-summary {
     grid-column: 1 / -1;
-    grid-row: 2;
+    grid-row: 3;
   }
 
   .wb-view-index {
@@ -1450,7 +1452,7 @@ body {
   }
 
   .wb-task-row .wb-row-layout {
-    grid-template-columns: 37px minmax(0, 1fr) 40px;
+    grid-template-columns: 37px minmax(0, 1fr) auto;
   }
 
   .wb-task-row .wb-row-content {
@@ -1485,7 +1487,8 @@ body {
     height: 42px;
   }
 
-  .wb-row-actions .wb-row-source {
+  .wb-row-actions .wb-row-source,
+  .wb-row-actions .wb-row-plan {
     display: none;
   }
 
@@ -1533,6 +1536,7 @@ body {
   }
 
   .wb-task-toolbar .mantine-SegmentedControl-root {
+    grid-column: 1 / -1;
     justify-self: stretch;
   }
 }

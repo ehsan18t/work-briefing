@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Alert,
   Badge,
   Button,
   Checkbox,
@@ -20,7 +21,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { parseChecklist } from "../../../shared/checklist";
 import type { PersonalNoteView } from "../../../shared/types";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { EmptyState, SectionHeader } from "./ui";
 
 function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (note: PersonalNoteView) => void }) {
@@ -29,9 +30,13 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["brief"] });
     qc.invalidateQueries({ queryKey: ["personal-notes"] });
+    qc.invalidateQueries({ queryKey: ["context"] });
   };
   const update = useMutation({
     mutationFn: (patch: Parameters<typeof api.editPersonalNote>[1]) => api.editPersonalNote(note.id, patch),
+    onSuccess: (_data, vars) => {
+      if (vars.add_items?.length) setNewItem("");
+    },
     onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
     onSettled: invalidate,
   });
@@ -126,8 +131,7 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
           onSubmit={(e) => {
             e.preventDefault();
             const val = newItem.trim();
-            if (!val) return;
-            setNewItem("");
+            if (!val || update.isPending) return;
             update.mutate({ add_items: [val] });
           }}
         >
@@ -151,19 +155,31 @@ function NoteEditorModal({ note, onClose }: { note: PersonalNoteView | "new"; on
   const [title, setTitle] = useState(isNew ? "" : note.title);
   const [body, setBody] = useState(isNew ? "" : note.body);
   const [pinned, setPinned] = useState(isNew ? true : note.pinned);
+  const [rev, setRev] = useState(isNew ? 1 : note.revision);
+  const [conflict, setConflict] = useState<PersonalNoteView | null>(null);
 
   const save = useMutation({
     mutationFn: () =>
       isNew
         ? api.addPersonalNote({ title: title.trim(), body, pinned })
-        : api.editPersonalNote(note.id, { revision: note.revision, title: title.trim(), body, pinned }),
+        : api.editPersonalNote(note.id, { revision: rev, title: title.trim(), body, pinned }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["personal-notes"] });
+      qc.invalidateQueries({ queryKey: ["context"] });
       notifications.show({ message: isNew ? "Personal list created" : "Personal list saved" });
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
+    onError: (err: Error) => {
+      if (err instanceof ApiError && err.status === 409) {
+        const latest = (err.body as { note?: PersonalNoteView } | undefined)?.note;
+        if (latest) {
+          setConflict(latest);
+          return;
+        }
+      }
+      notifications.show({ color: "red", title: "Not saved", message: err.message });
+    },
   });
 
   return (
@@ -175,6 +191,28 @@ function NoteEditorModal({ note, onClose }: { note: PersonalNoteView | "new"; on
         }}
       >
         <Stack gap="sm">
+          {conflict && (
+            <Alert color="orange" title="Updated elsewhere">
+              <Stack gap="xs">
+                <Text size="xs">
+                  This list was modified in another session. Load the latest version to avoid losing changes.
+                </Text>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  onClick={() => {
+                    setTitle(conflict.title);
+                    setBody(conflict.body);
+                    setPinned(conflict.pinned);
+                    setRev(conflict.revision);
+                    setConflict(null);
+                  }}
+                >
+                  Load latest version
+                </Button>
+              </Stack>
+            </Alert>
+          )}
           <TextInput
             label="Title"
             placeholder="e.g. Medicines to buy, Groceries, Doctor questions"
