@@ -11,6 +11,7 @@ import {
 } from "./calendar_sync.ts";
 import { getMeetingAlertContext } from "./context.ts";
 import { type Db, type Row, str } from "./db.ts";
+import { processMoneyCronAlerts } from "./money_telegram.ts";
 import { dueDay, parseIso } from "./ranking.ts";
 import { addCalendarDays, formatLocalTime, latestDueRecurringIso, localParts, reminderView } from "./reminders.ts";
 import type { Settings } from "./settings.ts";
@@ -427,7 +428,7 @@ export async function tickNotificationsForUser(
   const maxOffset = offsets[0] ?? 10;
   const fromIso = new Date(nowMs - 60_000).toISOString();
   const toIso = new Date(nowMs + (maxOffset + 3) * 60_000).toISOString();
-  const recentLogSince = new Date(nowMs - 48 * 3_600_000).toISOString();
+  const recentLogSince = new Date(nowMs - 4 * 86_400_000).toISOString();
 
   // Combine all per-minute reads into ONE Turso HTTP subrequest.
   const stmts = [
@@ -456,8 +457,8 @@ export async function tickNotificationsForUser(
   ];
   if (pruneLog) {
     stmts.push({
-      sql: "DELETE FROM notification_log WHERE dedup_key <> 'tg:ai_armed' AND sent_at < ?",
-      args: [new Date(nowMs - 14 * 86_400_000).toISOString()],
+      sql: "DELETE FROM notification_log WHERE dedup_key NOT IN ('tg:ai_armed', 'tg:smart_armed') AND sent_at < ?",
+      args: [new Date(nowMs - 35 * 86_400_000).toISOString()],
     });
   }
 
@@ -504,6 +505,18 @@ export async function tickNotificationsForUser(
         }
       }
     }
+    if (morning.matched && budgetLeft(budget) >= 4) {
+      await processMoneyCronAlerts(
+        ws,
+        env,
+        chatId,
+        settings,
+        "morning",
+        morning.dedupDay,
+        existingDedupKeys,
+        budget,
+      ).catch((err) => console.error("morning money alerts failed", err instanceof Error ? err.message : "unknown"));
+    }
 
     const midday = matchScheduledTime(lp.hhmm, cfg.midday_time, lp.day);
     if (cfg.midday_nudge && midday.matched && (!cfg.midday_weekdays_only || isWeekdayDay(midday.dedupDay))) {
@@ -517,6 +530,18 @@ export async function tickNotificationsForUser(
       await processEveningCheckin(ws, env, chatId, settings, evening.dedupDay, existingDedupKeys, budget).catch((err) =>
         console.error("evening check-in failed", err instanceof Error ? err.message : "unknown"),
       );
+    }
+    if (evening.matched && budgetLeft(budget) >= 5) {
+      await processMoneyCronAlerts(
+        ws,
+        env,
+        chatId,
+        settings,
+        "evening",
+        evening.dedupDay,
+        existingDedupKeys,
+        budget,
+      ).catch((err) => console.error("evening money alerts failed", err instanceof Error ? err.message : "unknown"));
     }
   }
 }

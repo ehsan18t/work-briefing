@@ -4,6 +4,7 @@ import { parseChecklist } from "../../shared/checklist.ts";
 import type { PersonalNoteView } from "../../shared/types.ts";
 import { getContext, searchMeetings } from "./context.ts";
 import { bearer, HttpError, json } from "./http.ts";
+import { callMoneyTool, MONEY_MCP_INSTRUCTIONS, MONEY_TOOL_NAMES, MONEY_TOOLS } from "./money_mcp.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { dueDay } from "./ranking.ts";
 import {
@@ -68,6 +69,7 @@ const MCP_INSTRUCTIONS = [
   "4. Context & Memory: Whenever the user asks what they promised someone, what was decided in a meeting, what is going on with a person/project/topic, or wants context before a call, call get_context or search_meetings automatically.",
   "5. Reminders & Notifications: Use add_reminder for timed Telegram pings (e.g. 'remind me at 6pm to buy medicines'), and use get_notification_settings / update_notification_settings when the user asks to change meeting reminder offsets (e.g. [10, 5, 1]) or digest times. Meetings always notify even during quiet hours.",
   "6. Concurrency: Read a task's revision before editing/completing it; a 409 conflict returns the latest values.",
+  MONEY_MCP_INSTRUCTIONS,
 ].join(" ");
 
 const TOOLS = [
@@ -376,6 +378,24 @@ const TOOLS = [
         evening_weekdays_only: { type: "boolean" },
         quiet_start: { type: "string", description: "24-hour HH:MM (e.g. '22:30')." },
         quiet_end: { type: "string", description: "24-hour HH:MM (e.g. '08:00')." },
+        telegram_auto_ai: {
+          type: "boolean",
+          description: "Auto-parse plain Telegram messages with Gemini 3.5 Flash Lite.",
+        },
+        money_bill_alerts: { type: "boolean", description: "Enable bill soft & hard deadline alerts." },
+        money_pace_alerts: { type: "boolean", description: "Enable spending pace & savings-risk warnings." },
+        money_budget_alerts: { type: "boolean", description: "Enable category 80%/100% budget alerts." },
+        money_weekly_digest: { type: "boolean", description: "Enable weekly money reflection & month-end rollover." },
+        money_weekly_day: {
+          type: "integer",
+          minimum: 0,
+          maximum: 6,
+          description: "Weekday for weekly reflection (0=Sun..6=Sat).",
+        },
+        money_post_log_pulse: {
+          type: "boolean",
+          description: "Include one-line Safe-to-Spend pulse after logging expenses.",
+        },
       },
     },
   },
@@ -440,6 +460,9 @@ function compactPersonalNote(n: PersonalNoteView) {
 
 async function call(env: Env, user: User, name: string, args: Record<string, unknown>): Promise<unknown> {
   const ws = workspace(env, user);
+  if (MONEY_TOOL_NAMES.has(name)) {
+    return callMoneyTool(ws, name, args);
+  }
   const id = String(args.id ?? "").toUpperCase();
   switch (name) {
     case "get_brief": {
@@ -661,7 +684,7 @@ async function handle(env: Env, user: User, raw: unknown): Promise<Record<string
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({ tools: TOOLS });
+      return reply({ tools: [...TOOLS, ...MONEY_TOOLS] });
     case "tools/call": {
       const name = String(msg.params?.name ?? "");
       const rawArgs = msg.params?.arguments ?? {};

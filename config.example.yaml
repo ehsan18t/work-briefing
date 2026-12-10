@@ -33,6 +33,9 @@ llm:
     testing:
       transcript: "flash-lite"
       briefing: "flash-lite"
+    daily:
+      transcript: "flash-lite"
+      briefing: "flash"
     real:
       transcript: "flash-lite"
       briefing: "hydrogen"
@@ -49,6 +52,13 @@ llm:
       limits: {rpm: 15, tpm: 250000, rpd: 500}
       # Small chunks: with more it skims and misses asks.
       chunk: {input_tokens: 25000, output_tokens: 30000}
+    flash:
+      provider: "gemini"
+      api_key_env: "GEMINI_API_KEY"
+      id: "gemini-3.8-flash"
+      thinking: {transcript: "high", briefing: "high"}
+      limits: {rpm: 5, tpm: 250000, rpd: 20}
+      chunk: {input_tokens: 120000, output_tokens: 30000}
     hydrogen:
       provider: "gemini"
       api_key_env: "GEMINI_API_KEY"

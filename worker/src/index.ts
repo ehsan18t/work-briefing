@@ -24,10 +24,10 @@ function secure(res: Response): Response {
 }
 
 export default {
-  async fetch(req, env): Promise<Response> {
+  async fetch(req, env, ctx): Promise<Response> {
     const url = new URL(req.url);
     try {
-      if (url.pathname.startsWith("/api/")) return secure(await handleApi(req, env, url));
+      if (url.pathname.startsWith("/api/")) return secure(await handleApi(req, env, url, ctx));
       if (url.pathname.startsWith("/auth/")) return secure(await handleAuth(req, env, url));
       if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) return secure(await handleMcp(req, env));
       return secure(await env.ASSETS.fetch(req));

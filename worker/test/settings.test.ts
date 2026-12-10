@@ -4,6 +4,9 @@ import { DEFAULTS, googleScopes, SettingsError, validate } from "../src/settings
 
 test("defaults are valid and unchanged", () => {
   assert.deepEqual(validate({}), DEFAULTS);
+  assert.equal(DEFAULTS.llm.models.flash.id, "gemini-3.8-flash");
+  assert.deepEqual(DEFAULTS.llm.models.flash.limits, { rpm: 5, tpm: 250_000, rpd: 20 });
+  assert.deepEqual(DEFAULTS.llm.profiles.daily, { transcript: "flash-lite", briefing: "flash" });
 });
 
 test("the website rejects what the job rejects", () => {
@@ -38,7 +41,7 @@ test("timezone validation matches Python ZoneInfo", () => {
   for (const ok of ["Asia/Dhaka", "UTC", "GMT", "US/Eastern", "Etc/GMT-6"]) {
     assert.equal(validate({ user: { timezone: ok } }).user.timezone, ok);
   }
-  for (const bad of ["+05:30", "PST", "asia/dhaka", "Mars/Base"]) {
+  for (const bad of ["+05:30", "PST", "asia/dhaka", "us/eastern", "etc/utc", "US/eastern", "Mars/Base"]) {
     assert.throws(() => validate({ user: { timezone: bad } }), SettingsError, bad);
   }
 });

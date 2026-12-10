@@ -20,6 +20,7 @@
       "max_validation_retries": 2,
       "profiles": {
         "testing": { "transcript": "flash-lite", "briefing": "flash-lite" },
+        "daily": { "transcript": "flash-lite", "briefing": "flash" },
         "real": { "transcript": "flash-lite", "briefing": "hydrogen" }
       },
       "models": {
@@ -28,6 +29,12 @@
           "thinking": { "transcript": "medium", "briefing": "high" },
           "limits": { "rpm": 15, "tpm": 250000, "rpd": 500 },
           "chunk": { "input_tokens": 90000, "output_tokens": 30000 }
+        },
+        "flash": {
+          "id": "gemini-3.8-flash",
+          "thinking": { "transcript": "high", "briefing": "high" },
+          "limits": { "rpm": 5, "tpm": 250000, "rpd": 20 },
+          "chunk": { "input_tokens": 120000, "output_tokens": 30000 }
         },
         "hydrogen": {
           "id": "gemini-4-hydrogen",
@@ -119,7 +126,20 @@
       "evening_time": "19:00",
       "evening_weekdays_only": false,
       "quiet_start": "22:30",
-      "quiet_end": "08:00"
+      "quiet_end": "08:00",
+      "telegram_auto_ai": true,
+      "money_bill_alerts": true,
+      "money_pace_alerts": true,
+      "money_budget_alerts": true,
+      "money_weekly_digest": true,
+      "money_weekly_day": 5,
+      "money_post_log_pulse": true
+    },
+    "money": {
+      "currency": "BDT",
+      "default_monthly_savings_minor": 0,
+      "early_salary_day": 18,
+      "cycle_start_day": 1
     }
   },
   "rules": {
@@ -216,6 +236,17 @@
     "notifications.evening_time": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
     "notifications.evening_weekdays_only": { "type": "boolean" },
     "notifications.quiet_start": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
-    "notifications.quiet_end": { "type": "string", "min": 5, "max": 5, "format": "hhmm" }
+    "notifications.quiet_end": { "type": "string", "min": 5, "max": 5, "format": "hhmm" },
+    "notifications.telegram_auto_ai": { "type": "boolean" },
+    "notifications.money_bill_alerts": { "type": "boolean" },
+    "notifications.money_pace_alerts": { "type": "boolean" },
+    "notifications.money_budget_alerts": { "type": "boolean" },
+    "notifications.money_weekly_digest": { "type": "boolean" },
+    "notifications.money_weekly_day": { "type": "integer", "min": 0, "max": 6 },
+    "notifications.money_post_log_pulse": { "type": "boolean" },
+    "money.currency": { "type": "string", "min": 3, "max": 3 },
+    "money.default_monthly_savings_minor": { "type": "integer", "min": 0, "max": 100000000000 },
+    "money.early_salary_day": { "type": "integer", "min": 1, "max": 28 },
+    "money.cycle_start_day": { "type": "integer", "min": 1, "max": 28 }
   }
 }

@@ -45,14 +45,20 @@ function int(v: unknown, r: Rule, at: string): number {
   return v;
 }
 
-const IANA_TZ = /^(UTC|GMT|[A-Za-z_][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+)$/;
+const IANA_TZ = /^(UTC|GMT|[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)+)$/;
+const VALID_ETC_TZ = /^Etc\/(UTC|UCT|GMT([+-](1[0-4]|[0-9]))?|Greenwich|Universal|Zulu)$/;
+const VALID_US_TZ =
+  /^US\/(Alaska|Aleutian|Arizona|Central|East-Indiana|Eastern|Hawaii|Indiana-Starke|Michigan|Mountain|Pacific|Samoa)$/;
 
 export function validTimezone(tz: string): boolean {
   if (!IANA_TZ.test(tz)) return false;
   try {
     const canonical = new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
-    // Python's ZoneInfo is case-sensitive on IANA names (e.g. rejects "asia/dhaka").
-    if (canonical.toLowerCase() === tz.toLowerCase() && canonical !== tz) return false;
+    // Python's ZoneInfo is strictly case-sensitive on both canonical names and aliases.
+    if (canonical === tz) return true;
+    if (canonical.toLowerCase() === tz.toLowerCase()) return false;
+    if (tz.toLowerCase().startsWith("etc/")) return VALID_ETC_TZ.test(tz);
+    if (tz.toLowerCase().startsWith("us/")) return VALID_US_TZ.test(tz);
     return true;
   } catch {
     return false;
@@ -62,7 +68,9 @@ export function validTimezone(tz: string): boolean {
 function text(v: unknown, r: Rule, at: string): string {
   if (typeof v !== "string") throw new SettingsError(`${at} must be text.`);
   const s = v.trim();
-  if (s.length < (r.min ?? 0)) throw new SettingsError(`${at} is required.`);
+  if (s.length < (r.min ?? 0)) {
+    throw new SettingsError(s.length === 0 ? `${at} is required.` : `${at} must be at least ${r.min} characters.`);
+  }
   if (s.length > (r.max ?? 10_000)) throw new SettingsError(`${at} is longer than ${r.max} characters.`);
   if (s && r.format === "email" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s))
     throw new SettingsError(`${at} is not an email address.`);
@@ -87,6 +95,11 @@ function text(v: unknown, r: Rule, at: string): string {
   if (s && r.format === "hhmm" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s))
     throw new SettingsError(`${at} must be a 24-hour time as HH:MM (e.g. 09:00).`);
   if (r.format === "timezone" && !validTimezone(s)) throw new SettingsError(`${at}: '${s}' is not a known timezone.`);
+  if (at === "money.currency") {
+    const upper = s.toUpperCase();
+    if (!/^[A-Z]{3}$/.test(upper)) throw new SettingsError(`${at} must be a 3-letter currency code (e.g. BDT, USD).`);
+    return upper;
+  }
   return s;
 }
 

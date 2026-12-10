@@ -4,6 +4,16 @@ import type {
   ContextBundle,
   Me,
   MeetingMemory,
+  MoneyAccountView,
+  MoneyAffordabilityResult,
+  MoneyBillView,
+  MoneyForecastMonth,
+  MoneyIouView,
+  MoneyPersonSummary,
+  MoneyPlannedExpenseView,
+  MoneySavingsGoalView,
+  MoneySummary,
+  MoneyTransactionView,
   Option,
   PersonalNoteView,
   Priority,
@@ -158,6 +168,119 @@ export const api = {
     ),
   disconnectTelegram: () => call<{ ok: true }>("DELETE", "/api/telegram"),
   testTelegram: () => call<{ ok: true }>("POST", "/api/telegram/test", {}),
+  moneySummary: (month?: string) =>
+    call<MoneySummary>("GET", `/api/money/summary${month ? `?month=${encodeURIComponent(month)}` : ""}`),
+  moneyForecast: (months = 3) =>
+    call<{ forecast: MoneyForecastMonth[] }>("GET", `/api/money/forecast?months=${months}`),
+  moneyAffordability: (data: { amount: number; title?: string; month?: string }) =>
+    call<MoneyAffordabilityResult>("POST", "/api/money/affordability", data),
+  moneySaveAccount: (data: Record<string, unknown>, id?: string) =>
+    id
+      ? call<{ account: MoneyAccountView }>("PATCH", `/api/money/accounts/${id}`, data)
+      : call<{ account: MoneyAccountView }>("POST", "/api/money/accounts", data),
+  moneyArchiveAccount: (id: string) => call<{ account: MoneyAccountView }>("DELETE", `/api/money/accounts/${id}`),
+  moneyReconcileAccount: (id: string, data: { actual_balance: number; note?: string }) =>
+    call<{ account: MoneyAccountView; delta_minor: number }>("POST", `/api/money/accounts/${id}/reconcile`, data),
+  moneyTransactions: (params: Record<string, string | boolean | number | undefined>) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== "" && v !== false) qs.set(k, String(v));
+    }
+    return call<{ transactions: MoneyTransactionView[]; total_minor: number; count: number }>(
+      "GET",
+      `/api/money/transactions?${qs}`,
+    );
+  },
+  moneyLogTransaction: (data: Record<string, unknown>) =>
+    call<{ transaction: MoneyTransactionView; pulse?: string; duplicate_warning?: string }>(
+      "POST",
+      "/api/money/transactions",
+      data,
+    ),
+  moneyEditTransaction: (id: string, data: Record<string, unknown>) =>
+    call<{ transaction: MoneyTransactionView }>("PATCH", `/api/money/transactions/${id}`, data),
+  moneyAssignAccounts: (assignments: { id: string; account: string }[]) =>
+    call<{ updated: MoneyTransactionView[]; errors: { id: string; error: string }[] }>(
+      "POST",
+      "/api/money/transactions/assign-accounts",
+      { assignments },
+    ),
+  moneyDeleteTransaction: (id: string) =>
+    call<{ deleted: MoneyTransactionView; reversed: string[] }>("DELETE", `/api/money/transactions/${id}`),
+  moneySaveBill: (data: Record<string, unknown>, id?: string) =>
+    id
+      ? call<{ bill: MoneyBillView }>("PATCH", `/api/money/bills/${id}`, data)
+      : call<{ bill: MoneyBillView }>("POST", "/api/money/bills", data),
+  moneyDeleteBill: (id: string) => call<{ ok: true }>("DELETE", `/api/money/bills/${id}`),
+  moneyPayBill: (id: string, data: Record<string, unknown> = {}) =>
+    call<{ bill: MoneyBillView; transaction_id: string | null; price_jump_pct: number | null }>(
+      "POST",
+      `/api/money/bills/${id}/pay`,
+      data,
+    ),
+  moneySnoozeBill: (id: string, days = 2) =>
+    call<{ bill: MoneyBillView }>("POST", `/api/money/bills/${id}/snooze`, { days }),
+  moneySavePlanned: (data: Record<string, unknown>, id?: string) =>
+    id
+      ? call<{ planned: MoneyPlannedExpenseView; emi_created?: MoneyPlannedExpenseView[] }>(
+          "PATCH",
+          `/api/money/planned/${id}`,
+          data,
+        )
+      : call<{ planned: MoneyPlannedExpenseView; emi_created?: MoneyPlannedExpenseView[] }>(
+          "POST",
+          "/api/money/planned",
+          data,
+        ),
+  moneyPlanned: (includeClosed = false) =>
+    call<{ planned: MoneyPlannedExpenseView[] }>("GET", `/api/money/planned${includeClosed ? "?all=true" : ""}`),
+  moneyExportCsv: async (params: Record<string, string | boolean | undefined> = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== "" && v !== false) qs.set(k, String(v));
+    }
+    const headers: Record<string, string> = { "X-Requested-With": "briefing" };
+    if (account) headers["X-Briefing-Account"] = account;
+    const res = await fetch(`/api/money/export.csv${qs.toString() ? `?${qs}` : ""}`, {
+      credentials: "same-origin",
+      headers,
+    });
+    if (!res.ok) {
+      if (res.status === 409) window.location.reload();
+      throw new Error(`Export failed (HTTP ${res.status})`);
+    }
+    return res.text();
+  },
+  moneyPayPlanned: (id: string, data: Record<string, unknown> = {}) =>
+    call<{ planned: MoneyPlannedExpenseView; transaction_id: string; variance_minor: number }>(
+      "POST",
+      `/api/money/planned/${id}/pay`,
+      data,
+    ),
+  moneyCancelPlanned: (id: string) => call<{ planned: MoneyPlannedExpenseView }>("DELETE", `/api/money/planned/${id}`),
+  moneyRolloverPlanned: (data: { ids?: string[]; to_month?: string | undefined } = {}) =>
+    call<{ moved: MoneyPlannedExpenseView[]; to_month: string }>("POST", "/api/money/planned/rollover", data),
+  moneyIous: (includeSettled = false) =>
+    call<{ ious: MoneyIouView[]; people: MoneyPersonSummary[] }>(
+      "GET",
+      `/api/money/ious${includeSettled ? "?all=true" : ""}`,
+    ),
+  moneyRecordIou: (data: Record<string, unknown>) =>
+    call<{ iou: MoneyIouView; transaction_id: string | null }>("POST", "/api/money/ious", data),
+  moneySettleIou: (id: string, data: Record<string, unknown> = {}) =>
+    call<{ iou: MoneyIouView; transaction_id: string | null }>("POST", `/api/money/ious/${id}/settle`, data),
+  moneyForgiveIou: (id: string) =>
+    call<{ iou: MoneyIouView; transaction_id: string | null }>("POST", `/api/money/ious/${id}/forgive`, {}),
+  moneySaveGoal: (data: Record<string, unknown>, id?: string) =>
+    id
+      ? call<{ goal: MoneySavingsGoalView }>("PATCH", `/api/money/goals/${id}`, data)
+      : call<{ goal: MoneySavingsGoalView }>("POST", "/api/money/goals", data),
+  moneyContributeGoal: (id: string, data: Record<string, unknown>) =>
+    call<{ goal: MoneySavingsGoalView; contribution_id: string }>("POST", `/api/money/goals/${id}/contribute`, data),
+  moneySetMonthlyTarget: (data: { target: number; month?: string | undefined; notes?: string }) =>
+    call<{ month: string; target_minor: number }>("PUT", "/api/money/monthly-target", data),
+  moneySetBudget: (data: { category: string; limit: number; month?: string }) =>
+    call<{ id: string; category: string; month: string; limit_minor: number }>("PUT", "/api/money/budgets", data),
   logout: async () => {
     await call<Record<string, never>>("POST", "/auth/logout", {});
     localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));

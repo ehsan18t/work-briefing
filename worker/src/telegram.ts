@@ -7,6 +7,16 @@ import { getContext } from "./context.ts";
 import { same, secret, sha256 } from "./crypto.ts";
 import { type Db, DbError, str } from "./db.ts";
 import { HttpError, json } from "./http.ts";
+import { listAccounts } from "./money.ts";
+import {
+  executeMoneyIntent,
+  formatBillsHtml,
+  formatMoneySummaryHtml,
+  handleMoneyCallback,
+  handleQuickSpendCommand,
+  MONEY_ACTIONS,
+  MONEY_TELEGRAM_PROMPT_RULES,
+} from "./money_telegram.ts";
 import { addPersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { dueDay } from "./ranking.ts";
 import {
@@ -25,7 +35,9 @@ import { control, now, toUser, type User, workspace } from "./users.ts";
 
 const TG_API = "https://api.telegram.org";
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_SMART_MODEL = "gemini-3.8-flash";
 const AI_ARM_KEY = "tg:ai_armed";
+const SMART_ARM_KEY = "tg:smart_armed";
 const AI_ARM_TTL_MS = 5 * 60_000;
 const LINK_TOKEN_TTL_MS = 15 * 60_000;
 const MAX_VOICE_BYTES = 2 * 1024 * 1024; // 2 MB keeps base64 encoding well under Workers 10 ms CPU limit
@@ -280,6 +292,8 @@ async function userForChat(env: Env, chatId: string, fromUserId: string): Promis
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof native === "function") return native.call(bytes);
   const parts: string[] = [];
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -288,7 +302,11 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(parts.join(""));
 }
 
-async function downloadTelegramAudio(env: Env, fileId: string): Promise<{ base64: string; mimeType: string } | null> {
+async function downloadTelegramMedia(
+  env: Env,
+  fileId: string,
+  fallbackMime: string,
+): Promise<{ base64: string; mimeType: string } | null> {
   const token = env.TELEGRAM_BOT_TOKEN?.trim();
   if (!token) return null;
   const info = await tgCall(env, "getFile", { file_id: fileId });
@@ -297,17 +315,81 @@ async function downloadTelegramAudio(env: Env, fileId: string): Promise<{ base64
   const fileSize = Number(result?.file_size ?? 0);
   if (!filePath || fileSize > MAX_VOICE_BYTES) return null;
   const res = await fetch(`${TG_API}/file/bot${token}/${filePath}`);
-  if (!res.ok) return null;
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength > MAX_VOICE_BYTES) return null;
-  const mimeType = filePath.endsWith(".mp3")
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const contentLen = Number(res.headers.get("content-length") ?? 0);
+  if (contentLen > MAX_VOICE_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  // Stream with strict byte cap so chunked responses without Content-Length cannot OOM the Worker
+  let buf: Uint8Array;
+  if (res.body) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > MAX_VOICE_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            return null;
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    buf = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      buf.set(c, offset);
+      offset += c.byteLength;
+    }
+  } else {
+    buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > MAX_VOICE_BYTES) return null;
+  }
+  const low = filePath.toLowerCase();
+  const mimeType = low.endsWith(".mp3")
     ? "audio/mpeg"
-    : filePath.endsWith(".m4a")
+    : low.endsWith(".m4a")
       ? "audio/mp4"
-      : filePath.endsWith(".wav")
+      : low.endsWith(".wav")
         ? "audio/wav"
-        : "audio/ogg";
+        : low.endsWith(".png")
+          ? "image/png"
+          : low.endsWith(".webp")
+            ? "image/webp"
+            : low.endsWith(".jpg") || low.endsWith(".jpeg")
+              ? "image/jpeg"
+              : fallbackMime;
   return { base64: bytesToBase64(buf), mimeType };
+}
+
+export function pickTelegramPhotoFileId(photos: unknown): string | null {
+  if (!Array.isArray(photos) || photos.length === 0) return null;
+  const candidates = photos
+    .filter(
+      (p): p is Record<string, unknown> =>
+        Boolean(p) && typeof p === "object" && typeof (p as Record<string, unknown>).file_id === "string",
+    )
+    .filter((p) => typeof p.file_size !== "number" || p.file_size <= MAX_VOICE_BYTES);
+  if (!candidates.length) return null;
+  // Sort by pixel area descending (works even when Telegram omits optional PhotoSize.file_size!).
+  candidates.sort((a, b) => {
+    const areaB = Number(b.width ?? 0) * Number(b.height ?? 0);
+    const areaA = Number(a.width ?? 0) * Number(a.height ?? 0);
+    if (areaB !== areaA) return areaB - areaA;
+    return Number(b.file_size ?? 0) - Number(a.file_size ?? 0);
+  });
+  return String(candidates[0]?.file_id ?? "") || null;
 }
 
 type ParsedIntent = {
@@ -323,7 +405,9 @@ type ParsedIntent = {
     | "get_context"
     | "search"
     | "update_notifications"
-    | "chat";
+    | "chat"
+    | string;
+  [key: string]: unknown;
   title?: string;
   scope?: "work" | "personal";
   priority?: "urgent" | "high" | "medium" | "low" | "";
@@ -406,29 +490,42 @@ async function parseWithGemini(
   ws: Db,
   tz: string,
   text: string,
-  audio: { base64: string; mimeType: string } | null,
+  media: { base64: string; mimeType: string } | null,
+  useSmart = false,
 ): Promise<ParsedIntent | null> {
   const apiKey = env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const [personalNotes, recentTasks] = await Promise.all([
+  const [personalNotes, recentTasks, moneyAccounts, openBills] = await Promise.all([
     listPersonalNotes(ws, { limit: 20 }),
     ws.all(
       "SELECT id, title, scope, status FROM tasks WHERE status NOT IN ('completed', 'cancelled') ORDER BY updated_at DESC LIMIT 20",
     ),
+    listAccounts(ws).catch(() => []),
+    ws
+      .all("SELECT id, name, next_due_date FROM money_bills WHERE status IN ('active', 'trial') LIMIT 20")
+      .catch(() => []),
   ]);
   const lp = localParts(Date.now(), tz);
   const notesHint = personalNotes.map((n) => `${n.id}: ${n.title}`).join("; ") || "none";
   const tasksHint =
     recentTasks.map((t) => `${str(t.id)} (${str(t.scope) || "work"}): ${str(t.title)}`).join("; ") || "none";
+  const accountsHint =
+    moneyAccounts
+      .map((a) => `${a.id}: ${a.name} (${a.type}${a.aliases.length ? `, aliases: ${a.aliases.join("/")}` : ""})`)
+      .join("; ") || "none";
+  const billsHint =
+    openBills.map((b) => `${str(b.id)}: ${str(b.name)} (due ${str(b.next_due_date)})`).join("; ") || "none";
 
   const systemPrompt = [
-    "You are the command parser for Work Briefing, a personal & work assistant.",
+    "You are the command parser for Work Briefing, a personal, work & money assistant.",
     `Current local date & time: ${lp.day} ${lp.hhmm} (${tz}).`,
     `Existing personal lists (P-xxx): ${notesHint}.`,
     `Recent open tasks (T-xxx): ${tasksHint}.`,
-    "Convert the user's message or voice note into ONE JSON object with `action` and relevant fields.",
-    "Actions:",
+    `Money accounts (ACC-xxx): ${accountsHint}.`,
+    `Active recurring bills (BL-xxx): ${billsHint}.`,
+    "Convert the user's message, voice note, or receipt/bank SMS screenshot into ONE JSON object with `action` and relevant fields.",
+    "Task & briefing actions:",
     "- add_task: new work or personal task (title, scope='personal'|'work', priority='urgent'|'high'|'medium'|'low'|'', due_date='YYYY-MM-DD'|null, planned_date='YYYY-MM-DD'|null, repeat_rule='daily'|'weekdays'|'weekly'|'monthly'|'', checklist_items=[...], notes, optional remind_at='YYYY-MM-DD HH:MM'). Infer priority from urgency words ('today'/'urgent'/'ASAP' -> urgent/high, 'within 3 days' -> medium/high).",
     "- add_reminder: timed reminder at a specific clock time (title, remind_at='YYYY-MM-DD HH:MM' in user local time, repeat_rule, optional target_id for linked task).",
     "- update_list: add or check off items on an existing personal list (P-xxx) or task (T-xxx), or create a new list if none matches (target_id, title, checklist_items, toggle_items=[{item, checked}], notes).",
@@ -439,30 +536,42 @@ async function parseWithGemini(
     "- get_reminders: user asks for upcoming reminders.",
     "- get_context: user asks about a person, project, meeting, or what they promised (query).",
     "- search: user asks to look up items like medicines/shopping/specific tasks (query).",
-    "- update_notifications: user wants to change reminder times or toggle alerts (notification_patch with keys from: enabled, meeting_reminders, meeting_minutes_before, meeting_context_on_first, calendar_change_alerts, morning_digest, morning_time, midday_nudge, midday_time, evening_checkin, evening_time, quiet_start, quiet_end).",
+    "- update_notifications: user wants to change reminder times or toggle alerts (notification_patch with keys from: enabled, telegram_auto_ai, meeting_reminders, meeting_minutes_before, meeting_context_on_first, calendar_change_alerts, morning_digest, morning_time, midday_nudge, midday_time, evening_checkin, evening_time, quiet_start, quiet_end, money_bill_alerts, money_pace_alerts, money_budget_alerts, money_weekly_digest, money_weekly_day, money_post_log_pulse).",
+    MONEY_TELEGRAM_PROMPT_RULES,
     "- chat: fallback brief answer if nothing above applies (reply).",
     "Return ONLY valid JSON. Never include markdown fences or extra text.",
   ].join("\n");
 
   const parts: Record<string, unknown>[] = [];
-  if (audio) parts.push({ inline_data: { mime_type: audio.mimeType, data: audio.base64 } });
+  if (media) parts.push({ inline_data: { mime_type: media.mimeType, data: media.base64 } });
+  const mediaHint = media?.mimeType.startsWith("image/")
+    ? "Read the receipt or bank/bKash SMS screenshot carefully and extract the exact transaction(s) or intent as JSON."
+    : "Listen to the voice note carefully and extract the exact user intent as JSON.";
   parts.push({
-    text: text
-      ? `User message: ${text}`
-      : "Listen to the voice note carefully and extract the exact user intent as JSON.",
+    text: text ? `User message: ${text}` : mediaHint,
   });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const modelId = useSmart ? GEMINI_SMART_MODEL : GEMINI_MODEL;
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: "application/json",
+    temperature: 0.1,
+    maxOutputTokens: useSmart ? 12288 : 2048,
+    ...(useSmart ? { thinkingConfig: { thinkingLevel: "HIGH" } } : {}),
+  };
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: "user", parts }],
-      generationConfig: { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 1024 },
+      generationConfig,
     }),
   });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
   const data = (await res.json()) as Record<string, unknown>;
   return extractGeminiJson(data);
 }
@@ -928,14 +1037,26 @@ async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: u
       const tomorrow = addCalendarDays(localParts(Date.now(), tz).day, 1);
       const res = await bulkReschedule(ws, settings, { to_date: tomorrow, max_priority: "medium" }, "bot");
       answerText = `Moved ${res.count} task${res.count === 1 ? "" : "s"} to tomorrow`;
+    } else {
+      const moneyRes = await handleMoneyCallback(ws, settings, data);
+      if (moneyRes === null) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId }).catch(() => undefined);
+        return;
+      }
+      answerText = moneyRes;
     }
 
     await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: answerText }).catch(() => undefined);
     if (messageId) {
+      // Preserve remaining rows on multi-item bill / rollover messages instead of wiping the entire keyboard!
+      const existingMarkup = msg?.reply_markup as { inline_keyboard?: InlineButton[][] } | undefined;
+      const existingRows = Array.isArray(existingMarkup?.inline_keyboard) ? existingMarkup.inline_keyboard : [];
+      const remainingRows =
+        existingRows.length > 1 ? existingRows.filter((row) => !row.some((btn) => btn.callback_data === data)) : [];
       await tgCall(env, "editMessageReplyMarkup", {
         chat_id: chatId,
         message_id: messageId,
-        reply_markup: { inline_keyboard: [] },
+        reply_markup: { inline_keyboard: remainingRows },
       }).catch(() => undefined);
     }
     await sendTelegram(env, chatId, `✓ ${escHtml(answerText)}`).catch(() => undefined);
@@ -956,17 +1077,39 @@ export function parseTelegramCommand(text: string): { cmd: string; arg: string }
   return { cmd: `/${(m[1] ?? "").toLowerCase()}`, arg: (m[2] ?? "").trim() };
 }
 
+export async function armSmartCapture(ws: Db, nowMs = Date.now()): Promise<void> {
+  const expiresAt = new Date(nowMs + AI_ARM_TTL_MS).toISOString();
+  await ws.many([
+    { sql: "DELETE FROM notification_log WHERE dedup_key = ?", args: [AI_ARM_KEY] },
+    {
+      sql: `INSERT INTO notification_log (dedup_key, sent_at) VALUES (?, ?)
+            ON CONFLICT(dedup_key) DO UPDATE SET sent_at = excluded.sent_at`,
+      args: [SMART_ARM_KEY, expiresAt],
+    },
+  ]);
+}
+
+export async function consumeSmartCapture(ws: Db, nowMs = Date.now()): Promise<boolean> {
+  const row = await ws.one("DELETE FROM notification_log WHERE dedup_key = ? RETURNING sent_at", [SMART_ARM_KEY]);
+  if (!row) return false;
+  const expiresMs = Date.parse(str(row.sent_at));
+  return Number.isFinite(expiresMs) && expiresMs > nowMs;
+}
+
 export async function armAiCapture(ws: Db, nowMs = Date.now()): Promise<void> {
   const expiresAt = new Date(nowMs + AI_ARM_TTL_MS).toISOString();
-  await ws.run(
-    `INSERT INTO notification_log (dedup_key, sent_at) VALUES (?, ?)
-     ON CONFLICT(dedup_key) DO UPDATE SET sent_at = excluded.sent_at`,
-    [AI_ARM_KEY, expiresAt],
-  );
+  await ws.many([
+    { sql: "DELETE FROM notification_log WHERE dedup_key = ?", args: [SMART_ARM_KEY] },
+    {
+      sql: `INSERT INTO notification_log (dedup_key, sent_at) VALUES (?, ?)
+            ON CONFLICT(dedup_key) DO UPDATE SET sent_at = excluded.sent_at`,
+      args: [AI_ARM_KEY, expiresAt],
+    },
+  ]);
 }
 
 export async function disarmAiCapture(ws: Db): Promise<void> {
-  await ws.run("DELETE FROM notification_log WHERE dedup_key = ?", [AI_ARM_KEY]);
+  await ws.run("DELETE FROM notification_log WHERE dedup_key IN (?, ?)", [AI_ARM_KEY, SMART_ARM_KEY]);
 }
 
 export async function consumeAiCapture(ws: Db, nowMs = Date.now()): Promise<boolean> {
@@ -977,13 +1120,17 @@ export async function consumeAiCapture(ws: Db, nowMs = Date.now()): Promise<bool
 }
 
 export async function isAiCaptureArmed(ws: Db, nowMs = Date.now()): Promise<boolean> {
-  const row = await ws.one("SELECT sent_at FROM notification_log WHERE dedup_key = ?", [AI_ARM_KEY]);
-  if (!row) return false;
-  const expiresMs = Date.parse(str(row.sent_at));
-  return Number.isFinite(expiresMs) && expiresMs > nowMs;
+  const rows = await ws.all("SELECT sent_at FROM notification_log WHERE dedup_key IN (?, ?)", [
+    AI_ARM_KEY,
+    SMART_ARM_KEY,
+  ]);
+  return rows.some((row) => {
+    const expiresMs = Date.parse(str(row.sent_at));
+    return Number.isFinite(expiresMs) && expiresMs > nowMs;
+  });
 }
 
-export async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> {
+export async function handleTelegramWebhook(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() ?? "";
   const givenSecret = req.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
@@ -993,7 +1140,9 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
 
   let update: Record<string, unknown>;
   try {
-    update = (await req.json()) as Record<string, unknown>;
+    const parsed = (await req.json()) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return json({ ok: true });
+    update = parsed as Record<string, unknown>;
   } catch {
     return json({ ok: true });
   }
@@ -1019,6 +1168,7 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
 
   const text = String(message.text ?? message.caption ?? "").trim();
   const voice = (message.voice ?? message.audio) as Record<string, unknown> | undefined;
+  const photoFileId = pickTelegramPhotoFileId(message.photo);
   const parsed = parseTelegramCommand(text);
 
   try {
@@ -1071,17 +1221,29 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
         [
           `<b>Work Briefing Bot</b> (connected for ${escHtml(String(from?.first_name ?? "you"))})`,
           "",
-          "<b>AI capture (on demand):</b>",
-          "• <code>/ai Remind me at 6pm to buy Napa and Vitamin D</code>",
-          "• <code>/ai Add eye drops to my medicine list</code>",
-          "• <code>/ai What medicines do I need to buy?</code>",
-          "• <code>/ai What did I promise Alex?</code>",
-          "• Send <code>/ai</code> alone, then send a voice note or text message.",
+          "<b>Two-tier AI capture:</b>",
+          "• Just send any <b>text, voice note, or receipt/bKash screenshot</b> — parsed automatically with <i>Gemini 3.5 Flash Lite</i> (500/day).",
+          "• Use <code>/smart &lt;message&gt;</code> (or send <code>/smart</code> before a voice note/photo) for <i>Gemini 3.8 Flash</i> heavy reasoning.",
+          '• Examples: <i>"spent 450 uber bkash"</i>, <i>"withdrew 10k from city bank"</i>, <i>"plan 15k car service next month"</i>, <i>"can I afford a 6500 headphone?"</i>, <i>"remind me at 6pm to buy Napa"</i>',
           "",
           "<b>Instant commands (no AI):</b>",
-          "/today · /personal · /reminders · /done T-064 · /context &lt;topic&gt; · /cancel",
+          "/money · /bills · /spend 450 lunch bkash · /today · /personal · /reminders · /done T-064 · /context &lt;topic&gt; · /cancel",
         ].join("\n"),
       );
+      return json({ ok: true });
+    }
+    if (parsed?.cmd === "/money") {
+      await sendTelegram(env, chatId, await formatMoneySummaryHtml(ws, settings, parsed.arg || undefined));
+      return json({ ok: true });
+    }
+    if (parsed?.cmd === "/bills") {
+      const out = await formatBillsHtml(ws, settings);
+      await sendTelegram(env, chatId, out.html, out.buttons);
+      return json({ ok: true });
+    }
+    if (parsed?.cmd === "/spend") {
+      const out = await handleQuickSpendCommand(ws, settings, parsed.arg);
+      await sendTelegram(env, chatId, out.html, out.buttons);
       return json({ ok: true });
     }
     if (parsed?.cmd === "/today") {
@@ -1120,15 +1282,30 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
     }
 
     let aiText = text;
+    let useSmart = false;
+    const isSmartCmd = parsed?.cmd === "/smart";
     const isAiCmd = parsed?.cmd === "/ai" || parsed?.cmd === "/ask" || parsed?.cmd === "/voice";
-    if (isAiCmd) {
+    if (isSmartCmd) {
+      useSmart = true;
       aiText = parsed.arg;
-      if (!aiText && !voice?.file_id) {
+      if (!aiText && !voice?.file_id && !photoFileId) {
+        await armSmartCapture(ws);
+        await sendTelegram(
+          env,
+          chatId,
+          "<b>3.8 Flash</b> listening for your next message, voice note, or receipt photo (5 min). Send /cancel to stop.",
+        );
+        return json({ ok: true });
+      }
+      await disarmAiCapture(ws);
+    } else if (isAiCmd) {
+      aiText = parsed.arg;
+      if (!aiText && !voice?.file_id && !photoFileId) {
         await armAiCapture(ws);
         await sendTelegram(
           env,
           chatId,
-          "AI listening for your next text message or voice note (for 5 minutes). Send /cancel to stop.",
+          "AI listening for your next text message, voice note, or photo (5 min). Send /cancel to stop.",
         );
         return json({ ok: true });
       }
@@ -1137,49 +1314,71 @@ export async function handleTelegramWebhook(req: Request, env: Env): Promise<Res
       await sendTelegram(
         env,
         chatId,
-        "Unknown command. Try /ai &lt;message&gt;, /today, /personal, /reminders, /done T-064, /context &lt;topic&gt;, or /help.",
+        "Unknown command. Try /money, /bills, /spend, /smart, /today, /personal, /reminders, /done T-064, /context &lt;topic&gt;, or /help.",
       );
       return json({ ok: true });
     } else {
-      if (!aiText && !voice?.file_id) {
-        // Ignore stickers/photos without burning an armed session.
+      if (!aiText && !voice?.file_id && !photoFileId) {
         if (await isAiCaptureArmed(ws)) {
-          await sendTelegram(env, chatId, "Please send a text message or voice note (or /cancel to stop).");
+          await sendTelegram(env, chatId, "Please send a text message, voice note, or photo (or /cancel to stop).");
         }
         return json({ ok: true });
       }
-      const armed = await consumeAiCapture(ws);
-      if (!armed) {
+      const smartArmed = await consumeSmartCapture(ws);
+      const aiArmed = await consumeAiCapture(ws);
+      useSmart = smartArmed;
+      if (!smartArmed && !aiArmed && settings.notifications.telegram_auto_ai === false) {
         await sendTelegram(
           env,
           chatId,
-          "AI is off to save quota. Use <code>/ai &lt;message&gt;</code>, or send <code>/ai</code> first before a voice note.\nQuick commands: /today · /personal · /reminders · /done T-064 · /context &lt;topic&gt;",
+          "Auto-AI is off in Settings. Use <code>/ai &lt;message&gt;</code> (Flash Lite) or <code>/smart &lt;message&gt;</code> (3.8 Flash).\nQuick commands: /money · /bills · /spend · /today · /personal · /reminders",
         );
         return json({ ok: true });
       }
     }
 
-    let audio: { base64: string; mimeType: string } | null = null;
-    if (voice?.file_id) {
-      audio = await downloadTelegramAudio(env, String(voice.file_id));
-      if (!audio) {
-        await sendTelegram(env, chatId, "Could not download that voice note (max 2 MB).");
-        return json({ ok: true });
+    const runAiWork = async () => {
+      try {
+        let media: { base64: string; mimeType: string } | null = null;
+        if (voice?.file_id) {
+          media = await downloadTelegramMedia(env, String(voice.file_id), "audio/ogg");
+          if (!media) {
+            await sendTelegram(env, chatId, "Could not download that voice note (max 2 MB).");
+            return;
+          }
+        } else if (photoFileId) {
+          media = await downloadTelegramMedia(env, photoFileId, "image/jpeg");
+          if (!media) {
+            await sendTelegram(env, chatId, "Could not download that photo (max 2 MB).");
+            return;
+          }
+        }
+
+        const intent = await parseWithGemini(env, ws, tz, aiText, media, useSmart);
+        if (!intent) {
+          await sendTelegram(
+            env,
+            chatId,
+            `AI (${useSmart ? "3.8 Flash" : "3.5 Flash Lite"}) could not parse that right now. Nothing was saved; please try again.`,
+          );
+          return;
+        }
+
+        const out = MONEY_ACTIONS.has(intent.action)
+          ? await executeMoneyIntent(ws, settings, intent, useSmart)
+          : await executeIntent(ws, settings, intent);
+        await sendTelegram(env, chatId, out.html, out.buttons);
+      } catch (err) {
+        console.error("telegram ai work error", err instanceof Error ? err.message : "unknown");
+        const safeMsg = err instanceof HttpError ? err.message : "Unexpected error. Please try again.";
+        await sendTelegram(env, chatId, `Could not complete that: ${escHtml(safeMsg)}`).catch(() => undefined);
       }
+    };
+    if (ctx) {
+      ctx.waitUntil(runAiWork());
+    } else {
+      await runAiWork();
     }
-
-    const intent = await parseWithGemini(env, ws, tz, aiText, audio);
-    if (!intent) {
-      await sendTelegram(
-        env,
-        chatId,
-        "AI could not parse that right now (Gemini may be busy or out of quota). Nothing was saved; please try again.",
-      );
-      return json({ ok: true });
-    }
-
-    const out = await executeIntent(ws, settings, intent);
-    await sendTelegram(env, chatId, out.html, out.buttons);
   } catch (err) {
     console.error("telegram webhook error", err instanceof Error ? err.message : "unknown");
     const safeMsg = err instanceof HttpError ? err.message : "Unexpected error. Please try again.";

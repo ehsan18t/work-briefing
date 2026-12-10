@@ -33,7 +33,8 @@ THINKING = {"minimal", "low", "medium", "high"}
 STEPS = ("transcript", "briefing")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+_NAME = re.compile(r"\A[A-Za-z0-9_.-]{1,40}\Z")
+_BANNED_KEYS = {"__proto__", "constructor", "prototype"}
 
 
 class SettingsError(ValueError):
@@ -53,14 +54,17 @@ def _str(value: Any, rule: dict[str, Any], where: str) -> str:
         raise SettingsError(f"{where} must be text.")
     value = value.strip()
     if len(value) < rule.get("min", 0):
-        raise SettingsError(f"{where} is required.")
+        msg = f"{where} is required." if not value else f"{where} must be at least {rule['min']} characters."
+        raise SettingsError(msg)
     if len(value) > rule.get("max", 10_000):
         raise SettingsError(f"{where} is longer than {rule['max']} characters.")
     fmt = rule.get("format")
     if value and fmt == "email" and not _EMAIL.match(value):
         raise SettingsError(f"{where} is not an email address.")
-    if value and fmt == "repo" and not _REPO.match(value):
-        raise SettingsError(f"{where} must look like owner/repo.")
+    if value and fmt == "repo":
+        parts = value.split("/")
+        if len(parts) != 2 or not _REPO.match(value) or any(p in (".", "..") for p in parts):
+            raise SettingsError(f"{where} must look like owner/repo.")
     if value and fmt == "https" and not re.match(r"^https://[^\s/]+(/[^\s]*)?$", value):
         raise SettingsError(f"{where} must be an https:// address.")
     if value and fmt == "hhmm" and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", value):
@@ -70,6 +74,11 @@ def _str(value: Any, rule: dict[str, Any], where: str) -> str:
             ZoneInfo(value)
         except (KeyError, ValueError, OSError) as exc:
             raise SettingsError(f"{where}: '{value}' is not a known IANA timezone.") from exc
+    if where == "money.currency":
+        upper = value.upper()
+        if not re.match(r"^[A-Z]{3}$", upper):
+            raise SettingsError(f"{where} must be a 3-letter currency code (e.g. BDT, USD).")
+        return upper
     return value
 
 
@@ -127,7 +136,7 @@ def _models(value: Any, where: str, *, drop_unknown: bool = False) -> dict[str, 
     out: dict[str, Any] = {}
     for name, raw in value.items():
         at = f"{where}.{name}"
-        if not isinstance(name, str) or not _NAME.match(name):
+        if not isinstance(name, str) or not _NAME.match(name) or name in _BANNED_KEYS:
             raise SettingsError(f"{at}: model names use letters, digits, '-', '_' or '.'.")
         if not isinstance(raw, dict):
             raise SettingsError(f"{at} must be a mapping.")
@@ -135,13 +144,14 @@ def _models(value: Any, where: str, *, drop_unknown: bool = False) -> dict[str, 
         if not drop_unknown and unknown:
             raise SettingsError(f"{at} has unknown field(s): {', '.join(sorted(unknown))}.")
         model_id = _str(raw.get("id", ""), {"min": 1, "max": 100}, f"{at}.id")
-        thinking = raw.get("thinking") or {}
+        thinking = {} if raw.get("thinking") is None else raw.get("thinking")
         if not isinstance(thinking, dict) or set(thinking) - set(STEPS):
             raise SettingsError(f"{at}.thinking may only set transcript and briefing.")
         for step, level in thinking.items():
-            if level not in THINKING:
+            if not isinstance(level, str) or level not in THINKING:
                 raise SettingsError(f"{at}.thinking.{step} must be one of {sorted(THINKING)}.")
-        limits, chunk = raw.get("limits") or {}, raw.get("chunk") or {}
+        limits = {} if raw.get("limits") is None else raw.get("limits")
+        chunk = {} if raw.get("chunk") is None else raw.get("chunk")
         if not isinstance(limits, dict) or not isinstance(chunk, dict):
             raise SettingsError(f"{at}.limits and {at}.chunk must be mappings.")
         big = {"min": 1, "max": 100_000_000}
@@ -161,12 +171,12 @@ def _profiles(value: Any, models: dict[str, Any], where: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name, raw in value.items():
         at = f"{where}.{name}"
-        if not isinstance(name, str) or not _NAME.match(name):
+        if not isinstance(name, str) or not _NAME.match(name) or name in _BANNED_KEYS:
             raise SettingsError(f"{at}: profile names use letters, digits, '-', '_' or '.'.")
         if not isinstance(raw, dict) or set(raw) != set(STEPS):
             raise SettingsError(f"{at} must name a model for transcript and briefing.")
         for step in STEPS:
-            if raw[step] not in models:
+            if not isinstance(raw[step], str) or raw[step] not in models:
                 raise SettingsError(f"{at}.{step}: model '{raw[step]}' is not defined.")
         out[name] = {step: raw[step] for step in STEPS}
     return out
@@ -226,7 +236,7 @@ def _walk(value: Any, defaults: Any, path: str, out_models: dict[str, Any], *, d
 
 def validate(settings: Any, *, drop_unknown: bool = False) -> dict[str, Any]:
     """Fills defaults and rejects anything the schema does not allow."""
-    clean = _walk(settings or {}, DEFAULTS, "", {}, drop_unknown=drop_unknown)
+    clean = _walk({} if settings is None else settings, DEFAULTS, "", {}, drop_unknown=drop_unknown)
     if clean["llm"]["profile"] not in clean["llm"]["profiles"]:
         raise SettingsError(f"llm.profile: '{clean['llm']['profile']}' is not one of llm.profiles.")
     return clean

@@ -154,12 +154,37 @@ function modelText(settings: Settings): string {
   return JSON.stringify({ profiles: settings.llm.profiles, models: settings.llm.models }, null, 2);
 }
 
+function parseLlmJson(
+  text: string,
+  fallback: Settings["llm"],
+): { profiles: Settings["llm"]["profiles"]; models: Settings["llm"]["models"] } {
+  try {
+    const parsed = JSON.parse(text) as Partial<{
+      profiles: Settings["llm"]["profiles"];
+      models: Settings["llm"]["models"];
+    }>;
+    const profiles =
+      parsed.profiles && typeof parsed.profiles === "object" && !Array.isArray(parsed.profiles)
+        ? parsed.profiles
+        : fallback.profiles;
+    const models =
+      parsed.models && typeof parsed.models === "object" && !Array.isArray(parsed.models)
+        ? parsed.models
+        : fallback.models;
+    return { profiles, models };
+  } catch {
+    return { profiles: fallback.profiles, models: fallback.models };
+  }
+}
+
 function SettingsForm({
   initial,
+  defaults,
   version: initialVersion,
   needsSave,
 }: {
   initial: Settings;
+  defaults: Settings;
   version: number;
   needsSave: boolean;
 }) {
@@ -219,6 +244,7 @@ function SettingsForm({
       qc.invalidateQueries({ queryKey: ["me"] });
       qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["brief"] });
+      qc.invalidateQueries({ queryKey: ["money"] });
     },
     onError: (err: Error) => {
       if (err instanceof ApiError && err.status === 409) {
@@ -234,6 +260,19 @@ function SettingsForm({
   });
 
   const projectKeys = v.projects.map((p) => p.shorthand || p.name).filter(Boolean);
+  const currentLlm = parseLlmJson(models, v.llm);
+  const defaultProfiles: Record<string, unknown> = defaults.llm.profiles;
+  const defaultModels: Record<string, unknown> = defaults.llm.models;
+  const missingDefaultProfiles = Object.keys(defaultProfiles).filter((k) => !Object.hasOwn(currentLlm.profiles, k));
+  const missingDefaultModels = Object.keys(defaultModels).filter((k) => !Object.hasOwn(currentLlm.models, k));
+  const hasMissingLlmDefaults = missingDefaultProfiles.length > 0 || missingDefaultModels.length > 0;
+  const addDefaultLlm = () => {
+    const nextModels: Record<string, unknown> = { ...currentLlm.models };
+    for (const k of missingDefaultModels) nextModels[k] = defaultModels[k];
+    const nextProfiles: Record<string, unknown> = { ...currentLlm.profiles };
+    for (const k of missingDefaultProfiles) nextProfiles[k] = defaultProfiles[k];
+    setModels(JSON.stringify({ profiles: nextProfiles, models: nextModels }, null, 2));
+  };
   const saved = form.getInitialValues();
   const dirty =
     form.isDirty() || models !== modelText(saved) || overrides !== overridesText(saved.chat.user_name_overrides);
@@ -580,11 +619,7 @@ function SettingsForm({
             description="Gemini only. The key is GEMINI_API_KEY in your runner repository's secrets."
           >
             <Group grow className="wb-settings-fields">
-              <Select
-                label="Profile"
-                data={Object.keys(form.getValues().llm.profiles)}
-                {...form.getInputProps("llm.profile")}
-              />
+              <Select label="Profile" data={Object.keys(currentLlm.profiles)} {...form.getInputProps("llm.profile")} />
               <NumberInput
                 label="Retries for invalid replies"
                 min={0}
@@ -592,6 +627,25 @@ function SettingsForm({
                 {...form.getInputProps("llm.max_validation_retries")}
               />
             </Group>
+            {hasMissingLlmDefaults && (
+              <Alert color="blue" variant="light" title="New built-in model defaults available">
+                <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+                  <Text size="sm">
+                    Missing from your saved config:{" "}
+                    {[
+                      missingDefaultProfiles.length ? `profiles (${missingDefaultProfiles.join(", ")})` : "",
+                      missingDefaultModels.length ? `models (${missingDefaultModels.join(", ")})` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" and ")}
+                    .
+                  </Text>
+                  <Button size="xs" variant="light" onClick={addDefaultLlm}>
+                    Add defaults
+                  </Button>
+                </Group>
+              </Alert>
+            )}
             <JsonInput
               label="Advanced: profiles and models"
               description="Limits exactly as AI Studio shows them. Input plus output tokens must stay under 80% of tpm."
@@ -726,6 +780,104 @@ function SettingsForm({
             <Group grow className="wb-settings-fields">
               <TextInput label="Quiet start" type="time" {...form.getInputProps("notifications.quiet_start")} />
               <TextInput label="Quiet end" type="time" {...form.getInputProps("notifications.quiet_end")} />
+            </Group>
+          </Section>
+
+          <Section
+            title="Telegram AI & Money alerts"
+            description="Plain messages use Gemini 3.5 Flash Lite (500/day). Use /smart for Gemini 3.8 Flash."
+          >
+            <Switch
+              label="Auto-parse plain Telegram messages, voice notes, and receipt photos (Flash Lite)"
+              {...form.getInputProps("notifications.telegram_auto_ai", { type: "checkbox" })}
+            />
+            <Switch
+              label="Bill soft & hard deadline reminders (with one-tap Paid / Snooze)"
+              {...form.getInputProps("notifications.money_bill_alerts", { type: "checkbox" })}
+            />
+            <Switch
+              label="Spending pace & savings-risk warnings"
+              {...form.getInputProps("notifications.money_pace_alerts", { type: "checkbox" })}
+            />
+            <Switch
+              label="Category budget 80% / 100% alerts with top drivers"
+              {...form.getInputProps("notifications.money_budget_alerts", { type: "checkbox" })}
+            />
+            <Group grow className="wb-settings-fields" align="flex-end">
+              <Switch
+                label="Weekly money reflection & month-end rollover summary"
+                {...form.getInputProps("notifications.money_weekly_digest", { type: "checkbox" })}
+              />
+              <Select
+                label="Weekly reflection day"
+                allowDeselect={false}
+                data={[
+                  { value: "0", label: "Sunday" },
+                  { value: "1", label: "Monday" },
+                  { value: "2", label: "Tuesday" },
+                  { value: "3", label: "Wednesday" },
+                  { value: "4", label: "Thursday" },
+                  { value: "5", label: "Friday" },
+                  { value: "6", label: "Saturday" },
+                ]}
+                value={String(v.notifications?.money_weekly_day ?? 5)}
+                onChange={(val) => {
+                  if (val !== null) form.setFieldValue("notifications.money_weekly_day", Number(val));
+                }}
+              />
+            </Group>
+            <Switch
+              label="One-line Safe-to-Spend pulse after logging expenses"
+              {...form.getInputProps("notifications.money_post_log_pulse", { type: "checkbox" })}
+            />
+          </Section>
+
+          <Section
+            title="Money preferences"
+            description="Base currency, monthly savings target, and early-salary next-month assignment."
+          >
+            <Group grow className="wb-settings-fields">
+              <TextInput
+                label="Base currency (3-letter code)"
+                maxLength={3}
+                value={v.money?.currency ?? "BDT"}
+                onChange={(e) => form.setFieldValue("money.currency", e.currentTarget.value.toUpperCase())}
+              />
+              <NumberInput
+                label="Default monthly savings target"
+                min={0}
+                allowNegative={false}
+                allowDecimal={false}
+                value={
+                  v.money?.default_monthly_savings_minor ? Math.round(v.money.default_monthly_savings_minor / 100) : ""
+                }
+                placeholder="0"
+                onChange={(val) => {
+                  if (val === "") {
+                    form.setFieldValue("money.default_monthly_savings_minor", 0);
+                    return;
+                  }
+                  const n = Number(val);
+                  if (Number.isFinite(n) && n >= 0) {
+                    form.setFieldValue("money.default_monthly_savings_minor", Math.round(n * 100));
+                  }
+                }}
+              />
+            </Group>
+            <Group grow className="wb-settings-fields">
+              <NumberInput
+                label="Early salary cutoff day"
+                description="Salary logged on/after this day auto-assigns to next month"
+                min={1}
+                max={28}
+                {...form.getInputProps("money.early_salary_day")}
+              />
+              <NumberInput
+                label="Budget cycle start day"
+                min={1}
+                max={28}
+                {...form.getInputProps("money.cycle_start_day")}
+              />
             </Group>
           </Section>
           {saveBar}
@@ -1360,6 +1512,7 @@ export function SettingsPage() {
           {settings.data && (
             <SettingsForm
               initial={settings.data.settings}
+              defaults={settings.data.defaults}
               version={settings.data.version}
               needsSave={me.data?.settings_saved === false || Boolean(settings.data.invalid)}
             />

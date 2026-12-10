@@ -4,6 +4,7 @@ import { getContext, searchMeetings } from "./context.ts";
 import { num, str } from "./db.ts";
 import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
+import { handleMoneyApi } from "./money_api.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { addReminder, completeReminder, deleteReminder, listReminders, snoozeReminder } from "./reminders.ts";
 import { cancelRun, connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
@@ -85,12 +86,12 @@ export async function me(env: Env, user: User) {
   };
 }
 
-export async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
+export async function handleApi(req: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   const path = url.pathname;
   const method = req.method;
 
   if (path === "/api/health") return json({ ok: true, service: "work-briefing" });
-  if (path === "/api/telegram/webhook") return handleTelegramWebhook(req, env);
+  if (path === "/api/telegram/webhook") return handleTelegramWebhook(req, env, ctx);
 
   if (path === "/api/job/google-token" && method === "POST") {
     const user = await userByKey(env, "job", bearer(req));
@@ -221,6 +222,10 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
       const b = await body<{ minutes?: unknown; remind_at?: unknown }>(req);
       return json({ reminder: await snoozeReminder(ws, rid, settings.user.timezone, b) });
     }
+  }
+
+  if (path.startsWith("/api/money/")) {
+    return handleMoneyApi(req, ws, url);
   }
 
   if (path === "/api/telegram" && method === "GET") {

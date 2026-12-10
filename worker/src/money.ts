@@ -1,0 +1,1964 @@
+// Core personal money ledger: accounts (money locations), categories, transactions (expenses, income sources,
+// transfers + fees, withdrawals/deposits, refunds, split bills, reconciliation adjustments), search, undo, and CSV export.
+// Stored outside jobs/snapshot.py ENGINE_TABLES so GitHub Actions work syncs never touch money rows.
+
+import {
+  MONEY_ACCOUNT_TYPES,
+  MONEY_TX_KINDS,
+  type MoneyAccountType,
+  type MoneyAccountView,
+  type MoneyCategoryView,
+  type MoneyLocationBreakdown,
+  type MoneyTransactionView,
+  type MoneyTxKind,
+  type Settings,
+} from "../../shared/types.ts";
+import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
+import { HttpError } from "./http.ts";
+import { addCalendarDays, localParts } from "./reminders.ts";
+import { now } from "./users.ts";
+
+export const LIQUID_ACCOUNT_TYPES = new Set<MoneyAccountType>(["bank", "mfs", "cash"]);
+export const SAVINGS_ACCOUNT_TYPES = new Set<MoneyAccountType>(["savings", "dps_fdr"]);
+
+export const DEFAULT_EXPENSE_CATEGORIES: { name: string; color: string }[] = [
+  { name: "Food & Dining", color: "orange" },
+  { name: "Groceries", color: "lime" },
+  { name: "Transport", color: "cyan" },
+  { name: "Rent & Housing", color: "indigo" },
+  { name: "Utilities & Bills", color: "blue" },
+  { name: "Family & Home", color: "grape" },
+  { name: "Health & Medicine", color: "red" },
+  { name: "Shopping", color: "pink" },
+  { name: "Entertainment & Subs", color: "violet" },
+  { name: "Personal Care", color: "teal" },
+  { name: "Education", color: "yellow" },
+  { name: "Gifts & Charity", color: "pink" },
+  { name: "Fees & Charges", color: "gray" },
+  { name: "Other", color: "gray" },
+];
+
+export const DEFAULT_INCOME_SOURCES: { name: string; color: string }[] = [
+  { name: "Salary", color: "teal" },
+  { name: "Freelance", color: "green" },
+  { name: "Bonus", color: "cyan" },
+  { name: "Family & Gift", color: "grape" },
+  { name: "Reimbursement", color: "blue" },
+  { name: "Interest & Profit", color: "lime" },
+  { name: "Cashback & Refund", color: "indigo" },
+  { name: "Other", color: "gray" },
+];
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const YEAR_MONTH = /^\d{4}-\d{2}$/;
+
+export function isValidIsoDate(s: string): boolean {
+  if (!ISO_DATE.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === (m ?? 1) - 1 && dt.getUTCDate() === d;
+}
+
+export function isValidYearMonth(s: string): boolean {
+  if (!YEAR_MONTH.test(s)) return false;
+  const [, m] = s.split("-").map(Number);
+  return (m ?? 0) >= 1 && (m ?? 0) <= 12;
+}
+
+export function daysInMonth(ym: string): number {
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(Date.UTC(y ?? 2026, m ?? 1, 0)).getUTCDate();
+}
+
+export function addMonths(ym: string, delta: number): string {
+  const [y, m] = ym.split("-").map(Number);
+  const total = (y ?? 2026) * 12 + ((m ?? 1) - 1) + delta;
+  const ny = Math.floor(total / 12);
+  const nm = ((total % 12) + 12) % 12;
+  return `${ny}-${String(nm + 1).padStart(2, "0")}`;
+}
+
+export function clampDateForMonth(ym: string, day: number): string {
+  const maxDay = daysInMonth(ym);
+  const d = Math.max(1, Math.min(day, maxDay));
+  return `${ym}-${String(d).padStart(2, "0")}`;
+}
+
+export function todayInTz(tz: string, atMs = Date.now()): string {
+  return localParts(atMs, tz).day;
+}
+
+export function monthOf(day: string): string {
+  return day.slice(0, 7);
+}
+
+export function diffDays(fromDay: string, toDay: string): number {
+  const a = Date.parse(`${fromDay}T00:00:00Z`);
+  const b = Date.parse(`${toDay}T00:00:00Z`);
+  return Math.round((b - a) / 86_400_000);
+}
+
+export function parseMinor(
+  minorInput: unknown,
+  majorInput: unknown,
+  field: string,
+  opts?: { allowZero?: boolean; allowNegative?: boolean },
+): number {
+  let minor: number | null = null;
+  if (minorInput !== undefined && minorInput !== null && minorInput !== "") {
+    if (typeof minorInput !== "number" || !Number.isInteger(minorInput)) {
+      throw new HttpError(422, "invalid", `${field}_minor must be an integer.`);
+    }
+    minor = minorInput;
+  } else if (majorInput !== undefined && majorInput !== null) {
+    if (typeof majorInput === "string") {
+      const cleaned = majorInput.replace(/,/g, "").trim();
+      if (!cleaned) throw new HttpError(422, "invalid", `${field} is required.`);
+      const n = Number(cleaned);
+      if (!Number.isFinite(n)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
+      minor = Math.round(Number(n.toPrecision(15)) * 100);
+    } else if (typeof majorInput === "number") {
+      if (!Number.isFinite(majorInput)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
+      minor = Math.round(Number(majorInput.toPrecision(15)) * 100);
+    } else {
+      throw new HttpError(422, "invalid", `${field} must be a valid number.`);
+    }
+  }
+  if (minor === null) throw new HttpError(422, "invalid", `${field} is required.`);
+  if (!opts?.allowNegative && minor < 0) throw new HttpError(422, "invalid", `${field} cannot be negative.`);
+  if (!opts?.allowZero && minor === 0) throw new HttpError(422, "invalid", `${field} must be greater than zero.`);
+  if (Math.abs(minor) > 100_000_000_000) throw new HttpError(422, "invalid", `${field} is too large.`);
+  return minor;
+}
+
+export function formatMinor(minor: number, currency = "BDT"): string {
+  const sign = minor < 0 ? "-" : "";
+  const abs = Math.abs(minor);
+  const whole = Math.floor(abs / 100);
+  const frac = abs % 100;
+  const formattedWhole = whole.toLocaleString("en-US");
+  const numStr = frac === 0 ? formattedWhole : `${formattedWhole}.${String(frac).padStart(2, "0")}`;
+  return `${sign}${numStr} ${currency}`;
+}
+
+export function checkText(v: unknown, field: string, max: number, required = false): string {
+  if (v === undefined || v === null) {
+    if (required) throw new HttpError(422, "invalid", `${field} is required.`);
+    return "";
+  }
+  if (typeof v !== "string") throw new HttpError(422, "invalid", `${field} must be text.`);
+  const cleaned = v.replace(/\s+/g, " ").trim();
+  if (required && !cleaned) throw new HttpError(422, "invalid", `${field} cannot be empty.`);
+  if (cleaned.length > max) throw new HttpError(422, "invalid", `${field} is longer than ${max} characters.`);
+  return cleaned;
+}
+
+export function normalizeTags(v: unknown): string[] {
+  if (v === undefined || v === null) return [];
+  const raw = Array.isArray(v)
+    ? v
+    : typeof v === "string"
+      ? v
+          .split(/[,\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : null;
+  if (!raw) throw new HttpError(422, "invalid", "tags must be a list of strings.");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") throw new HttpError(422, "invalid", "Each tag must be text.");
+    const clean = item.trim().replace(/^#+/, "").toLowerCase();
+    if (!clean) continue;
+    const tag = `#${clean.slice(0, 32)}`;
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      out.push(tag);
+    }
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+export function parseJsonStrings(raw: unknown): string[] {
+  try {
+    const arr = JSON.parse(typeof raw === "string" ? raw : "[]");
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string" && Boolean(x.trim())) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Allocates `count` monotonic prefixed IDs atomically inside one BEGIN IMMEDIATE transaction. */
+export async function allocMoneyIds(ws: Db, prefix: string, table: string, count: number, pad = 3): Promise<string[]> {
+  const n = Math.max(1, Math.trunc(count));
+  const key = `seq:${prefix}`;
+  const start = prefix.length + 2;
+  const rows = await ws.tx([
+    {
+      sql: `INSERT INTO money_meta (key, value)
+            SELECT ?, CAST(COALESCE(MAX(CAST(substr(id, ${start}) AS INTEGER)), 0) + 1 AS TEXT)
+            FROM ${table} WHERE id LIKE ?
+            ON CONFLICT(key) DO NOTHING`,
+      args: [key, `${prefix}-%`],
+    },
+    {
+      sql: `UPDATE money_meta
+            SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT)
+            WHERE key = ?
+            RETURNING CAST(value AS INTEGER) - ? AS first_seq`,
+      args: [n, key, n],
+    },
+  ]);
+  const first = Math.max(1, num(rows[1]?.[0]?.first_seq) || 1);
+  return Array.from({ length: n }, (_, i) => `${prefix}-${String(first + i).padStart(pad, "0")}`);
+}
+
+export async function nextMoneyId(ws: Db, prefix: string, table: string, pad = 3): Promise<string> {
+  const [id] = await allocMoneyIds(ws, prefix, table, 1, pad);
+  return id as string;
+}
+
+/** Collision-free group ID for split bills (`SPL-...`) and EMI series (`EMI-...`). */
+export function newGroupId(prefix: "SPL" | "EMI"): string {
+  return `${prefix}-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+}
+
+export async function logMoneyAudit(
+  ws: Db,
+  entityType: string,
+  entityId: string,
+  actor: string,
+  action: string,
+  summary: string,
+): Promise<void> {
+  await ws
+    .run(
+      "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [entityType, entityId, actor, action, summary.slice(0, 300), now()],
+    )
+    .catch(() => undefined);
+}
+
+/** Seeds default expense & income categories once per workspace (idempotent). */
+export async function ensureDefaultCategories(ws: Db): Promise<MoneyCategoryView[]> {
+  const existing = await ws.all("SELECT * FROM money_categories ORDER BY kind ASC, sort_order ASC, name ASC");
+  if (existing.length > 0) return existing.map(categoryView);
+  const at = now();
+  const stmts: Stmt[] = [
+    ...DEFAULT_EXPENSE_CATEGORIES.map((c, i) => ({
+      sql: `INSERT OR IGNORE INTO money_categories (id, name, kind, color, is_default, archived, sort_order, created_at)
+            VALUES (?, ?, 'expense', ?, 1, 0, ?, ?)`,
+      args: [`CAT-E${String(i + 1).padStart(2, "0")}`, c.name, c.color, (i + 1) * 10, at],
+    })),
+    ...DEFAULT_INCOME_SOURCES.map((c, i) => ({
+      sql: `INSERT OR IGNORE INTO money_categories (id, name, kind, color, is_default, archived, sort_order, created_at)
+            VALUES (?, ?, 'income', ?, 1, 0, ?, ?)`,
+      args: [`CAT-I${String(i + 1).padStart(2, "0")}`, c.name, c.color, (i + 1) * 10, at],
+    })),
+    { sql: "SELECT * FROM money_categories ORDER BY kind ASC, sort_order ASC, name ASC" },
+  ];
+  const results = await ws.many(stmts);
+  return (results[results.length - 1] ?? []).map(categoryView);
+}
+
+export function categoryView(r: Row): MoneyCategoryView {
+  return {
+    id: str(r.id),
+    name: str(r.name),
+    kind: str(r.kind) === "income" ? "income" : "expense",
+    color: str(r.color),
+    is_default: num(r.is_default) === 1,
+    archived: num(r.archived) === 1,
+    sort_order: num(r.sort_order),
+  };
+}
+
+export async function addCategory(
+  ws: Db,
+  input: { name: unknown; kind: unknown; color?: unknown },
+): Promise<MoneyCategoryView> {
+  await ensureDefaultCategories(ws);
+  const name = checkText(input.name, "name", 60, true);
+  const kind = input.kind === "income" ? "income" : input.kind === "expense" ? "expense" : null;
+  if (!kind) throw new HttpError(422, "invalid", "kind must be 'expense' or 'income'.");
+  const color = checkText(input.color, "color", 24) || "gray";
+  const existing = await ws.one("SELECT * FROM money_categories WHERE LOWER(name) = LOWER(?) AND kind = ?", [
+    name,
+    kind,
+  ]);
+  if (existing) return categoryView(existing);
+  const id = await nextMoneyId(ws, "CAT", "money_categories", 3);
+  await ws.run(
+    "INSERT INTO money_categories (id, name, kind, color, is_default, archived, sort_order, created_at) VALUES (?, ?, ?, ?, 0, 0, 200, ?)",
+    [id, name, kind, color, now()],
+  );
+  const row = await ws.one("SELECT * FROM money_categories WHERE id = ?", [id]);
+  return categoryView(row ?? {});
+}
+
+// ---- Accounts (Money Locations) ----
+
+export const ACCOUNT_DELTA_STMTS: readonly Stmt[] = [
+  {
+    sql: `SELECT account_id,
+            SUM(CASE
+              WHEN kind = 'expense' THEN -amount_minor
+              WHEN kind = 'income' THEN amount_minor
+              WHEN kind = 'refund' THEN amount_minor
+              WHEN kind = 'adjustment' THEN amount_minor
+              WHEN kind = 'transfer' THEN -(amount_minor + fee_minor)
+              ELSE 0
+            END) AS delta
+          FROM money_transactions
+          WHERE deleted_at IS NULL AND account_id IS NOT NULL
+          GROUP BY account_id`,
+  },
+  {
+    sql: `SELECT to_account_id AS account_id, SUM(amount_minor) AS incoming
+          FROM money_transactions
+          WHERE deleted_at IS NULL AND kind = 'transfer' AND to_account_id IS NOT NULL
+          GROUP BY to_account_id`,
+  },
+  {
+    sql: `SELECT account_id, SUM(amount_minor) AS earmarked
+          FROM money_savings_contributions
+          WHERE deleted_at IS NULL AND kind = 'earmark' AND account_id IS NOT NULL
+          GROUP BY account_id`,
+  },
+];
+
+export function buildAccountsFromRows(
+  accRows: Row[],
+  deltaRows: Row[],
+  incomingRows: Row[],
+  earmarkRows: Row[],
+): MoneyAccountView[] {
+  const deltas = new Map<string, number>();
+  for (const r of deltaRows) deltas.set(str(r.account_id), num(r.delta));
+  for (const r of incomingRows) {
+    const id = str(r.account_id);
+    deltas.set(id, (deltas.get(id) ?? 0) + num(r.incoming));
+  }
+  const earmarked = new Map<string, number>();
+  for (const r of earmarkRows) earmarked.set(str(r.account_id), Math.max(0, num(r.earmarked)));
+
+  return accRows.map((r) => {
+    const id = str(r.id);
+    const opening = num(r.opening_balance_minor);
+    const balance = opening + (deltas.get(id) ?? 0);
+    const ear = earmarked.get(id) ?? 0;
+    return {
+      id,
+      name: str(r.name),
+      aliases: parseJsonStrings(r.aliases_json),
+      type: str(r.type) as MoneyAccountType,
+      currency: str(r.currency) || "BDT",
+      opening_balance_minor: opening,
+      balance_minor: balance,
+      earmarked_minor: ear,
+      available_minor: balance - ear,
+      credit_limit_minor: num(r.credit_limit_minor),
+      statement_day: r.statement_day === null || r.statement_day === undefined ? null : num(r.statement_day),
+      due_day: r.due_day === null || r.due_day === undefined ? null : num(r.due_day),
+      archived: num(r.archived) === 1,
+      revision: num(r.revision) || 1,
+      created_at: str(r.created_at),
+      updated_at: str(r.updated_at),
+    };
+  });
+}
+
+/** Loads all accounts with live balances and earmarks in ONE Turso HTTP subrequest. */
+export async function listAccounts(ws: Db, opts?: { includeArchived?: boolean }): Promise<MoneyAccountView[]> {
+  const [accRows = [], deltaRows = [], incomingRows = [], earmarkRows = []] = await ws.many([
+    {
+      sql: `SELECT * FROM money_accounts ${opts?.includeArchived ? "" : "WHERE archived = 0"}
+            ORDER BY CASE type WHEN 'bank' THEN 1 WHEN 'mfs' THEN 2 WHEN 'cash' THEN 3 WHEN 'savings' THEN 4 WHEN 'dps_fdr' THEN 5 ELSE 6 END, name ASC`,
+    },
+    ...ACCOUNT_DELTA_STMTS,
+  ]);
+  return buildAccountsFromRows(accRows, deltaRows, incomingRows, earmarkRows);
+}
+
+export function computeLocations(
+  accounts: MoneyAccountView[],
+  unassignedOutflowMinor: number,
+  unassignedCount: number,
+): MoneyLocationBreakdown {
+  let bank = 0;
+  let mfs = 0;
+  let cash = 0;
+  let savings = 0;
+  let creditCard = 0;
+  for (const a of accounts) {
+    if (a.archived) continue;
+    if (a.type === "bank") bank += a.balance_minor;
+    else if (a.type === "mfs") mfs += a.balance_minor;
+    else if (a.type === "cash") cash += a.balance_minor;
+    else if (a.type === "savings" || a.type === "dps_fdr") savings += a.balance_minor;
+    else if (a.type === "credit_card") creditCard += a.balance_minor;
+  }
+  return {
+    bank_minor: bank,
+    mfs_minor: mfs,
+    cash_minor: cash,
+    savings_minor: savings,
+    credit_card_minor: creditCard,
+    liquid_minor: bank + mfs + cash,
+    unassigned_outflow_minor: unassignedOutflowMinor,
+    unassigned_count: unassignedCount,
+  };
+}
+
+/** Resolves an account by ID, exact name, alias, or unambiguous location type ("cash", "bank", "mfs"). */
+export function resolveAccountFromList(
+  accounts: MoneyAccountView[],
+  ref: string | null | undefined,
+  opts?: { allowArchived?: boolean },
+): MoneyAccountView | null {
+  const q = (ref ?? "").trim();
+  if (!q) return null;
+  const low = q.toLowerCase();
+  const pool = opts?.allowArchived ? accounts : accounts.filter((a) => !a.archived);
+  const byId = pool.find((a) => a.id.toLowerCase() === low);
+  if (byId) return byId;
+  const exact = pool.find((a) => a.name.toLowerCase() === low || a.aliases.some((al) => al.toLowerCase() === low));
+  if (exact) return exact;
+  const typeMap: Record<string, MoneyAccountType> = {
+    bank: "bank",
+    mfs: "mfs",
+    "mobile banking": "mfs",
+    mobile: "mfs",
+    cash: "cash",
+    wallet: "cash",
+    savings: "savings",
+    dps: "dps_fdr",
+    fdr: "dps_fdr",
+    card: "credit_card",
+    "credit card": "credit_card",
+  };
+  const mappedType = typeMap[low];
+  if (mappedType) {
+    const byType = pool.filter((a) => a.type === mappedType);
+    if (byType.length === 1) return byType[0] ?? null;
+  }
+  const partial = pool.filter(
+    (a) => a.name.toLowerCase().includes(low) || a.aliases.some((al) => al.toLowerCase().includes(low)),
+  );
+  if (partial.length === 1) return partial[0] ?? null;
+  return null;
+}
+
+export async function saveAccount(
+  ws: Db,
+  settings: Settings,
+  input: {
+    id?: unknown;
+    name?: unknown;
+    type?: unknown;
+    aliases?: unknown;
+    opening_balance_minor?: unknown;
+    opening_balance?: unknown;
+    credit_limit_minor?: unknown;
+    credit_limit?: unknown;
+    statement_day?: unknown;
+    due_day?: unknown;
+    archived?: unknown;
+  },
+  actor = "web",
+): Promise<MoneyAccountView> {
+  const idStr = typeof input.id === "string" ? input.id.trim() : "";
+  const existing = idStr ? await ws.one("SELECT * FROM money_accounts WHERE id = ?", [idStr]) : undefined;
+  if (idStr && !existing) throw new HttpError(404, "not_found", `Account ${idStr} was not found.`);
+
+  const name = input.name !== undefined ? checkText(input.name, "name", 80, true) : existing ? str(existing.name) : "";
+  if (!name) throw new HttpError(422, "invalid", "name is required.");
+  const type = (
+    input.type !== undefined ? String(input.type ?? "").trim() : existing ? str(existing.type) : ""
+  ) as MoneyAccountType;
+  if (!(MONEY_ACCOUNT_TYPES as readonly string[]).includes(type)) {
+    throw new HttpError(422, "invalid", `type must be one of: ${MONEY_ACCOUNT_TYPES.join(", ")}.`);
+  }
+  const aliases =
+    input.aliases !== undefined
+      ? Array.isArray(input.aliases)
+        ? input.aliases
+            .filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+            .map((x) => x.trim().slice(0, 40))
+        : typeof input.aliases === "string"
+          ? input.aliases
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .slice(0, 12)
+          : []
+      : existing
+        ? parseJsonStrings(existing.aliases_json)
+        : [];
+
+  const hasOpening =
+    (input.opening_balance_minor !== undefined &&
+      input.opening_balance_minor !== null &&
+      input.opening_balance_minor !== "") ||
+    (input.opening_balance !== undefined && input.opening_balance !== null && input.opening_balance !== "");
+  const openingMinor = hasOpening
+    ? parseMinor(input.opening_balance_minor, input.opening_balance, "opening_balance", {
+        allowZero: true,
+        allowNegative: true,
+      })
+    : existing
+      ? num(existing.opening_balance_minor)
+      : 0;
+
+  const hasLimit =
+    (input.credit_limit_minor !== undefined && input.credit_limit_minor !== null && input.credit_limit_minor !== "") ||
+    (input.credit_limit !== undefined && input.credit_limit !== null && input.credit_limit !== "");
+  const limitMinor = hasLimit
+    ? parseMinor(input.credit_limit_minor, input.credit_limit, "credit_limit", { allowZero: true })
+    : existing
+      ? num(existing.credit_limit_minor)
+      : 0;
+
+  const checkDay = (v: unknown, field: string, fallback: number | null): number | null => {
+    if (v === undefined) return fallback;
+    if (v === null || v === "") return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > 31) throw new HttpError(422, "invalid", `${field} must be 1..31.`);
+    return n;
+  };
+  const existingStmtDay =
+    existing && existing.statement_day !== null && existing.statement_day !== undefined
+      ? num(existing.statement_day)
+      : null;
+  const existingDueDay =
+    existing && existing.due_day !== null && existing.due_day !== undefined ? num(existing.due_day) : null;
+  const statementDay = checkDay(input.statement_day, "statement_day", existingStmtDay);
+  const dueDay = checkDay(input.due_day, "due_day", existingDueDay);
+  const at = now();
+
+  if (idStr && existing) {
+    const archived = input.archived === undefined ? num(existing.archived) : input.archived ? 1 : 0;
+    await ws.run(
+      `UPDATE money_accounts
+       SET name = ?, aliases_json = ?, type = ?, opening_balance_minor = ?, credit_limit_minor = ?,
+           statement_day = ?, due_day = ?, archived = ?, revision = revision + 1, updated_at = ?
+       WHERE id = ?`,
+      [name, JSON.stringify(aliases), type, openingMinor, limitMinor, statementDay, dueDay, archived, at, idStr],
+    );
+    await logMoneyAudit(ws, "account", idStr, actor, "update", `Updated account ${name} (${type})`);
+    const all = await listAccounts(ws, { includeArchived: true });
+    const found = all.find((a) => a.id === idStr);
+    if (!found) throw new HttpError(500, "missing", "Failed to reload account.");
+    return found;
+  }
+
+  const dup = await ws.one("SELECT id FROM money_accounts WHERE archived = 0 AND LOWER(name) = LOWER(?)", [name]);
+  if (dup) throw new HttpError(409, "duplicate", `An active account named '${name}' already exists (${str(dup.id)}).`);
+
+  const id = await nextMoneyId(ws, "ACC", "money_accounts", 3);
+  await ws.run(
+    `INSERT INTO money_accounts
+       (id, name, aliases_json, type, currency, opening_balance_minor, credit_limit_minor, statement_day, due_day, archived, revision, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`,
+    [
+      id,
+      name,
+      JSON.stringify(aliases),
+      type,
+      (settings.money?.currency || "BDT").toUpperCase(),
+      openingMinor,
+      limitMinor,
+      statementDay,
+      dueDay,
+      at,
+      at,
+    ],
+  );
+  await logMoneyAudit(ws, "account", id, actor, "create", `Created ${type} account ${name}`);
+  const all = await listAccounts(ws, { includeArchived: true });
+  const found = all.find((a) => a.id === id);
+  if (!found) throw new HttpError(500, "missing", "Failed to reload account.");
+  return found;
+}
+
+export async function archiveAccount(ws: Db, id: string, archived: boolean, actor = "web"): Promise<MoneyAccountView> {
+  const existing = await ws.one("SELECT * FROM money_accounts WHERE id = ?", [id]);
+  if (!existing) throw new HttpError(404, "not_found", `Account ${id} was not found.`);
+  await ws.run("UPDATE money_accounts SET archived = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [
+    archived ? 1 : 0,
+    now(),
+    id,
+  ]);
+  await logMoneyAudit(
+    ws,
+    "account",
+    id,
+    actor,
+    archived ? "archive" : "unarchive",
+    `${archived ? "Archived" : "Restored"} ${str(existing.name)}`,
+  );
+  const all = await listAccounts(ws, { includeArchived: true });
+  const found = all.find((a) => a.id === id);
+  if (!found) throw new HttpError(404, "not_found", `Account ${id} was not found.`);
+  return found;
+}
+
+export async function reconcileAccount(
+  ws: Db,
+  settings: Settings,
+  accountRef: string,
+  actualInput: { actual_balance_minor?: unknown; actual_balance?: unknown; note?: unknown },
+  actor = "web",
+): Promise<{ account: MoneyAccountView; adjustment: MoneyTransactionView | null; delta_minor: number }> {
+  const accounts = await listAccounts(ws);
+  const acc = resolveAccountFromList(accounts, accountRef);
+  if (!acc) throw new HttpError(404, "not_found", `Active account '${accountRef}' was not found.`);
+  const actualMinor = parseMinor(actualInput.actual_balance_minor, actualInput.actual_balance, "actual_balance", {
+    allowZero: true,
+    allowNegative: true,
+  });
+  const delta = actualMinor - acc.balance_minor;
+  if (delta === 0) return { account: acc, adjustment: null, delta_minor: 0 };
+
+  const note =
+    checkText(actualInput.note, "note", 300) ||
+    `Balance reconciliation (${formatMinor(acc.balance_minor, acc.currency)} -> ${formatMinor(actualMinor, acc.currency)})`;
+  const tx = await logTransaction(
+    ws,
+    settings,
+    {
+      kind: "adjustment",
+      amount_minor: delta,
+      account_id: acc.id,
+      category: "Reconciliation",
+      merchant: acc.name,
+      note,
+    },
+    actor,
+  );
+  const refreshed = (await listAccounts(ws)).find((a) => a.id === acc.id) ?? acc;
+  return { account: refreshed, adjustment: tx.transaction, delta_minor: delta };
+}
+
+// ---- Transactions ----
+
+export function txView(r: Row, accountNames: Map<string, string>): MoneyTransactionView {
+  const accountId = r.account_id ? str(r.account_id) : null;
+  const toAccountId = r.to_account_id ? str(r.to_account_id) : null;
+  return {
+    id: str(r.id),
+    kind: str(r.kind) as MoneyTxKind,
+    amount_minor: num(r.amount_minor),
+    currency: str(r.currency) || "BDT",
+    fee_minor: num(r.fee_minor),
+    account_id: accountId,
+    account_name: accountId ? (accountNames.get(accountId) ?? accountId) : "Unassigned",
+    to_account_id: toAccountId,
+    to_account_name: toAccountId ? (accountNames.get(toAccountId) ?? toAccountId) : "",
+    category: str(r.category) || "Other",
+    merchant: str(r.merchant),
+    note: str(r.note),
+    tags: parseJsonStrings(r.tags_json),
+    occurred_on: str(r.occurred_on),
+    budget_month: str(r.budget_month),
+    planned_expense_id: r.planned_expense_id ? str(r.planned_expense_id) : null,
+    bill_id: r.bill_id ? str(r.bill_id) : null,
+    iou_id: r.iou_id ? str(r.iou_id) : null,
+    goal_id: r.goal_id ? str(r.goal_id) : null,
+    split_group_id: r.split_group_id ? str(r.split_group_id) : null,
+    deleted_at: r.deleted_at ? str(r.deleted_at) : null,
+    revision: num(r.revision) || 1,
+    created_at: str(r.created_at),
+    updated_at: str(r.updated_at),
+  };
+}
+
+export function autoBudgetMonth(
+  kind: MoneyTxKind,
+  category: string,
+  occurredOn: string,
+  earlySalaryDay: number,
+): string {
+  const occMonth = monthOf(occurredOn);
+  const occDay = Number(occurredOn.slice(8, 10));
+  if (kind === "income" && category.toLowerCase() === "salary" && occDay >= earlySalaryDay) {
+    return addMonths(occMonth, 1);
+  }
+  return occMonth;
+}
+
+export type LogTransactionInput = {
+  kind: unknown;
+  amount_minor?: unknown;
+  amount?: unknown;
+  fee_minor?: unknown;
+  fee?: unknown;
+  account_id?: unknown;
+  account?: unknown;
+  to_account_id?: unknown;
+  to_account?: unknown;
+  category?: unknown;
+  merchant?: unknown;
+  source?: unknown;
+  note?: unknown;
+  tags?: unknown;
+  occurred_on?: unknown;
+  budget_month?: unknown;
+  planned_expense_id?: unknown;
+  bill_id?: unknown;
+  iou_id?: unknown;
+  goal_id?: unknown;
+  split_group_id?: unknown;
+  split_with?: { person: string; amount_minor?: number; amount?: number }[];
+  my_share_minor?: unknown;
+  my_share?: unknown;
+  op_id?: unknown;
+  allow_duplicate?: unknown;
+};
+
+export async function logTransaction(
+  ws: Db,
+  settings: Settings,
+  input: LogTransactionInput,
+  actor = "web",
+  preloadedAccounts?: MoneyAccountView[],
+): Promise<{
+  transaction: MoneyTransactionView;
+  duplicate_warning?: string;
+  created_ious?: string[];
+  deduped?: boolean;
+}> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new HttpError(422, "invalid", "Transaction payload must be an object.");
+  }
+  const kind = String(input.kind ?? "")
+    .trim()
+    .toLowerCase() as MoneyTxKind;
+  if (!(MONEY_TX_KINDS as readonly string[]).includes(kind)) {
+    throw new HttpError(422, "invalid", `kind must be one of: ${MONEY_TX_KINDS.join(", ")}.`);
+  }
+
+  const opId = typeof input.op_id === "string" && input.op_id.trim() ? input.op_id.trim().slice(0, 120) : null;
+  const accounts = preloadedAccounts ?? (await listAccounts(ws, { includeArchived: true }));
+  const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
+  if (opId) {
+    const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
+    if (existing) {
+      return { transaction: txView(existing, nameMap), deduped: true };
+    }
+  }
+
+  const amountMinor = parseMinor(input.amount_minor, input.amount, "amount", {
+    allowZero: false,
+    allowNegative: kind === "adjustment",
+  });
+  const hasFee =
+    (input.fee_minor !== undefined && input.fee_minor !== null && input.fee_minor !== "") ||
+    (input.fee !== undefined && input.fee !== null && input.fee !== "");
+  const feeMinor = hasFee ? parseMinor(input.fee_minor, input.fee, "fee", { allowZero: true }) : 0;
+  if (feeMinor > 0 && kind !== "transfer") {
+    throw new HttpError(422, "invalid", "fee is only supported on transfer/withdrawal transactions.");
+  }
+
+  const accRef =
+    typeof input.account_id === "string" && input.account_id.trim()
+      ? input.account_id.trim()
+      : typeof input.account === "string" && input.account.trim()
+        ? input.account.trim()
+        : "";
+  let accountId: string | null = null;
+  let sourceAcc: MoneyAccountView | null = null;
+  if (accRef) {
+    const acc = resolveAccountFromList(accounts, accRef);
+    if (!acc) {
+      const archived = resolveAccountFromList(accounts, accRef, { allowArchived: true });
+      if (archived?.archived) {
+        throw new HttpError(
+          422,
+          "invalid",
+          `Account '${archived.name}' is archived. Unarchive it or choose an active account.`,
+        );
+      }
+      throw new HttpError(
+        422,
+        "invalid",
+        `Account '${accRef}' was not found. Create it first or omit to leave Unassigned.`,
+      );
+    }
+    accountId = acc.id;
+    sourceAcc = acc;
+  }
+
+  let toAccountId: string | null = null;
+  let destAcc: MoneyAccountView | null = null;
+  const toRef =
+    typeof input.to_account_id === "string" && input.to_account_id.trim()
+      ? input.to_account_id.trim()
+      : typeof input.to_account === "string" && input.to_account.trim()
+        ? input.to_account.trim()
+        : "";
+  if (kind === "transfer") {
+    if (!accountId) throw new HttpError(422, "invalid", "Transfers/withdrawals require a source account.");
+    if (toRef) {
+      const toAcc = resolveAccountFromList(accounts, toRef);
+      if (!toAcc) {
+        const archived = resolveAccountFromList(accounts, toRef, { allowArchived: true });
+        if (archived?.archived) {
+          throw new HttpError(422, "invalid", `Destination account '${archived.name}' is archived.`);
+        }
+        throw new HttpError(422, "invalid", `Destination account '${toRef}' was not found.`);
+      }
+      toAccountId = toAcc.id;
+      destAcc = toAcc;
+    } else {
+      const cashAccs = accounts.filter((a) => !a.archived && a.type === "cash");
+      if (cashAccs.length === 1 && cashAccs[0]) {
+        toAccountId = cashAccs[0].id;
+        destAcc = cashAccs[0];
+      } else {
+        throw new HttpError(422, "invalid", "Transfers require a destination account (to_account).");
+      }
+    }
+    if (accountId === toAccountId) {
+      throw new HttpError(422, "invalid", "Source and destination accounts cannot be the same.");
+    }
+  } else if (kind === "adjustment" && !accountId) {
+    throw new HttpError(422, "invalid", "Adjustments require an account.");
+  }
+
+  const today = todayInTz(settings.user.timezone || "UTC");
+  const occurredOn =
+    typeof input.occurred_on === "string" && input.occurred_on.trim() ? input.occurred_on.trim() : today;
+  if (!isValidIsoDate(occurredOn)) throw new HttpError(422, "invalid", "occurred_on must be YYYY-MM-DD.");
+
+  const category =
+    checkText(input.category, "category", 60) ||
+    (kind === "income" ? "Other" : kind === "transfer" ? "Transfer" : "Other");
+  const merchant = checkText(input.merchant ?? input.source, "merchant", 120);
+  const note = checkText(input.note, "note", 500);
+  const tags = normalizeTags(input.tags);
+
+  const earlyDay = settings.money?.early_salary_day ?? 18;
+  let budgetMonth =
+    typeof input.budget_month === "string" && input.budget_month.trim() ? input.budget_month.trim() : "";
+  if (budgetMonth) {
+    if (!isValidYearMonth(budgetMonth)) throw new HttpError(422, "invalid", "budget_month must be YYYY-MM.");
+  } else {
+    budgetMonth = autoBudgetMonth(kind, category, occurredOn, earlyDay);
+  }
+
+  let duplicateWarning: string | undefined;
+  if (input.allow_duplicate !== true && kind !== "adjustment") {
+    const fiveMinAgo = new Date(Date.now() - 5 * 60_000).toISOString();
+    const dupRow = await ws.one(
+      `SELECT id FROM money_transactions
+       WHERE deleted_at IS NULL AND kind = ? AND amount_minor = ?
+         AND COALESCE(account_id, '') = COALESCE(?, '')
+         AND LOWER(merchant) = LOWER(?) AND created_at >= ?
+       LIMIT 1`,
+      [kind, amountMinor, accountId, merchant, fiveMinAgo],
+    );
+    if (dupRow) {
+      duplicateWarning = `Possible duplicate of ${str(dupRow.id)} logged within the last 5 minutes.`;
+    }
+  }
+
+  const at = now();
+  const currency = (settings.money?.currency || "BDT").toUpperCase();
+  const plannedExpenseId =
+    typeof input.planned_expense_id === "string" && input.planned_expense_id.trim()
+      ? input.planned_expense_id.trim()
+      : null;
+  const billId = typeof input.bill_id === "string" && input.bill_id.trim() ? input.bill_id.trim() : null;
+  const iouId = typeof input.iou_id === "string" && input.iou_id.trim() ? input.iou_id.trim() : null;
+  const goalId = typeof input.goal_id === "string" && input.goal_id.trim() ? input.goal_id.trim() : null;
+
+  const splitWith = Array.isArray(input.split_with)
+    ? input.split_with.filter((p) => p && typeof p === "object" && String(p.person ?? "").trim())
+    : [];
+  if (splitWith.length > 0 && kind === "expense") {
+    const splitGroupId = newGroupId("SPL");
+    const participantShares: { person: string; share_minor: number }[] = [];
+    const anyExplicit = splitWith.some((p) => p.amount_minor !== undefined || p.amount !== undefined);
+    if (anyExplicit) {
+      for (const p of splitWith) {
+        const share = parseMinor(p.amount_minor, p.amount, `split_with(${p.person})`);
+        participantShares.push({ person: checkText(p.person, "person", 80, true), share_minor: share });
+      }
+    } else {
+      const totalPeople = splitWith.length + 1;
+      const each = Math.floor(amountMinor / totalPeople);
+      if (each < 1) {
+        throw new HttpError(422, "invalid", "Total amount is too small to split equally across all participants.");
+      }
+      for (const p of splitWith) {
+        participantShares.push({ person: checkText(p.person, "person", 80, true), share_minor: each });
+      }
+    }
+    const othersTotal = participantShares.reduce((s, p) => s + p.share_minor, 0);
+    if (othersTotal >= amountMinor) {
+      throw new HttpError(422, "invalid", "Others' split shares must be less than the total bill amount.");
+    }
+    const hasMyShare =
+      (input.my_share_minor !== undefined && input.my_share_minor !== null && input.my_share_minor !== "") ||
+      (input.my_share !== undefined && input.my_share !== null && input.my_share !== "");
+    const myShareMinor = hasMyShare
+      ? parseMinor(input.my_share_minor, input.my_share, "my_share")
+      : amountMinor - othersTotal;
+    if (myShareMinor + othersTotal !== amountMinor) {
+      throw new HttpError(422, "invalid", "my_share + split_with shares must equal the total amount.");
+    }
+
+    const txIds = await allocMoneyIds(ws, "TX", "money_transactions", 1 + participantShares.length, 4);
+    const iouIds = await allocMoneyIds(ws, "IOU", "money_ious", participantShares.length, 3);
+    const mainId = txIds[0] as string;
+
+    const stmts: Stmt[] = [
+      {
+        sql: `INSERT INTO money_transactions
+                (id, kind, amount_minor, currency, fee_minor, account_id, to_account_id, category, merchant, note, tags_json,
+                 occurred_on, budget_month, planned_expense_id, bill_id, iou_id, goal_id, split_group_id, op_id, revision, created_at, updated_at)
+              VALUES (?, 'expense', ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 1, ?, ?)
+              RETURNING *`,
+        args: [
+          mainId,
+          myShareMinor,
+          currency,
+          accountId,
+          category,
+          merchant,
+          note || `Split bill (total ${formatMinor(amountMinor, currency)})`,
+          JSON.stringify(tags),
+          occurredOn,
+          budgetMonth,
+          plannedExpenseId,
+          billId,
+          splitGroupId,
+          opId,
+          at,
+          at,
+        ],
+      },
+    ];
+
+    for (let i = 0; i < participantShares.length; i++) {
+      const p = participantShares[i] as { person: string; share_minor: number };
+      const loanTxId = txIds[i + 1] as string;
+      const iouRowId = iouIds[i] as string;
+      stmts.push(
+        {
+          sql: `INSERT INTO money_transactions
+                  (id, kind, amount_minor, currency, fee_minor, account_id, to_account_id, category, merchant, note, tags_json,
+                   occurred_on, budget_month, iou_id, split_group_id, revision, created_at, updated_at)
+                VALUES (?, 'expense', ?, ?, 0, ?, NULL, 'Lending', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          args: [
+            loanTxId,
+            p.share_minor,
+            currency,
+            accountId,
+            p.person,
+            `Split share owed by ${p.person}${merchant ? ` (${merchant})` : ""}`,
+            JSON.stringify(tags),
+            occurredOn,
+            budgetMonth,
+            iouRowId,
+            splitGroupId,
+            at,
+            at,
+          ],
+        },
+        {
+          sql: `INSERT INTO money_ious
+                  (id, person, direction, principal_minor, remaining_minor, currency, is_preexisting, account_id, source_tx_id, status, note, revision, created_at, updated_at)
+                VALUES (?, ?, 'owed_to_me', ?, ?, ?, 0, ?, ?, 'open', ?, 1, ?, ?)`,
+          args: [
+            iouRowId,
+            p.person,
+            p.share_minor,
+            p.share_minor,
+            currency,
+            accountId,
+            loanTxId,
+            `Split${merchant ? ` @ ${merchant}` : ""}${note ? ` — ${note}` : ""}`,
+            at,
+            at,
+          ],
+        },
+      );
+    }
+
+    stmts.push({
+      sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      args: [
+        "transaction",
+        mainId,
+        actor,
+        "create_split",
+        `Split ${formatMinor(amountMinor, currency)} (my share ${formatMinor(myShareMinor, currency)}, ${iouIds.length} IOUs)`.slice(
+          0,
+          300,
+        ),
+        at,
+      ],
+    });
+
+    let txResults: Row[][];
+    try {
+      txResults = await ws.tx(stmts);
+    } catch (err) {
+      if (opId && err instanceof DbError && /unique/i.test(err.message)) {
+        const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
+        if (existing) return { transaction: txView(existing, nameMap), deduped: true };
+      }
+      throw err;
+    }
+
+    const row = txResults[0]?.[0];
+    return {
+      transaction: txView(row ?? {}, nameMap),
+      ...(duplicateWarning ? { duplicate_warning: duplicateWarning } : {}),
+      created_ious: iouIds,
+    };
+  }
+
+  // Determine optional savings contribution before inserting so tx + contribution commit atomically.
+  // Only LIQUID <-> SAVINGS transfers qualify (never credit_card -> savings!).
+  let linkedGoalId: string | null = null;
+  let contribSignedMinor = 0;
+  let contribAccountId: string | null = null;
+  let contribNote = "";
+  if (kind === "transfer" && toAccountId && destAcc && sourceAcc) {
+    if (LIQUID_ACCOUNT_TYPES.has(sourceAcc.type) && SAVINGS_ACCOUNT_TYPES.has(destAcc.type)) {
+      linkedGoalId = goalId;
+      if (!linkedGoalId) {
+        const linked = await ws.one(
+          "SELECT id FROM money_savings_goals WHERE status = 'active' AND linked_account_id = ? LIMIT 1",
+          [toAccountId],
+        );
+        if (linked) linkedGoalId = str(linked.id);
+      }
+      if (linkedGoalId) {
+        contribSignedMinor = amountMinor;
+        contribAccountId = toAccountId;
+        contribNote = note || "Transfer to savings";
+      }
+    } else if (SAVINGS_ACCOUNT_TYPES.has(sourceAcc.type) && LIQUID_ACCOUNT_TYPES.has(destAcc.type)) {
+      linkedGoalId = goalId;
+      if (!linkedGoalId && accountId) {
+        const linked = await ws.one(
+          "SELECT id FROM money_savings_goals WHERE status = 'active' AND linked_account_id = ? LIMIT 1",
+          [accountId],
+        );
+        if (linked) linkedGoalId = str(linked.id);
+      }
+      if (linkedGoalId) {
+        contribSignedMinor = -amountMinor;
+        contribAccountId = accountId;
+        contribNote = note || "Withdrawal from savings";
+      }
+    }
+  }
+
+  const id = await nextMoneyId(ws, "TX", "money_transactions", 4);
+  const splitGroupId =
+    typeof input.split_group_id === "string" && input.split_group_id.trim() ? input.split_group_id.trim() : null;
+  const stmts: Stmt[] = [
+    {
+      sql: `INSERT INTO money_transactions
+              (id, kind, amount_minor, currency, fee_minor, account_id, to_account_id, category, merchant, note, tags_json,
+               occurred_on, budget_month, planned_expense_id, bill_id, iou_id, goal_id, split_group_id, op_id, revision, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            RETURNING *`,
+      args: [
+        id,
+        kind,
+        amountMinor,
+        currency,
+        feeMinor,
+        accountId,
+        toAccountId,
+        category,
+        merchant,
+        note,
+        JSON.stringify(tags),
+        occurredOn,
+        budgetMonth,
+        plannedExpenseId,
+        billId,
+        iouId,
+        linkedGoalId ?? goalId,
+        splitGroupId,
+        opId,
+        at,
+        at,
+      ],
+    },
+  ];
+
+  if (linkedGoalId && contribSignedMinor !== 0) {
+    const scId = await nextMoneyId(ws, "SC", "money_savings_contributions", 4);
+    stmts.push({
+      sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
+            VALUES (?, ?, ?, ?, 'transfer', ?, ?, ?, ?)`,
+      args: [scId, linkedGoalId, budgetMonth, contribSignedMinor, id, contribAccountId, contribNote, at],
+    });
+  }
+
+  stmts.push({
+    sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    args: [
+      "transaction",
+      id,
+      actor,
+      "create",
+      `${kind} ${formatMinor(amountMinor, currency)} (${category})${accountId ? ` [${nameMap.get(accountId) ?? accountId}]` : " [Unassigned]"}`.slice(
+        0,
+        300,
+      ),
+      at,
+    ],
+  });
+
+  let txResults: Row[][];
+  try {
+    txResults = await ws.tx(stmts);
+  } catch (err) {
+    if (opId && err instanceof DbError && /unique/i.test(err.message)) {
+      const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
+      if (existing) return { transaction: txView(existing, nameMap), deduped: true };
+    }
+    throw err;
+  }
+
+  const row = txResults[0]?.[0];
+  return {
+    transaction: txView(row ?? {}, nameMap),
+    ...(duplicateWarning ? { duplicate_warning: duplicateWarning } : {}),
+  };
+}
+
+export async function editTransaction(
+  ws: Db,
+  settings: Settings,
+  id: string,
+  patch: {
+    amount_minor?: unknown;
+    amount?: unknown;
+    fee_minor?: unknown;
+    fee?: unknown;
+    account_id?: unknown;
+    account?: unknown;
+    to_account_id?: unknown;
+    to_account?: unknown;
+    category?: unknown;
+    merchant?: unknown;
+    note?: unknown;
+    tags?: unknown;
+    occurred_on?: unknown;
+    budget_month?: unknown;
+    revision?: unknown;
+  },
+  actor = "web",
+): Promise<MoneyTransactionView> {
+  const existing = await ws.one("SELECT * FROM money_transactions WHERE id = ? AND deleted_at IS NULL", [id]);
+  if (!existing) throw new HttpError(404, "not_found", `Transaction ${id} was not found.`);
+  if (patch.revision !== undefined && num(existing.revision) !== Number(patch.revision)) {
+    throw new HttpError(409, "conflict", `Transaction ${id} changed in another tab. Reload and retry.`);
+  }
+  const accounts = await listAccounts(ws, { includeArchived: true });
+  const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
+
+  const kind = str(existing.kind) as MoneyTxKind;
+  const amountChanged = patch.amount_minor !== undefined || patch.amount !== undefined;
+  const amountMinor = amountChanged
+    ? parseMinor(patch.amount_minor, patch.amount, "amount", { allowNegative: kind === "adjustment" })
+    : num(existing.amount_minor);
+
+  // Guard linked payment/IOU amount edits so domain ledgers cannot silently desync
+  if (amountChanged && amountMinor !== num(existing.amount_minor)) {
+    if (existing.planned_expense_id || existing.iou_id || existing.split_group_id) {
+      throw new HttpError(
+        422,
+        "linked_edit",
+        "Cannot change amount on a linked planned-expense, IOU, or split transaction. Undo (delete) and re-log it instead.",
+      );
+    }
+  }
+
+  const feeMinor =
+    patch.fee_minor !== undefined || patch.fee !== undefined
+      ? parseMinor(patch.fee_minor, patch.fee, "fee", { allowZero: true })
+      : num(existing.fee_minor);
+  if (feeMinor > 0 && kind !== "transfer") {
+    throw new HttpError(422, "invalid", "fee is only supported on transfer/withdrawal transactions.");
+  }
+
+  let accountId: string | null = existing.account_id ? str(existing.account_id) : null;
+  if (patch.account_id !== undefined || patch.account !== undefined) {
+    const ref = patch.account_id !== undefined ? patch.account_id : patch.account;
+    if (ref === null || ref === "") {
+      if (kind === "transfer" || kind === "adjustment") {
+        throw new HttpError(422, "invalid", `${kind} transactions require an account.`);
+      }
+      accountId = null;
+    } else {
+      const acc = resolveAccountFromList(accounts, String(ref));
+      if (!acc) {
+        const arch = resolveAccountFromList(accounts, String(ref), { allowArchived: true });
+        if (arch?.archived && arch.id !== accountId) {
+          throw new HttpError(422, "invalid", `Account '${arch.name}' is archived.`);
+        }
+        if (!arch) throw new HttpError(422, "invalid", `Account '${String(ref)}' was not found.`);
+        accountId = arch.id;
+      } else {
+        accountId = acc.id;
+      }
+    }
+  }
+
+  let toAccountId: string | null = existing.to_account_id ? str(existing.to_account_id) : null;
+  if (patch.to_account_id !== undefined || patch.to_account !== undefined) {
+    const ref = patch.to_account_id !== undefined ? patch.to_account_id : patch.to_account;
+    if (ref === null || ref === "") {
+      if (kind === "transfer") throw new HttpError(422, "invalid", "Transfers require a destination account.");
+      toAccountId = null;
+    } else {
+      if (kind !== "transfer")
+        throw new HttpError(422, "invalid", "to_account is only valid on transfer transactions.");
+      const acc = resolveAccountFromList(accounts, String(ref));
+      if (!acc) {
+        const arch = resolveAccountFromList(accounts, String(ref), { allowArchived: true });
+        if (arch?.archived && arch.id !== toAccountId) {
+          throw new HttpError(422, "invalid", `Destination account '${arch.name}' is archived.`);
+        }
+        if (!arch) throw new HttpError(422, "invalid", `Destination account '${String(ref)}' was not found.`);
+        toAccountId = arch.id;
+      } else {
+        toAccountId = acc.id;
+      }
+    }
+  }
+  if (kind === "transfer" && accountId === toAccountId) {
+    throw new HttpError(422, "invalid", "Source and destination accounts cannot be the same.");
+  }
+
+  const prevCategory = str(existing.category);
+  const prevOccurredOn = str(existing.occurred_on);
+  const prevBudgetMonth = str(existing.budget_month);
+  const prevAccountId = existing.account_id ? str(existing.account_id) : null;
+  const prevToAccountId = existing.to_account_id ? str(existing.to_account_id) : null;
+  const category = patch.category !== undefined ? checkText(patch.category, "category", 60, true) : prevCategory;
+  const merchant = patch.merchant !== undefined ? checkText(patch.merchant, "merchant", 120) : str(existing.merchant);
+  const note = patch.note !== undefined ? checkText(patch.note, "note", 500) : str(existing.note);
+  const tagsJson = patch.tags !== undefined ? JSON.stringify(normalizeTags(patch.tags)) : str(existing.tags_json);
+  const occurredOn =
+    patch.occurred_on !== undefined ? checkText(patch.occurred_on, "occurred_on", 10, true) : prevOccurredOn;
+  if (!isValidIsoDate(occurredOn)) throw new HttpError(422, "invalid", "occurred_on must be YYYY-MM-DD.");
+
+  const earlyDay = settings.money?.early_salary_day ?? 18;
+  let budgetMonth: string;
+  if (patch.budget_month !== undefined) {
+    budgetMonth = checkText(patch.budget_month, "budget_month", 7, true);
+  } else if (occurredOn !== prevOccurredOn || category !== prevCategory) {
+    const prevAuto = autoBudgetMonth(kind, prevCategory, prevOccurredOn, earlyDay);
+    budgetMonth =
+      prevBudgetMonth === prevAuto ? autoBudgetMonth(kind, category, occurredOn, earlyDay) : prevBudgetMonth;
+  } else {
+    budgetMonth = prevBudgetMonth;
+  }
+  if (!isValidYearMonth(budgetMonth)) throw new HttpError(422, "invalid", "budget_month must be YYYY-MM.");
+
+  // Resolve savings-goal link & contribution changes for transfers BEFORE building atomic ws.tx
+  let nextGoalId: string | null = existing.goal_id ? str(existing.goal_id) : null;
+  let transferScAction:
+    | { mode: "none" }
+    | { mode: "delete" }
+    | { mode: "update"; scId: string; goalId: string; signedMinor: number; accId: string | null }
+    | { mode: "insert"; scId: string; goalId: string; signedMinor: number; accId: string | null; note: string } = {
+    mode: "none",
+  };
+  if (kind === "transfer") {
+    const destAcc = toAccountId ? accounts.find((a) => a.id === toAccountId) : null;
+    const srcAcc = accountId ? accounts.find((a) => a.id === accountId) : null;
+    const isLiqToSav = Boolean(
+      srcAcc && destAcc && LIQUID_ACCOUNT_TYPES.has(srcAcc.type) && SAVINGS_ACCOUNT_TYPES.has(destAcc.type),
+    );
+    const isSavToLiq = Boolean(
+      srcAcc && destAcc && SAVINGS_ACCOUNT_TYPES.has(srcAcc.type) && LIQUID_ACCOUNT_TYPES.has(destAcc.type),
+    );
+    const existingSc = await ws.one(
+      "SELECT id, goal_id FROM money_savings_contributions WHERE tx_id = ? AND deleted_at IS NULL LIMIT 1",
+      [id],
+    );
+    if (isLiqToSav || isSavToLiq) {
+      const targetSavAccId = isLiqToSav ? toAccountId : accountId;
+      const targetSavChanged = isLiqToSav ? toAccountId !== prevToAccountId : accountId !== prevAccountId;
+      let resolvedGoalId: string | null = null;
+      if (!targetSavChanged && nextGoalId) {
+        resolvedGoalId = nextGoalId;
+      } else if (targetSavAccId) {
+        const linked = await ws.one(
+          "SELECT id FROM money_savings_goals WHERE status = 'active' AND linked_account_id = ? LIMIT 1",
+          [targetSavAccId],
+        );
+        resolvedGoalId = linked ? str(linked.id) : null;
+      }
+      nextGoalId = resolvedGoalId;
+      const signedMinor = isSavToLiq ? -amountMinor : amountMinor;
+      if (resolvedGoalId) {
+        if (existingSc) {
+          transferScAction = {
+            mode: "update",
+            scId: str(existingSc.id),
+            goalId: resolvedGoalId,
+            signedMinor,
+            accId: targetSavAccId,
+          };
+        } else {
+          const newScId = await nextMoneyId(ws, "SC", "money_savings_contributions", 4);
+          transferScAction = {
+            mode: "insert",
+            scId: newScId,
+            goalId: resolvedGoalId,
+            signedMinor,
+            accId: targetSavAccId,
+            note: note || (isSavToLiq ? "Withdrawal from savings" : "Transfer to savings"),
+          };
+        }
+      } else if (existingSc) {
+        transferScAction = { mode: "delete" };
+      }
+    } else {
+      nextGoalId = null;
+      if (existingSc) transferScAction = { mode: "delete" };
+    }
+  }
+
+  const at = now();
+  const stmts: Stmt[] = [
+    {
+      sql: `UPDATE money_transactions
+            SET amount_minor = ?, fee_minor = ?, account_id = ?, to_account_id = ?, category = ?, merchant = ?,
+                note = ?, tags_json = ?, occurred_on = ?, budget_month = ?, goal_id = ?, revision = revision + 1, updated_at = ?
+            WHERE id = ?
+            RETURNING *`,
+      args: [
+        amountMinor,
+        feeMinor,
+        accountId,
+        toAccountId,
+        category,
+        merchant,
+        note,
+        tagsJson,
+        occurredOn,
+        budgetMonth,
+        nextGoalId,
+        at,
+        id,
+      ],
+    },
+  ];
+
+  // Propagate account assignment to split-bill sibling Lending transactions & IOUs
+  const splitGroupId = existing.split_group_id ? str(existing.split_group_id) : null;
+  if (splitGroupId && !existing.iou_id && accountId !== prevAccountId) {
+    stmts.push({
+      sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
+            WHERE split_group_id = ? AND id != ? AND deleted_at IS NULL`,
+      args: [accountId, at, splitGroupId, id],
+    });
+  }
+
+  if (transferScAction.mode === "update") {
+    stmts.push({
+      sql: `UPDATE money_savings_contributions
+            SET goal_id = ?, amount_minor = ?, month = ?, account_id = ?
+            WHERE id = ?`,
+      args: [
+        transferScAction.goalId,
+        transferScAction.signedMinor,
+        budgetMonth,
+        transferScAction.accId,
+        transferScAction.scId,
+      ],
+    });
+  } else if (transferScAction.mode === "insert") {
+    stmts.push({
+      sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
+            VALUES (?, ?, ?, ?, 'transfer', ?, ?, ?, ?)`,
+      args: [
+        transferScAction.scId,
+        transferScAction.goalId,
+        budgetMonth,
+        transferScAction.signedMinor,
+        id,
+        transferScAction.accId,
+        transferScAction.note,
+        at,
+      ],
+    });
+  } else if (transferScAction.mode === "delete") {
+    stmts.push({
+      sql: "UPDATE money_savings_contributions SET deleted_at = ? WHERE tx_id = ? AND deleted_at IS NULL",
+      args: [at, id],
+    });
+  }
+
+  stmts.push({
+    sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    args: [
+      "transaction",
+      id,
+      actor,
+      "edit",
+      `Updated ${id} (${formatMinor(amountMinor, settings.money?.currency || "BDT")}, ${accountId ? (nameMap.get(accountId) ?? accountId) : "Unassigned"})`.slice(
+        0,
+        300,
+      ),
+      at,
+    ],
+  });
+
+  const guard: Stmt = {
+    sql: "EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?)",
+    args: [id, num(existing.revision)],
+  };
+  let txResults: Row[][];
+  try {
+    txResults = await ws.tx(stmts, guard);
+  } catch (err) {
+    if (err instanceof DbError && err.guard) {
+      throw new HttpError(409, "conflict", `Transaction ${id} changed or was deleted. Reload and retry.`);
+    }
+    throw err;
+  }
+  const row = txResults[0]?.[0];
+  return txView(row ?? {}, nameMap);
+}
+
+/** Batch-assigns accounts to previously unassigned transactions in ONE atomic transaction (stays well under Workers subrequest cap). */
+export async function assignTransactionAccounts(
+  ws: Db,
+  settings: Settings,
+  assignments: unknown,
+  actor = "web",
+): Promise<{ updated: MoneyTransactionView[]; errors: { id: string; error: string }[] }> {
+  if (!Array.isArray(assignments) || assignments.length === 0) {
+    throw new HttpError(422, "invalid", "assignments must be a non-empty list of { id, account }.");
+  }
+  if (assignments.length > 50) {
+    throw new HttpError(422, "invalid", "At most 50 assignments per request.");
+  }
+
+  const parsed: { id: string; account: string }[] = [];
+  for (const raw of assignments) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new HttpError(422, "invalid", "Each assignment must be an object with string id and account.");
+    }
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.id !== "string" || !rec.id.trim() || typeof rec.account !== "string" || !rec.account.trim()) {
+      throw new HttpError(422, "invalid", "Each assignment requires non-empty string id and account.");
+    }
+    parsed.push({ id: rec.id.trim(), account: rec.account.trim() });
+  }
+
+  const accounts = await listAccounts(ws, { includeArchived: true });
+  const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
+  const uniqueIds = [...new Set(parsed.map((p) => p.id))];
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const existingRows = await ws.all(
+    `SELECT * FROM money_transactions WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+    uniqueIds,
+  );
+  const rowById = new Map(existingRows.map((r) => [str(r.id), r]));
+
+  const errors: { id: string; error: string }[] = [];
+  const validUpdates: { id: string; row: Row; accId: string }[] = [];
+  const complexTransfers: { id: string; account: string }[] = [];
+
+  for (const item of parsed) {
+    const existing = rowById.get(item.id);
+    if (!existing) {
+      errors.push({ id: item.id, error: `Transaction ${item.id} was not found.` });
+      continue;
+    }
+    const curAccId = existing.account_id ? str(existing.account_id) : null;
+    const acc = resolveAccountFromList(accounts, item.account);
+    let resolvedAccId: string;
+    if (!acc) {
+      const arch = resolveAccountFromList(accounts, item.account, { allowArchived: true });
+      if (arch?.archived && arch.id !== curAccId) {
+        errors.push({ id: item.id, error: `Account '${arch.name}' is archived.` });
+        continue;
+      }
+      if (!arch) {
+        errors.push({ id: item.id, error: `Account '${item.account}' was not found.` });
+        continue;
+      }
+      resolvedAccId = arch.id;
+    } else {
+      resolvedAccId = acc.id;
+    }
+
+    if (str(existing.kind) === "transfer") {
+      // Transfers may require savings-goal contribution sync — route through editTransaction
+      complexTransfers.push(item);
+      continue;
+    }
+    validUpdates.push({ id: item.id, row: existing, accId: resolvedAccId });
+    rowById.set(item.id, { ...existing, account_id: resolvedAccId });
+  }
+
+  const updated: MoneyTransactionView[] = [];
+  const cur = settings.money?.currency || "BDT";
+  if (validUpdates.length > 0) {
+    const at = now();
+    const stmts: Stmt[] = [];
+    const updatedIds: string[] = [];
+    for (const u of validUpdates) {
+      updatedIds.push(u.id);
+      stmts.push({
+        sql: "UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+        args: [u.accId, at, u.id],
+      });
+      const splitGroupId = u.row.split_group_id ? str(u.row.split_group_id) : null;
+      const prevAccId = u.row.account_id ? str(u.row.account_id) : null;
+      if (splitGroupId && !u.row.iou_id && u.accId !== prevAccId) {
+        stmts.push({
+          sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
+                WHERE split_group_id = ? AND id != ? AND deleted_at IS NULL`,
+          args: [u.accId, at, splitGroupId, u.id],
+        });
+      }
+      stmts.push({
+        sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        args: [
+          "transaction",
+          u.id,
+          actor,
+          "edit",
+          `Assigned ${u.id} (${formatMinor(num(u.row.amount_minor), cur)}, ${nameMap.get(u.accId) ?? u.accId})`.slice(
+            0,
+            300,
+          ),
+          at,
+        ],
+      });
+    }
+    const uniqUpdatedIds = [...new Set(updatedIds)];
+    const outPh = uniqUpdatedIds.map(() => "?").join(", ");
+    stmts.push({
+      sql: `SELECT * FROM money_transactions WHERE id IN (${outPh}) AND deleted_at IS NULL`,
+      args: uniqUpdatedIds,
+    });
+    const txRes = await ws.tx(stmts);
+    const freshRows = txRes[txRes.length - 1] ?? [];
+    const freshMap = new Map(freshRows.map((r) => [str(r.id), txView(r, nameMap)]));
+    for (const uid of uniqUpdatedIds) {
+      const view = freshMap.get(uid);
+      if (view) updated.push(view);
+    }
+  }
+
+  for (const t of complexTransfers) {
+    try {
+      const tx = await editTransaction(ws, settings, t.id, { account: t.account }, actor);
+      updated.push(tx);
+    } catch (err) {
+      errors.push({ id: t.id, error: err instanceof Error ? err.message : "Failed to assign account." });
+    }
+  }
+
+  return { updated, errors };
+}
+
+export function retreatDateByCycle(day: string, cycle: string, anchorDay: number): string {
+  if (cycle === "weekly") return addCalendarDays(day, -7);
+  if (cycle === "quarterly") return clampDateForMonth(addMonths(monthOf(day), -3), anchorDay);
+  if (cycle === "yearly") return clampDateForMonth(addMonths(monthOf(day), -12), anchorDay);
+  return clampDateForMonth(addMonths(monthOf(day), -1), anchorDay);
+}
+
+function softDueForCycle(dueDate: string, softDueDay: number | null, softDaysBefore: number | null): string | null {
+  if (softDaysBefore !== null && softDaysBefore > 0) return addCalendarDays(dueDate, -softDaysBefore);
+  if (softDueDay !== null && softDueDay >= 1 && softDueDay <= 31) {
+    const candidate = clampDateForMonth(monthOf(dueDate), softDueDay);
+    return candidate <= dueDate ? candidate : clampDateForMonth(addMonths(monthOf(dueDate), -1), softDueDay);
+  }
+  return null;
+}
+
+/** Clean atomic Undo: soft-deletes a transaction and reverses linked savings, planned expenses, bills, IOUs, and split siblings. */
+export async function deleteTransaction(
+  ws: Db,
+  id: string,
+  actor = "web",
+): Promise<{ deleted: MoneyTransactionView; reversed: string[] }> {
+  const existing = await ws.one("SELECT * FROM money_transactions WHERE id = ? AND deleted_at IS NULL", [id]);
+  if (!existing) throw new HttpError(404, "not_found", `Transaction ${id} was not found.`);
+  const accounts = await listAccounts(ws, { includeArchived: true });
+  const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
+  const at = now();
+  const reversed: string[] = [];
+  const stmts: Stmt[] = [];
+
+  // Pre-validate IOU / split safety BEFORE committing any mutation (and re-verify atomically in ws.tx guard)
+  const iouId = existing.iou_id ? str(existing.iou_id) : null;
+  const splitGroupId = existing.split_group_id ? str(existing.split_group_id) : null;
+  const peId = existing.planned_expense_id ? str(existing.planned_expense_id) : null;
+  const billId = existing.bill_id ? str(existing.bill_id) : null;
+  const guardedUnsettledIouIds: string[] = [];
+
+  if (iouId) {
+    const iou = await ws.one("SELECT * FROM money_ious WHERE id = ?", [iouId]);
+    if (iou) {
+      if (str(iou.source_tx_id) === id) {
+        if (num(iou.remaining_minor) !== num(iou.principal_minor)) {
+          throw new HttpError(
+            409,
+            "has_settlements",
+            `Cannot delete ${id} while IOU ${iouId} has partial/full repayments. Undo the repayment transaction(s) first.`,
+          );
+        }
+        guardedUnsettledIouIds.push(iouId);
+        stmts.push({
+          sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
+          args: [at, iouId],
+        });
+        reversed.push(`IOU ${iouId} cancelled`);
+      } else {
+        const txAmt = num(existing.amount_minor);
+        stmts.push({
+          sql: `UPDATE money_ious
+                SET remaining_minor = MIN(principal_minor, remaining_minor + ?),
+                    status = CASE WHEN MIN(principal_minor, remaining_minor + ?) >= principal_minor THEN 'open' ELSE 'partial' END,
+                    revision = revision + 1, updated_at = ?
+                WHERE id = ?`,
+          args: [txAmt, txAmt, at, iouId],
+        });
+        reversed.push(`IOU ${iouId} repayment reversed`);
+      }
+    }
+  }
+
+  if (splitGroupId && !iouId) {
+    const siblings = await ws.all(
+      "SELECT id, iou_id FROM money_transactions WHERE split_group_id = ? AND id != ? AND deleted_at IS NULL",
+      [splitGroupId, id],
+    );
+    for (const sib of siblings) {
+      if (sib.iou_id) {
+        const sibIouId = str(sib.iou_id);
+        const sibIou = await ws.one("SELECT id, remaining_minor, principal_minor FROM money_ious WHERE id = ?", [
+          sibIouId,
+        ]);
+        if (sibIou && num(sibIou.remaining_minor) !== num(sibIou.principal_minor)) {
+          throw new HttpError(
+            409,
+            "has_settlements",
+            `Cannot undo split bill ${id} because ${str(sibIou.id)} already has repayments. Undo the repayment(s) first.`,
+          );
+        }
+        guardedUnsettledIouIds.push(sibIouId);
+      }
+    }
+    for (const sib of siblings) {
+      stmts.push({
+        sql: "UPDATE money_transactions SET deleted_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+        args: [at, at, str(sib.id)],
+      });
+      if (sib.iou_id) {
+        stmts.push({
+          sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
+          args: [at, str(sib.iou_id)],
+        });
+      }
+    }
+    if (siblings.length > 0) reversed.push(`${siblings.length} split receivables`);
+  }
+
+  const scRows = await ws.all("SELECT id FROM money_savings_contributions WHERE tx_id = ? AND deleted_at IS NULL", [
+    id,
+  ]);
+  if (scRows.length > 0) {
+    stmts.push({
+      sql: "UPDATE money_savings_contributions SET deleted_at = ? WHERE tx_id = ? AND deleted_at IS NULL",
+      args: [at, id],
+    });
+    reversed.push(`savings contribution (${scRows.length})`);
+  }
+
+  if (peId) {
+    const pe = await ws.one("SELECT id FROM money_planned_expenses WHERE id = ?", [peId]);
+    if (pe) {
+      const txAmt = num(existing.amount_minor);
+      stmts.push({
+        sql: `UPDATE money_planned_expenses
+              SET paid_minor = MAX(0, paid_minor - ?),
+                  actual_minor = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN NULL ELSE MAX(0, paid_minor - ?) END,
+                  status = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN 'planned' ELSE 'partial' END,
+                  revision = revision + 1, updated_at = ?
+              WHERE id = ?`,
+        args: [txAmt, txAmt, txAmt, txAmt, at, peId],
+      });
+      reversed.push(`planned expense ${peId}`);
+    }
+  }
+
+  if (billId) {
+    const [bill, latestBillTxs] = await ws.many([
+      { sql: "SELECT * FROM money_bills WHERE id = ?", args: [billId] },
+      {
+        sql: "SELECT id, amount_minor FROM money_transactions WHERE bill_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 3",
+        args: [billId],
+      },
+    ]);
+    const bRow = bill?.[0];
+    const priorTx = latestBillTxs?.[1];
+    const prevPriorTx = latestBillTxs?.[2];
+    const billStatus = bRow ? str(bRow.status) : "";
+    const billUntouchedSincePay = bRow ? str(bRow.updated_at) <= str(existing.created_at) : false;
+    if (bRow && str(latestBillTxs?.[0]?.id) === id && (billStatus === "active" || billStatus === "trial")) {
+      const priorAmt = priorTx ? num(priorTx.amount_minor) : null;
+      const prevPriorAmt = prevPriorTx ? num(prevPriorTx.amount_minor) : null;
+      const isVariable = str(bRow.amount_kind) === "variable";
+      const nextExpected = isVariable ? (priorAmt ?? 0) : num(bRow.expected_amount_minor);
+      if (billUntouchedSincePay) {
+        const prevDue = retreatDateByCycle(
+          str(bRow.next_due_date),
+          str(bRow.cycle) || "monthly",
+          num(bRow.due_day) || 1,
+        );
+        const softDay = bRow.soft_due_day === null || bRow.soft_due_day === undefined ? null : num(bRow.soft_due_day);
+        const softBefore =
+          bRow.soft_days_before === null || bRow.soft_days_before === undefined ? null : num(bRow.soft_days_before);
+        const prevSoft = softDueForCycle(prevDue, softDay, softBefore);
+        stmts.push({
+          sql: `UPDATE money_bills
+                SET next_due_date = ?, next_soft_due_date = ?, last_paid_amount_minor = ?, prev_paid_amount_minor = ?,
+                    expected_amount_minor = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ?`,
+          args: [prevDue, prevSoft, priorAmt, prevPriorAmt, nextExpected, at, billId],
+        });
+        reversed.push(`bill ${billId} due date restored to ${prevDue}`);
+      } else {
+        // Bill was skipped or edited after this payment; restore last_paid/expected without corrupting manual schedule
+        stmts.push({
+          sql: `UPDATE money_bills
+                SET last_paid_amount_minor = ?, prev_paid_amount_minor = ?, expected_amount_minor = ?,
+                    revision = revision + 1, updated_at = ?
+                WHERE id = ?`,
+          args: [priorAmt, prevPriorAmt, nextExpected, at, billId],
+        });
+        reversed.push(`bill ${billId} payment metadata restored`);
+      }
+    }
+  }
+
+  // Primary soft-delete + all reversals + audit log in ONE atomic guarded transaction
+  const auditSummary = `Deleted ${id}${reversed.length ? ` (reversed: ${reversed.join(", ")})` : ""}`.slice(0, 300);
+  const guardClauses = ["EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL)"];
+  const guardArgs: (string | number)[] = [id];
+  if (guardedUnsettledIouIds.length > 0) {
+    const ph = guardedUnsettledIouIds.map(() => "?").join(", ");
+    guardClauses.push(
+      `NOT EXISTS (SELECT 1 FROM money_ious WHERE id IN (${ph}) AND remaining_minor != principal_minor)`,
+    );
+    guardArgs.push(...guardedUnsettledIouIds);
+  }
+  const guard: Stmt = { sql: guardClauses.join(" AND "), args: guardArgs };
+
+  let txResults: Row[][];
+  try {
+    txResults = await ws.tx(
+      [
+        {
+          sql: "UPDATE money_transactions SET deleted_at = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL RETURNING *",
+          args: [at, at, id],
+        },
+        ...stmts,
+        {
+          sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          args: ["transaction", id, actor, "delete", auditSummary, at],
+        },
+      ],
+      guard,
+    );
+  } catch (err) {
+    if (err instanceof DbError && err.guard) {
+      const stillAlive = await ws.one("SELECT id FROM money_transactions WHERE id = ? AND deleted_at IS NULL", [id]);
+      if (!stillAlive) throw new HttpError(404, "not_found", `Transaction ${id} was already deleted.`);
+      throw new HttpError(
+        409,
+        "has_settlements",
+        `Cannot delete ${id} because a linked IOU received a settlement. Undo the repayment first.`,
+      );
+    }
+    throw err;
+  }
+
+  const after = txResults[0]?.[0];
+  return { deleted: txView(after ?? existing, nameMap), reversed };
+}
+
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, "\\$&");
+}
+
+export type SearchTransactionsInput = {
+  q?: string | undefined;
+  kind?: string | undefined;
+  account?: string | undefined;
+  category?: string | undefined;
+  tag?: string | undefined;
+  month?: string | undefined;
+  since?: string | undefined;
+  until?: string | undefined;
+  unassigned_only?: boolean | undefined;
+  limit?: number | undefined;
+};
+
+export async function searchTransactions(
+  ws: Db,
+  opts?: SearchTransactionsInput,
+): Promise<{ transactions: MoneyTransactionView[]; total_minor: number; count: number }> {
+  const accounts = await listAccounts(ws, { includeArchived: true });
+  const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
+
+  const where: string[] = ["deleted_at IS NULL"];
+  const args: (string | number)[] = [];
+
+  if (opts?.kind && (MONEY_TX_KINDS as readonly string[]).includes(opts.kind)) {
+    where.push("kind = ?");
+    args.push(opts.kind);
+  }
+  if (opts?.unassigned_only) {
+    where.push("account_id IS NULL");
+  } else if (opts?.account) {
+    const acc = resolveAccountFromList(accounts, opts.account, { allowArchived: true });
+    if (!acc) return { transactions: [], total_minor: 0, count: 0 };
+    where.push("(account_id = ? OR to_account_id = ?)");
+    args.push(acc.id, acc.id);
+  }
+  if (opts?.category) {
+    where.push("LOWER(category) = LOWER(?)");
+    args.push(opts.category.trim());
+  }
+  if (opts?.month && isValidYearMonth(opts.month)) {
+    where.push("budget_month = ?");
+    args.push(opts.month);
+  }
+  if (opts?.since && isValidIsoDate(opts.since)) {
+    where.push("occurred_on >= ?");
+    args.push(opts.since);
+  }
+  if (opts?.until && isValidIsoDate(opts.until)) {
+    where.push("occurred_on <= ?");
+    args.push(opts.until);
+  }
+
+  const rawLimit = typeof opts?.limit === "number" && Number.isFinite(opts.limit) ? Math.trunc(opts.limit) : 100;
+  const limit = Math.min(Math.max(rawLimit, 1), 2000);
+  const q = (opts?.q ?? "").trim().toLowerCase();
+  const tag = (opts?.tag ?? "").trim().toLowerCase().replace(/^#+/, "");
+
+  // Push tag and q predicates into SQL so older matches beyond LIMIT are never dropped
+  if (tag) {
+    where.push("LOWER(tags_json) LIKE ? ESCAPE '\\'");
+    args.push(`%"#${escapeLike(tag)}"%`);
+  }
+  const qWords = q ? q.split(/\s+/).filter(Boolean).slice(0, 8) : [];
+  for (const w of qWords) {
+    const pat = `%${escapeLike(w)}%`;
+    const matchingAccIds = accounts.filter((a) => a.name.toLowerCase().includes(w)).map((a) => a.id);
+    const clauses = [
+      "LOWER(id) LIKE ? ESCAPE '\\'",
+      "LOWER(merchant) LIKE ? ESCAPE '\\'",
+      "LOWER(note) LIKE ? ESCAPE '\\'",
+      "LOWER(category) LIKE ? ESCAPE '\\'",
+      "LOWER(tags_json) LIKE ? ESCAPE '\\'",
+    ];
+    args.push(pat, pat, pat, pat, pat);
+    if (matchingAccIds.length > 0) {
+      const ph = matchingAccIds.map(() => "?").join(", ");
+      clauses.push(`account_id IN (${ph})`, `to_account_id IN (${ph})`);
+      args.push(...matchingAccIds, ...matchingAccIds);
+    }
+    where.push(`(${clauses.join(" OR ")})`);
+  }
+
+  const sqlLimit = q || tag ? Math.min(2000, Math.max(limit * 2, limit)) : limit;
+  const rows = await ws.all(
+    `SELECT * FROM money_transactions WHERE ${where.join(" AND ")}
+     ORDER BY occurred_on DESC, created_at DESC, id DESC LIMIT ?`,
+    [...args, sqlLimit],
+  );
+  let txs = rows.map((r) => txView(r, nameMap));
+  if (tag) {
+    txs = txs.filter((t) => t.tags.some((x) => x.toLowerCase() === `#${tag}`));
+  }
+  if (qWords.length > 0) {
+    txs = txs.filter((t) => {
+      const hay =
+        `${t.id} ${t.merchant} ${t.note} ${t.category} ${t.account_name} ${t.to_account_name} ${t.tags.join(" ")}`.toLowerCase();
+      return qWords.every((w) => hay.includes(w));
+    });
+  }
+  const sliced = txs.slice(0, limit);
+  const totalMinor = sliced.reduce((s, t) => s + t.amount_minor, 0);
+  return { transactions: sliced, total_minor: totalMinor, count: sliced.length };
+}
+
+/** Sanitizes text cells against Excel/Sheets formula injection while preserving RFC-4180 quoting. */
+function csvCell(v: string, isNumeric = false): string {
+  const safe = !isNumeric && /^[\s]*[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+export async function exportTransactionsCsv(ws: Db, opts?: SearchTransactionsInput): Promise<string> {
+  const { transactions } = await searchTransactions(ws, { ...opts, limit: 2000 });
+  const header = [
+    "id",
+    "occurred_on",
+    "budget_month",
+    "kind",
+    "amount",
+    "fee",
+    "currency",
+    "account",
+    "to_account",
+    "category",
+    "merchant",
+    "tags",
+    "note",
+  ].join(",");
+  const lines = transactions.map((t) =>
+    [
+      csvCell(t.id),
+      csvCell(t.occurred_on),
+      csvCell(t.budget_month),
+      csvCell(t.kind),
+      csvCell((t.amount_minor / 100).toFixed(2), true),
+      csvCell((t.fee_minor / 100).toFixed(2), true),
+      csvCell(t.currency),
+      csvCell(t.account_name),
+      csvCell(t.to_account_name),
+      csvCell(t.category),
+      csvCell(t.merchant),
+      csvCell(t.tags.join(" ")),
+      csvCell(t.note),
+    ].join(","),
+  );
+  return [header, ...lines].join("\n");
+}
+
+export function advanceDateByCycle(day: string, cycle: string, anchorDay: number): string {
+  if (cycle === "weekly") return addCalendarDays(day, 7);
+  if (cycle === "quarterly") return clampDateForMonth(addMonths(monthOf(day), 3), anchorDay);
+  if (cycle === "yearly") return clampDateForMonth(addMonths(monthOf(day), 12), anchorDay);
+  return clampDateForMonth(addMonths(monthOf(day), 1), anchorDay);
+}
+
+export { DbError };

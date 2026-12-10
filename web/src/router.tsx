@@ -22,6 +22,7 @@ import {
   IconSettings,
   IconStack2,
   IconSun,
+  IconWallet,
 } from "@tabler/icons-react";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -52,6 +53,7 @@ function initials(email: string): string {
 const nav = [
   { to: "/", label: "Today", icon: IconSun },
   { to: "/tasks", label: "All tasks", icon: IconInbox },
+  { to: "/money", label: "Money", icon: IconWallet },
   { to: "/settings", label: "Settings", icon: IconSettings },
 ] as const;
 
@@ -320,6 +322,18 @@ const tasksRoute = createRoute({
   component: lazyRouteComponent(() => import("./pages/Tasks"), "TasksPage"),
 });
 
+const MONEY_TABS = new Set(["overview", "transactions", "bills", "people", "accounts"]);
+
+const moneyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/money",
+  validateSearch: (s: Record<string, unknown>): { tab?: string; month?: string } => ({
+    ...(typeof s.tab === "string" && MONEY_TABS.has(s.tab) ? { tab: s.tab } : {}),
+    ...(typeof s.month === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(s.month) ? { month: s.month } : {}),
+  }),
+  component: lazyRouteComponent(() => import("./pages/Money"), "MoneyPage"),
+});
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -334,7 +348,7 @@ const runRoute = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: rootRoute.addChildren([todayRoute, tasksRoute, settingsRoute, runRoute]),
+  routeTree: rootRoute.addChildren([todayRoute, tasksRoute, moneyRoute, settingsRoute, runRoute]),
   context: { queryClient: undefined as unknown as QueryClient },
   defaultPreload: "intent",
 });

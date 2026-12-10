@@ -243,3 +243,307 @@ export type Me = {
 };
 
 export type Option = { value: string; label: string; detail?: string };
+
+// ---- Money Tracker types ----
+
+export const MONEY_ACCOUNT_TYPES = ["bank", "mfs", "cash", "savings", "dps_fdr", "credit_card"] as const;
+export type MoneyAccountType = (typeof MONEY_ACCOUNT_TYPES)[number];
+
+export const MONEY_TX_KINDS = ["expense", "income", "transfer", "refund", "adjustment"] as const;
+export type MoneyTxKind = (typeof MONEY_TX_KINDS)[number];
+
+export const MONEY_BILL_CYCLES = ["weekly", "monthly", "quarterly", "yearly"] as const;
+export type MoneyBillCycle = (typeof MONEY_BILL_CYCLES)[number];
+
+export const MONEY_BILL_STATUSES = ["active", "paused", "trial", "cancelled"] as const;
+export type MoneyBillStatus = (typeof MONEY_BILL_STATUSES)[number];
+
+export const MONEY_PLANNED_STATUSES = ["planned", "partial", "paid", "cancelled"] as const;
+export type MoneyPlannedStatus = (typeof MONEY_PLANNED_STATUSES)[number];
+
+export const MONEY_IOU_DIRECTIONS = ["owed_to_me", "i_owe"] as const;
+export type MoneyIouDirection = (typeof MONEY_IOU_DIRECTIONS)[number];
+
+export const MONEY_IOU_STATUSES = ["open", "partial", "settled", "forgiven"] as const;
+export type MoneyIouStatus = (typeof MONEY_IOU_STATUSES)[number];
+
+export type MoneyAccountView = {
+  id: string;
+  name: string;
+  aliases: string[];
+  type: MoneyAccountType;
+  currency: string;
+  opening_balance_minor: number;
+  balance_minor: number;
+  earmarked_minor: number;
+  available_minor: number;
+  credit_limit_minor: number;
+  statement_day: number | null;
+  due_day: number | null;
+  archived: boolean;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MoneyCategoryView = {
+  id: string;
+  name: string;
+  kind: "expense" | "income";
+  color: string;
+  is_default: boolean;
+  archived: boolean;
+  sort_order: number;
+};
+
+export type MoneyTransactionView = {
+  id: string;
+  kind: MoneyTxKind;
+  amount_minor: number;
+  currency: string;
+  fee_minor: number;
+  account_id: string | null;
+  account_name: string;
+  to_account_id: string | null;
+  to_account_name: string;
+  category: string;
+  merchant: string;
+  note: string;
+  tags: string[];
+  occurred_on: string;
+  budget_month: string;
+  planned_expense_id: string | null;
+  bill_id: string | null;
+  iou_id: string | null;
+  goal_id: string | null;
+  split_group_id: string | null;
+  deleted_at: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MoneyBillUrgency = "ok" | "soft_due" | "soon" | "hard_due" | "overdue";
+
+export type MoneyBillView = {
+  id: string;
+  name: string;
+  category: string;
+  amount_kind: "fixed" | "variable";
+  expected_amount_minor: number;
+  last_paid_amount_minor: number | null;
+  currency: string;
+  account_id: string | null;
+  account_name: string;
+  pay_to_account_id: string | null;
+  pay_to_account_name: string;
+  cycle: MoneyBillCycle;
+  due_day: number;
+  soft_due_day: number | null;
+  soft_days_before: number | null;
+  next_due_date: string;
+  next_soft_due_date: string | null;
+  auto_pay: boolean;
+  status: MoneyBillStatus;
+  remind_days_before: number;
+  notes: string;
+  urgency: MoneyBillUrgency;
+  price_jump_pct: number | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MoneyPlannedExpenseView = {
+  id: string;
+  title: string;
+  category: string;
+  estimated_minor: number;
+  paid_minor: number;
+  remaining_minor: number;
+  actual_minor: number | null;
+  currency: string;
+  target_month: string | null;
+  due_date: string | null;
+  account_id: string | null;
+  account_name: string;
+  emi_group_id: string | null;
+  emi_index: number | null;
+  emi_total: number | null;
+  task_id: string | null;
+  reminder_id: string | null;
+  status: MoneyPlannedStatus;
+  notes: string;
+  tags: string[];
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MoneyIouView = {
+  id: string;
+  person: string;
+  direction: MoneyIouDirection;
+  principal_minor: number;
+  remaining_minor: number;
+  currency: string;
+  is_preexisting: boolean;
+  account_id: string | null;
+  source_tx_id: string | null;
+  due_date: string | null;
+  status: MoneyIouStatus;
+  note: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MoneyPersonSummary = {
+  person: string;
+  owed_to_me_minor: number;
+  i_owe_minor: number;
+  net_minor: number;
+  open_count: number;
+  items: MoneyIouView[];
+};
+
+export type MoneySavingsGoalView = {
+  id: string;
+  name: string;
+  target_minor: number;
+  opening_saved_minor: number;
+  contributed_minor: number;
+  saved_minor: number;
+  remaining_minor: number;
+  pct: number;
+  currency: string;
+  linked_account_id: string | null;
+  linked_account_name: string;
+  status: "active" | "completed" | "archived";
+  notes: string;
+  avg_monthly_saved_minor: number;
+  planned_eta_months: number | null;
+  planned_eta_month: string | null;
+  actual_eta_months: number | null;
+  actual_eta_month: string | null;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MoneyBudgetStatus = {
+  id: string | null;
+  category: string;
+  month: string;
+  limit_minor: number;
+  spent_minor: number;
+  remaining_minor: number;
+  pct: number;
+  last_month_spent_minor: number;
+  pace_status: "ok" | "watch" | "over";
+};
+
+export type MoneySpendDriver = {
+  category: string;
+  spent_minor: number;
+  budget_minor: number | null;
+  last_month_minor: number;
+  delta_minor: number;
+  share_pct: number;
+  top_merchants: { merchant: string; amount_minor: number }[];
+};
+
+export type MoneyGuardrails = {
+  month: string;
+  currency: string;
+  days_in_month: number;
+  days_elapsed: number;
+  days_left: number;
+  liquid_total_minor: number;
+  savings_accounts_minor: number;
+  credit_card_debt_minor: number;
+  net_worth_minor: number;
+  unassigned_net_outflow_minor: number;
+  unassigned_count: number;
+  unpaid_bills_this_month_minor: number;
+  planned_this_month_minor: number;
+  i_owe_minor: number;
+  owed_to_me_minor: number;
+  monthly_savings_target_minor: number;
+  monthly_savings_is_override: boolean;
+  saved_this_month_minor: number;
+  remaining_savings_target_minor: number;
+  earmarked_liquid_minor: number;
+  early_salary_ringfenced_minor: number;
+  safe_to_spend_minor: number;
+  daily_allowance_minor: number;
+  month_income_minor: number;
+  month_expense_minor: number;
+  month_discretionary_minor: number;
+  daily_burn_rate_minor: number;
+  projected_month_end_safe_minor: number;
+  projected_savings_breach_date: string | null;
+  required_daily_cap_minor: number;
+  status: "on_track" | "caution" | "at_risk";
+  drivers: MoneySpendDriver[];
+  explanations: string[];
+};
+
+export type MoneyLocationBreakdown = {
+  bank_minor: number;
+  mfs_minor: number;
+  cash_minor: number;
+  savings_minor: number;
+  credit_card_minor: number;
+  liquid_minor: number;
+  unassigned_outflow_minor: number;
+  unassigned_count: number;
+};
+
+export type MoneySummary = {
+  month: string;
+  today: string;
+  currency: string;
+  locations: MoneyLocationBreakdown;
+  accounts: MoneyAccountView[];
+  guardrails: MoneyGuardrails;
+  goals: MoneySavingsGoalView[];
+  budgets: MoneyBudgetStatus[];
+  upcoming_bills: MoneyBillView[];
+  planned_this_month: MoneyPlannedExpenseView[];
+  planned_next_month: MoneyPlannedExpenseView[];
+  planned_undated: MoneyPlannedExpenseView[];
+  people: MoneyPersonSummary[];
+  income_by_source: { source: string; amount_minor: number; count: number }[];
+  expense_by_category: { category: string; amount_minor: number; count: number }[];
+  recent_transactions: MoneyTransactionView[];
+  categories: MoneyCategoryView[];
+  previous_month_unfinished_planned: MoneyPlannedExpenseView[];
+};
+
+export type MoneyForecastMonth = {
+  month: string;
+  expected_income_minor: number;
+  ringfenced_income_minor: number;
+  bills_minor: number;
+  planned_minor: number;
+  savings_target_minor: number;
+  projected_free_minor: number;
+  bill_items: { id: string; name: string; due_date: string; amount_minor: number }[];
+  planned_items: { id: string; title: string; due_date: string | null; remaining_minor: number }[];
+};
+
+export type MoneyAffordabilityResult = {
+  amount_minor: number;
+  month: string;
+  currency: string;
+  verdict: "comfortable" | "tight" | "cuts_savings" | "over_budget";
+  safe_before_minor: number;
+  safe_after_minor: number;
+  daily_allowance_before_minor: number;
+  daily_allowance_after_minor: number;
+  savings_target_minor: number;
+  savings_remaining_after_minor: number;
+  summary: string;
+  tradeoffs: string[];
+};
