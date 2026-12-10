@@ -46,13 +46,17 @@ export function useTaskActions() {
   const status = useMutation({
     mutationFn: (v: { task: TaskView; action: "complete" | "drop" | "reopen" }) =>
       api.setStatus(v.task.id, v.action, v.task.revision),
-    onSuccess: (d, v) =>
+    onSuccess: (d, v) => {
+      const tz =
+        qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
+        qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
       notifications.show({
         message:
           v.action === "complete" && v.task.repeat_rule
-            ? `${v.task.id} done. Next: ${day(d.task.due_date || d.task.planned_date)}`
+            ? `${v.task.id} done. Next: ${day(d.task.due_date || d.task.planned_date, tz)}`
             : `${v.task.id} ${v.action === "complete" ? "done" : v.action === "drop" ? "dropped" : "reopened"}`,
-      }),
+      });
+    },
     onError,
     onSettled: done,
   });
@@ -94,9 +98,10 @@ export function TaskRow({
   }, [menuOpen, menuView]);
   const qc = useQueryClient();
   const briefData = qc.getQueryData<{ today?: string; timezone?: string }>(["brief"]);
+  const meData = qc.getQueryData<{ timezone?: string }>(["me"]);
   const closed = task.status === "completed" || task.status === "cancelled";
-  const tz = briefData?.timezone;
-  const todayStr = briefData?.today ?? dayjs().format("YYYY-MM-DD");
+  const tz = briefData?.timezone ?? meData?.timezone;
+  const todayStr = briefData?.today ?? (tz ? localDayKey(new Date().toISOString(), tz) : dayjs().format("YYYY-MM-DD"));
   const plannedToday = task.planned_date === todayStr;
   const plan = (value: string | null) => {
     setMenuOpen(false);

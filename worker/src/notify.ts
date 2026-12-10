@@ -306,9 +306,12 @@ async function processMiddayNudge(
   settings: Settings,
   day: string,
   existingDedupKeys: Set<string>,
+  budget?: SubrequestBudget,
 ): Promise<void> {
   const dedupKey = `digest:midday:${day}`;
   if (existingDedupKeys.has(dedupKey)) return;
+  if (budgetLeft(budget) < 3) return;
+  spendBudget(budget, 1);
   const b = await brief(ws, settings);
   const allOpen = Object.values(b.tiers).flat();
   const overdue = allOpen.filter((t) => (t.overdue ?? 0) > 0);
@@ -317,6 +320,7 @@ async function processMiddayNudge(
     (t) => t.kind === "review" && t.re_review && t.tier !== "later" && t.tier !== "stale",
   );
   if (!overdue.length && !urgent.length && !followUps.length) return;
+  spendBudget(budget, 1);
   if (!(await claimDedup(ws, dedupKey))) return;
 
   const lines = ["<b>Midday check-in</b>"];
@@ -333,8 +337,10 @@ async function processMiddayNudge(
     for (const t of followUps.slice(0, 4)) lines.push(`• ${escHtml(t.title)} <code>${t.id}</code>`);
   }
   try {
+    spendBudget(budget, 1);
     await sendTelegram(env, chatId, lines.join("\n"));
   } catch (err) {
+    spendBudget(budget, 1);
     await releaseDedup(ws, dedupKey);
     throw err;
   }
@@ -347,9 +353,12 @@ async function processEveningCheckin(
   settings: Settings,
   day: string,
   existingDedupKeys: Set<string>,
+  budget?: SubrequestBudget,
 ): Promise<void> {
   const dedupKey = `digest:evening:${day}`;
   if (existingDedupKeys.has(dedupKey)) return;
+  if (budgetLeft(budget) < 3) return;
+  spendBudget(budget, 1);
   const b = await brief(ws, settings);
   const tz = settings.user.timezone;
   const allOpen = Object.values(b.tiers).flat();
@@ -361,6 +370,7 @@ async function processEveningCheckin(
       (t.scope === "personal" && (t.priority === "urgent" || t.priority === "high")),
   );
   if (!dueOrPlannedToday.length) return;
+  spendBudget(budget, 1);
   if (!(await claimDedup(ws, dedupKey))) return;
 
   const workItems = dueOrPlannedToday.filter((t) => t.scope !== "personal");
@@ -382,8 +392,10 @@ async function processEveningCheckin(
   }
   const buttons: InlineButton[][] = [[{ text: "Roll normal tasks to tomorrow", callback_data: "eod:rollover" }]];
   try {
+    spendBudget(budget, 1);
     await sendTelegram(env, chatId, lines.join("\n"), buttons);
   } catch (err) {
+    spendBudget(budget, 1);
     await releaseDedup(ws, dedupKey);
     throw err;
   }
@@ -494,27 +506,15 @@ export async function tickNotificationsForUser(
     }
 
     const midday = matchScheduledTime(lp.hhmm, cfg.midday_time, lp.day);
-    if (
-      cfg.midday_nudge &&
-      midday.matched &&
-      (!cfg.midday_weekdays_only || isWeekdayDay(midday.dedupDay)) &&
-      budgetLeft(budget) >= 3
-    ) {
-      spendBudget(budget, 3);
-      await processMiddayNudge(ws, env, chatId, settings, midday.dedupDay, existingDedupKeys).catch((err) =>
+    if (cfg.midday_nudge && midday.matched && (!cfg.midday_weekdays_only || isWeekdayDay(midday.dedupDay))) {
+      await processMiddayNudge(ws, env, chatId, settings, midday.dedupDay, existingDedupKeys, budget).catch((err) =>
         console.error("midday nudge failed", err instanceof Error ? err.message : "unknown"),
       );
     }
 
     const evening = matchScheduledTime(lp.hhmm, cfg.evening_time, lp.day);
-    if (
-      cfg.evening_checkin &&
-      evening.matched &&
-      (!cfg.evening_weekdays_only || isWeekdayDay(evening.dedupDay)) &&
-      budgetLeft(budget) >= 3
-    ) {
-      spendBudget(budget, 3);
-      await processEveningCheckin(ws, env, chatId, settings, evening.dedupDay, existingDedupKeys).catch((err) =>
+    if (cfg.evening_checkin && evening.matched && (!cfg.evening_weekdays_only || isWeekdayDay(evening.dedupDay))) {
+      await processEveningCheckin(ws, env, chatId, settings, evening.dedupDay, existingDedupKeys, budget).catch((err) =>
         console.error("evening check-in failed", err instanceof Error ? err.message : "unknown"),
       );
     }

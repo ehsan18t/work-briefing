@@ -127,7 +127,7 @@ export default {
 
         if (runRefreshSchedule) {
           try {
-            await scheduled(env, users, settingsCache, runnerUserIds);
+            await scheduled(env, users, settingsCache, runnerUserIds, budget);
           } catch (err) {
             console.error("scheduled refresh tick failed", err instanceof Error ? err.message : "unknown");
           }

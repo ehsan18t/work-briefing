@@ -187,7 +187,7 @@ function NoteEditorModal({ note, onClose }: { note: PersonalNoteView | "new"; on
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (title.trim()) save.mutate();
+          if (title.trim() && !save.isPending) save.mutate();
         }}
       >
         <Stack gap="sm">

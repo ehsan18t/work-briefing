@@ -898,12 +898,13 @@ function Reveal({
 
 function Connections() {
   const qc = useQueryClient();
-  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  const tz = me.data?.timezone ?? qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
   const runs = useQuery({ queryKey: ["runs"], queryFn: api.runs });
   const { refresh } = useLatestRun();
   const [reveal, setReveal] = useState<{ title: string; value: string; extra?: ReactNode } | null>(null);
   const [repo, setRepo] = useState("");
+  const repoSeeded = useRef(false);
   const [token, setToken] = useState("");
   const [debugOpen, setDebugOpen] = useState(false);
   const [backfill, setBackfill] = useState(30);
@@ -973,8 +974,14 @@ function Connections() {
   });
 
   useEffect(() => {
-    if (me.data?.runner && !repo) setRepo(me.data.runner.repo);
-  }, [me.data, repo]);
+    const connected = me.data?.runner?.repo ?? "";
+    if (connected && !repoSeeded.current) {
+      setRepo(connected);
+      repoSeeded.current = true;
+    } else if (!connected) {
+      repoSeeded.current = false;
+    }
+  }, [me.data?.runner?.repo]);
 
   if (!me.data) return <Loader />;
   const m = me.data;

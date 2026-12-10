@@ -91,7 +91,7 @@ function AddReminderModal({ timezone, onClose }: { timezone: string; onClose: ()
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (title.trim()) add.mutate();
+          if (title.trim() && !add.isPending) add.mutate();
         }}
       >
         <Stack gap="sm">

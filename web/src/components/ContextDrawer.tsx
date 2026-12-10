@@ -1,4 +1,17 @@
-import { Alert, Anchor, Badge, Button, Divider, Drawer, Group, Loader, Paper, Stack, Text } from "@mantine/core";
+import {
+  Alert,
+  Anchor,
+  Badge,
+  Button,
+  Divider,
+  Drawer,
+  Group,
+  Loader,
+  Paper,
+  Stack,
+  Text,
+  UnstyledButton,
+} from "@mantine/core";
 import { IconExternalLink } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -63,10 +76,12 @@ export function ContextDrawer({
               {d.open_tasks.map((t) => (
                 <Paper
                   key={t.id}
+                  component="button"
+                  type="button"
                   p="xs"
                   radius="md"
                   className="wb-row"
-                  style={{ cursor: "pointer" }}
+                  style={{ cursor: "pointer", width: "100%", textAlign: "left" }}
                   onClick={() => openTask(t.id)}
                 >
                   <Stack gap={3}>
@@ -88,7 +103,7 @@ export function ContextDrawer({
                       {[
                         t.id,
                         t.requester ? `for ${t.requester}` : "",
-                        t.due_date ? `due ${day(t.due_date)}` : "",
+                        t.due_date ? `due ${day(t.due_date, timezone)}` : "",
                         t.reason,
                       ]
                         .filter(Boolean)
@@ -109,7 +124,7 @@ export function ContextDrawer({
                     {w.title}
                   </Text>
                   <Text size="xs" c="dimmed">
-                    {[w.who, w.due ? `promised ${day(w.due)}` : "", w.id].filter(Boolean).join(" · ")}
+                    {[w.who, w.due ? `promised ${day(w.due, timezone)}` : "", w.id].filter(Boolean).join(" · ")}
                   </Text>
                 </Paper>
               ))}
@@ -273,9 +288,11 @@ export function ContextDrawer({
               <Stack gap="xs">
                 <SectionHeader title="Recently completed (30d)" count={d.recently_closed_tasks.length} />
                 {d.recently_closed_tasks.map((t) => (
-                  <Text key={t.id} size="xs" c="dimmed" style={{ cursor: "pointer" }} onClick={() => openTask(t.id)}>
-                    ✓ {t.title} ({t.id})
-                  </Text>
+                  <UnstyledButton key={t.id} type="button" style={{ textAlign: "left" }} onClick={() => openTask(t.id)}>
+                    <Text size="xs" c="dimmed">
+                      ✓ {t.title} ({t.id})
+                    </Text>
+                  </UnstyledButton>
                 ))}
               </Stack>
             </>

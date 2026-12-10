@@ -152,11 +152,13 @@ export function CommandPalette({
                 {matches.notes.map((n) => (
                   <Paper
                     key={n.id}
+                    component="button"
+                    type="button"
                     px="sm"
                     py={8}
                     radius="md"
                     className="wb-row"
-                    style={{ cursor: "pointer" }}
+                    style={{ cursor: "pointer", width: "100%", textAlign: "left" }}
                     onClick={() => {
                       onClose();
                       navigate({ to: "/", search: { tab: "personal" } });
@@ -197,11 +199,13 @@ export function CommandPalette({
                 {matches.tasks.map((t) => (
                   <Paper
                     key={t.id}
+                    component="button"
+                    type="button"
                     px="sm"
                     py={8}
                     radius="md"
                     className="wb-row"
-                    style={{ cursor: "pointer" }}
+                    style={{ cursor: "pointer", width: "100%", textAlign: "left" }}
                     onClick={() => {
                       onClose();
                       navigate({ to: ".", search: (prev) => ({ ...prev, id: t.id }), resetScroll: false });

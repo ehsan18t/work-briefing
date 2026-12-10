@@ -66,8 +66,22 @@ function text(v: unknown, r: Rule, at: string): string {
   if (s.length > (r.max ?? 10_000)) throw new SettingsError(`${at} is longer than ${r.max} characters.`);
   if (s && r.format === "email" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s))
     throw new SettingsError(`${at} is not an email address.`);
-  if (s && r.format === "repo" && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s))
-    throw new SettingsError(`${at} must look like owner/repo.`);
+  if (s && r.format === "repo") {
+    const [owner, name, ...extra] = s.split("/");
+    if (
+      extra.length ||
+      !owner ||
+      !name ||
+      owner === "." ||
+      owner === ".." ||
+      name === "." ||
+      name === ".." ||
+      !/^[A-Za-z0-9_.-]+$/.test(owner) ||
+      !/^[A-Za-z0-9_.-]+$/.test(name)
+    ) {
+      throw new SettingsError(`${at} must look like owner/repo.`);
+    }
+  }
   if (s && r.format === "https" && !/^https:\/\/[^\s/]+(\/\S*)?$/.test(s))
     throw new SettingsError(`${at} must be an https:// address.`);
   if (s && r.format === "hhmm" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s))
@@ -120,14 +134,17 @@ type Model = {
   chunk: { input_tokens: number; output_tokens: number };
 };
 
+const BANNED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function models(v: unknown, at: string, dropUnknown = false): Record<string, Model> {
   if (!isObj(v) || Object.keys(v).length === 0) throw new SettingsError(`${at} must define at least one model.`);
   if (Object.keys(v).length > 20) throw new SettingsError(`${at} has more than 20 models.`);
-  const out: Record<string, Model> = {};
+  const entries: [string, Model][] = [];
   const big = { type: "integer", min: 1, max: 100_000_000 };
   for (const [name, raw] of Object.entries(v)) {
     const m = `${at}.${name}`;
-    if (!NAME.test(name)) throw new SettingsError(`${m}: model names use letters, digits, '-', '_' or '.'.`);
+    if (!NAME.test(name) || BANNED_KEYS.has(name))
+      throw new SettingsError(`${m}: model names use letters, digits, '-', '_' or '.'.`);
     if (!isObj(raw)) throw new SettingsError(`${m} must be a mapping.`);
     const unknown = Object.keys(raw).filter((k) => !["id", "thinking", "limits", "chunk"].includes(k));
     if (!dropUnknown && unknown.length)
@@ -153,27 +170,28 @@ function models(v: unknown, at: string, dropUnknown = false): Record<string, Mod
     };
     if (chk.input_tokens + chk.output_tokens > lim.tpm * 0.8)
       throw new SettingsError(`${m}.chunk: input_tokens + output_tokens must stay under 80% of limits.tpm.`);
-    out[name] = { id, thinking: thinking as Record<string, string>, limits: lim, chunk: chk };
+    entries.push([name, { id, thinking: thinking as Record<string, string>, limits: lim, chunk: chk }]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 function profiles(v: unknown, known: Record<string, Model>, at: string): Record<string, Record<string, string>> {
   if (!isObj(v) || Object.keys(v).length === 0) throw new SettingsError(`${at} must define at least one profile.`);
-  const out: Record<string, Record<string, string>> = {};
+  const entries: [string, Record<string, string>][] = [];
   for (const [name, raw] of Object.entries(v)) {
     const p = `${at}.${name}`;
-    if (!NAME.test(name)) throw new SettingsError(`${p}: profile names use letters, digits, '-', '_' or '.'.`);
+    if (!NAME.test(name) || BANNED_KEYS.has(name))
+      throw new SettingsError(`${p}: profile names use letters, digits, '-', '_' or '.'.`);
     if (!isObj(raw) || Object.keys(raw).sort().join() !== "briefing,transcript")
       throw new SettingsError(`${p} must name a model for transcript and briefing.`);
     for (const step of STEPS) {
       const model = raw[step];
-      if (typeof model !== "string" || !(model in known))
+      if (typeof model !== "string" || !Object.hasOwn(known, model))
         throw new SettingsError(`${p}.${step}: model '${String(model)}' is not defined.`);
     }
-    out[name] = { transcript: String(raw.transcript), briefing: String(raw.briefing) };
+    entries.push([name, { transcript: String(raw.transcript), briefing: String(raw.briefing) }]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 function walk(
@@ -185,13 +203,18 @@ function walk(
   const r = RULES[path];
   if (!r) {
     if (!isObj(defaults) || !isObj(v)) throw new SettingsError(`${path || "settings"} must be a mapping.`);
-    const unknown = Object.keys(v).filter((k) => !(k in defaults));
+    const unknown = Object.keys(v).filter((k) => !Object.hasOwn(defaults, k));
     if (!ctx.dropUnknown && unknown.length)
       throw new SettingsError(`Unknown setting(s): ${unknown.map((k) => (path ? `${path}.${k}` : k)).join(", ")}.`);
     const out: Record<string, unknown> = {};
     const order = Object.keys(defaults).sort((a, b) => Number(a !== "models") - Number(b !== "models"));
     for (const k of order) {
-      out[k] = walk(k in v ? v[k] : structuredClone(defaults[k]), defaults[k], path ? `${path}.${k}` : k, ctx);
+      out[k] = walk(
+        Object.hasOwn(v, k) ? v[k] : structuredClone(defaults[k]),
+        defaults[k],
+        path ? `${path}.${k}` : k,
+        ctx,
+      );
     }
     return Object.fromEntries(Object.keys(defaults).map((k) => [k, out[k]]));
   }
@@ -214,7 +237,7 @@ function walk(
       if (v.length > (r.max ?? 1000)) throw new SettingsError(`${path} has more than ${r.max} entries.`);
       const item = r.item ?? {};
       return v.map((x, i) => {
-        if (!isObj(x) || (!ctx.dropUnknown && Object.keys(x).some((k) => !(k in item))))
+        if (!isObj(x) || (!ctx.dropUnknown && Object.keys(x).some((k) => !Object.hasOwn(item, k))))
           throw new SettingsError(`${path}[${i}] must only have: ${Object.keys(item).join(", ")}.`);
         return Object.fromEntries(
           Object.entries(item).map(([k, rule]) => [k, itemField(x[k], rule, `${path}[${i}].${k}`)]),
@@ -233,7 +256,7 @@ function walk(
 
 export function validate(input: unknown, opts?: { dropUnknown?: boolean }): Settings {
   const clean = walk(input ?? {}, DEFAULTS, "", { models: {}, dropUnknown: opts?.dropUnknown === true }) as Settings;
-  if (!(clean.llm.profile in clean.llm.profiles))
+  if (!Object.hasOwn(clean.llm.profiles, clean.llm.profile))
     throw new SettingsError(`llm.profile: '${clean.llm.profile}' is not one of llm.profiles.`);
   return clean;
 }

@@ -329,12 +329,20 @@ def sync_structured(
             priority = row["priority"] if row.get("user_priority") else (w.priority or row["priority"])
             project = row["project"] if known.get("user_project") else w.project
             seen = max(row["last_activity"], w.seen)
-            conn.execute(
-                "UPDATE tasks SET title = ?, link = ?, project = ?, priority = ?, due_date = ?, waiting_on_me = ?, "
-                "refs_json = ?, facts_json = ?, last_activity = ?, status = ?, updated_at = ? WHERE id = ?",
-                (row["title"] if row["user_title"] else w.title, w.link, project, priority, due, waiting,
-                 json.dumps(w.refs), json.dumps(facts), seen, status, stamp, row["id"]),
+            new_title = row["title"] if row["user_title"] else w.title
+            changed = reopen or (
+                new_title, w.link, project, priority, due, waiting, w.refs, facts, seen, status,
+            ) != (
+                row["title"], row["link"], row["project"], row["priority"], row["due_date"],
+                row["waiting_on_me"], row["refs"], row["facts"], row["last_activity"], row["status"],
             )
+            if changed:
+                conn.execute(
+                    "UPDATE tasks SET title = ?, link = ?, project = ?, priority = ?, due_date = ?, waiting_on_me = ?, "
+                    "refs_json = ?, facts_json = ?, last_activity = ?, status = ?, updated_at = ? WHERE id = ?",
+                    (new_title, w.link, project, priority, due, waiting,
+                     json.dumps(w.refs), json.dumps(facts), seen, status, stamp, row["id"]),
+                )
             if reopen:
                 conn.execute(
                     "UPDATE tasks SET completed_at = NULL, closed_by = '', outcome = '' WHERE id = ?",

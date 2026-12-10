@@ -64,9 +64,12 @@ export function safeTruncateHtml(html: string, maxLen = 3900): string {
     len += add;
   }
   if (!out.length) {
-    // Strip tags, unescape entities, slice plain text, then escape once so entities are never split or doubled.
-    const plain = unescapeHtml(html.replace(/<[^>]*>/g, "")).slice(0, maxLen - 20);
-    return `${escHtml(plain)}\n...`;
+    // Strip tags, unescape entities, escape once, then slice to maxLen and trim any cut entity.
+    const plain = unescapeHtml(html.replace(/<[^>]*>/g, ""));
+    const escaped = escHtml(plain)
+      .slice(0, Math.max(0, maxLen - 4))
+      .replace(/&[a-z#0-9]*$/i, "");
+    return `${escaped}\n...`;
   }
   return `${out.join("\n")}\n...`;
 }
@@ -81,7 +84,9 @@ async function tgCall(env: Env, method: string, payload: Record<string, unknown>
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
-    throw new HttpError(502, "telegram_error", String(data.description ?? `Telegram HTTP ${res.status}`));
+    throw new HttpError(502, "telegram_error", String(data.description ?? `Telegram HTTP ${res.status}`), {
+      telegram_status: res.status,
+    });
   }
   return data;
 }
@@ -935,9 +940,11 @@ async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: u
     }
     await sendTelegram(env, chatId, `✓ ${escHtml(answerText)}`).catch(() => undefined);
   } catch (err) {
+    console.error("telegram callback error", err instanceof Error ? err.message : "unknown");
+    const safeMsg = err instanceof HttpError ? err.message.slice(0, 160) : "Action failed. Please try again.";
     await tgCall(env, "answerCallbackQuery", {
       callback_query_id: cbId,
-      text: err instanceof Error ? err.message.slice(0, 160) : "Action failed",
+      text: safeMsg,
       show_alert: true,
     }).catch(() => undefined);
   }

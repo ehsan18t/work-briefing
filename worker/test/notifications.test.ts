@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type CalendarPayload, diffCalendarEvent } from "../src/calendar_sync.ts";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
-import { cookies } from "../src/http.ts";
+import { body, cookies, HttpError } from "../src/http.ts";
 import { migrations } from "../src/migrations.gen.ts";
 import { inQuietHours, isWeekdayDay, matchScheduledTime } from "../src/notify.ts";
 import { addPersonalNote, editPersonalNote, listPersonalNotes } from "../src/personal_notes.ts";
@@ -288,8 +288,35 @@ test("Round 4 hardening: safeTruncateHtml single-line entities, midnight-wrap we
   // Single gigantic HTML line containing &amp; must not double-escape into &amp;amp;
   const singleLine = `<b>${"Alpha &amp; Beta ".repeat(40)}</b>`;
   const cut = safeTruncateHtml(singleLine, 120);
+  assert.ok(cut.length <= 120);
   assert.ok(!cut.includes("&amp;amp;"));
   assert.ok(cut.includes("&amp;"));
+  const allAmps = `<b>${"&amp;".repeat(1000)}</b>`;
+  const cutAmps = safeTruncateHtml(allAmps, 3900);
+  assert.ok(cutAmps.length <= 3900);
+  assert.ok(!/&[a-z#0-9]*\n\.\.\.$/.test(cutAmps));
+
+  // settings.ts rejects prototype-key lookups and dot-dot repo path segments
+  assert.throws(() => validate({ llm: { profile: "toString" } }), /not one of llm\.profiles/);
+  assert.throws(
+    () => validate({ llm: { profiles: { test: { transcript: "toString", briefing: "constructor" } } } }),
+    /is not defined/,
+  );
+  assert.throws(() => validate({ github: { repos: [{ repo: "../users", project: "" }] } }), /owner\/repo/);
+  assert.throws(() => validate({ github: { repos: [{ repo: "owner/..", project: "" }] } }), /owner\/repo/);
+
+  // http.body() rejects non-object JSON payloads with HTTP 400 instead of returning null/array
+  for (const raw of ["null", "[]", '"hello"', "42"]) {
+    const r = new Request("https://example.test/api/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: raw,
+    });
+    await assert.rejects(
+      () => body(r),
+      (err: unknown) => err instanceof HttpError && err.status === 400 && err.code === "bad_request",
+    );
+  }
 
   // Midnight-wrap weekday check: 2026-12-13 is Sunday, 2026-12-14 is Monday, 2026-12-11 is Friday, 2026-12-12 is Saturday
   const sunWrap = matchScheduledTime("00:00", "23:59", "2026-12-14");

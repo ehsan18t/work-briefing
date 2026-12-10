@@ -35,7 +35,9 @@ const COUNT_LABEL: Record<string, string> = {
 export function RunPage() {
   const { runId } = route.useParams();
   const qc = useQueryClient();
-  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
+  const tz =
+    qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
+    qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
   const q = useQuery({
     queryKey: ["run", runId],
     queryFn: () => api.run(runId),

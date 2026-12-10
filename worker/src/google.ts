@@ -224,7 +224,7 @@ export async function options(env: Env, ws: Db, user: User, kind: string, q: str
     let page = "";
     for (let i = 0; i < 5; i++) {
       const data = await gget(
-        `https://chat.googleapis.com/v1/spaces?pageSize=1000&filter=${encodeURIComponent('spaceType = "SPACE" OR spaceType = "GROUP_CHAT"')}${page ? `&pageToken=${page}` : ""}`,
+        `https://chat.googleapis.com/v1/spaces?pageSize=1000&filter=${encodeURIComponent('spaceType = "SPACE" OR spaceType = "GROUP_CHAT"')}${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`,
         token,
       );
       for (const s of (data.spaces as Record<string, unknown>[]) ?? []) {

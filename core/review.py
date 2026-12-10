@@ -119,7 +119,9 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         "today": localtime.local_weekday_minute(utc_now_iso()),
         "calendar": calendar_lines(db),
         "other_open_tasks": [
-            {"id": t["id"], "title": t["title"]} for t in db.get_active_tasks() if t["source_id"]
+            {"id": t["id"], "title": t["title"]}
+            for t in db.get_active_tasks()
+            if t["source_id"] and (t.get("scope") or "work") != "personal"
         ],
     }
     out: list[tuple[str, dict[str, Any]]] = []
@@ -266,12 +268,19 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
                 closed.add(item_id)
                 notes = f"{notes}\n[{localtime.today()}] [reviewed] {outcome}".strip()
                 log.append(f"{item_id} closed ({verdict}: {outcome}): {t['title']}")
-            conn.execute(
-                "UPDATE tasks SET status = ?, outcome = ?, notes = ?, due_date = ?, due_quote = ?, impact = ?, "
-                "waiting_on_me = ?, facts_json = ?, completed_at = ?, closed_by = ?, updated_at = ? WHERE id = ?",
-                (status, outcome, notes, due, quote, impact, waiting, json.dumps(facts),
-                 now if item_id in closed else None, "source" if item_id in closed else "", now, item_id),
+            changed = item_id in closed or (
+                status, outcome, notes, due, quote, impact, waiting, facts,
+            ) != (
+                t["status"], t["outcome"], t["notes"], t["due_date"], t["due_quote"],
+                t["impact"], t["waiting_on_me"], t["facts"],
             )
+            if changed:
+                conn.execute(
+                    "UPDATE tasks SET status = ?, outcome = ?, notes = ?, due_date = ?, due_quote = ?, impact = ?, "
+                    "waiting_on_me = ?, facts_json = ?, completed_at = ?, closed_by = ?, updated_at = ? WHERE id = ?",
+                    (status, outcome, notes, due, quote, impact, waiting, json.dumps(facts),
+                     now if item_id in closed else None, "source" if item_id in closed else "", now, item_id),
+                )
         if log:
             db.log_undo_point(conn, "review", backup, {"changes": len(log)})
     if not log:

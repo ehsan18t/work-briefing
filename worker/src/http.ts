@@ -33,11 +33,16 @@ export async function body<T>(req: Request): Promise<T> {
   if (!type.includes("application/json")) throw new HttpError(415, "bad_request", "Send JSON.");
   const text = await req.text();
   if (text.length > 256_000) throw new HttpError(413, "too_large", "The request is too large.");
+  let parsed: unknown;
   try {
-    return JSON.parse(text || "{}") as T;
+    parsed = JSON.parse(text || "{}");
   } catch {
     throw new HttpError(400, "bad_request", "The request body is not valid JSON.");
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new HttpError(400, "bad_request", "The request body must be a JSON object.");
+  }
+  return parsed as T;
 }
 
 export function cookies(req: Request): Map<string, string> {

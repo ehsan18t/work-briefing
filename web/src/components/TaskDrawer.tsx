@@ -139,7 +139,9 @@ function TaskChecklist({ task }: { task: TaskView }) {
 
 function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
   const qc = useQueryClient();
-  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
+  const tz =
+    qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
+    qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
   const form = useForm<Draft>({ initialValues: draftOf(task, tz) });
   const [conflict, setConflict] = useState<TaskView | null>(null);
   const [base, setBase] = useState(task);
@@ -176,6 +178,7 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["task", task.id] });
+      qc.invalidateQueries({ queryKey: ["context"] });
       onDone();
     },
     onError: (err: Error) => {
@@ -193,7 +196,12 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
         <Title order={2} className="wb-drawer-title" mb="md" tabIndex={-1} ref={heading}>
           Edit task
         </Title>
-        <form id="task-edit-form" onSubmit={form.onSubmit(() => save.mutate(base.revision))}>
+        <form
+          id="task-edit-form"
+          onSubmit={form.onSubmit(() => {
+            if (!save.isPending) save.mutate(base.revision);
+          })}
+        >
           <Stack gap="sm">
             {conflict && (
               <Alert color="yellow" title="This task changed elsewhere">
@@ -210,9 +218,10 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
                     size="xs"
                     variant="default"
                     onClick={() => {
+                      const latest = draftOf(conflict, tz);
                       setBase(conflict);
-                      form.setValues(draftOf(conflict));
-                      form.resetDirty(draftOf(conflict));
+                      form.setValues(latest);
+                      form.resetDirty(latest);
                       setConflict(null);
                     }}
                   >
@@ -314,7 +323,9 @@ function TaskReadView({
 }) {
   const { task } = d;
   const qc = useQueryClient();
-  const tz = qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone;
+  const tz =
+    qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
+    qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
   const { status } = useTaskActions();
   const closed = task.status === "completed" || task.status === "cancelled";
   const fields = [

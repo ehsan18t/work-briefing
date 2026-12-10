@@ -295,12 +295,14 @@ export async function getMeetingAlertContext(
 
   const minHits = terms.length <= 1 ? 1 : Math.ceil(terms.length * 0.5);
   const open_tasks = taskRows
-    .map((r) => ({
-      id: str(r.id),
-      title: str(r.title),
-      hay: `${str(r.id)} ${str(r.title)} ${str(r.project)} ${str(r.requester)} ${str(r.waiting_on_me)} ${str(r.notes)} ${str(r.source_id)}`,
-    }))
-    .filter((t) => matchScore(t.hay, terms) >= minHits)
+    .map((r) => {
+      const id = str(r.id);
+      const title = str(r.title);
+      const hay = `${id} ${title} ${str(r.project)} ${str(r.requester)} ${str(r.waiting_on_me)} ${str(r.notes)} ${str(r.source_id)}`;
+      return { id, title, totalHits: matchScore(hay, terms), titleHits: matchScore(title, terms) };
+    })
+    .filter((t) => t.totalHits >= minHits)
+    .sort((a, b) => b.totalHits - a.totalHits || b.titleHits - a.titleHits)
     .slice(0, 4)
     .map(({ id, title }) => ({ id, title }));
 

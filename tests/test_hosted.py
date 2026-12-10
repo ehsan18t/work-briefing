@@ -1472,3 +1472,38 @@ class ProjectBindings(unittest.TestCase):
         self.assertEqual(ranking.due_day("2026-12-10T22:00"), "2026-12-10")
         self.assertNotIn("\u2014", prompts.BRIEFING_RULES)
         self.assertNotIn("\u2013", prompts.BRIEFING_RULES)
+
+    def test_sync_structured_skips_noop_updates_and_preserves_revision(self):
+        from core import structured
+        from core.db import WorkspaceDB
+
+        tmp = Path(tempfile.mkdtemp())
+        db = WorkspaceDB(tmp / "ws.db", tmp / "backups")
+        db.upsert_raw_item(
+            source_type="jira",
+            source_key="jira:PRJ-101",
+            container="PRJ",
+            item_timestamp="2026-12-10T09:00:00Z",
+            payload={
+                "key": "PRJ-101",
+                "project": "PRJ",
+                "summary": "Fix auth race",
+                "status": "In Progress",
+                "status_category": "In Progress",
+                "priority": "High",
+                "mine": True,
+                "url": "https://example.atlassian.net/browse/PRJ-101",
+                "updated": "2026-12-10T09:00:00Z",
+            },
+            modified_token="h1",
+        )
+        cfg = {"user": {"email": "jordan@example.com", "timezone": "UTC"}, "projects": [], "jira": {"enabled": True}}
+        structured.sync_structured(db, cfg, {"jira"})
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET updated_at = '2026-12-01T00:00:00Z' WHERE source_id = 'jira:PRJ-101'")
+            before = dict(conn.execute("SELECT * FROM tasks WHERE source_id = 'jira:PRJ-101'").fetchone())
+        # Running sync_structured again with unchanged data must NOT rewrite updated_at.
+        structured.sync_structured(db, cfg, {"jira"})
+        with db.connect() as conn:
+            after = dict(conn.execute("SELECT * FROM tasks WHERE source_id = 'jira:PRJ-101'").fetchone())
+        self.assertEqual(after["updated_at"], before["updated_at"])

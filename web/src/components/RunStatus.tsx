@@ -107,6 +107,10 @@ export function RunStatus({
   loading: boolean;
   error: Error | null;
 }) {
+  const qc = useQueryClient();
+  const tz =
+    qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
+    qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
   const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
   return (
     <section className="wb-refresh-status-block">
@@ -125,7 +129,7 @@ export function RunStatus({
               </Text>
             </Group>
             <Text size="xs" c="dimmed" className="wb-tabular">
-              {active ? `Started ${when(latest.created_at)}` : when(latest.finished_at || latest.created_at)}
+              {active ? `Started ${when(latest.created_at, tz)}` : when(latest.finished_at || latest.created_at, tz)}
               {latest.debug ? " · Debug" : ""}
               {latest.backfill_days ? ` · ${latest.backfill_days}-day backfill` : ""}
             </Text>

@@ -3,6 +3,7 @@
 
 import { type Db, type Stmt, str } from "./db.ts";
 import { accessToken } from "./google.ts";
+import { HttpError } from "./http.ts";
 import { parseIso } from "./ranking.ts";
 import { formatLocalTime, localDateTimeToUtcIso, localParts } from "./reminders.ts";
 import type { Settings } from "./settings.ts";
@@ -23,6 +24,14 @@ export function budgetLeft(budget?: SubrequestBudget): number {
 
 export function spendBudget(budget?: SubrequestBudget, cost = 1): void {
   if (budget) budget.used += cost;
+}
+
+function isTransientTelegramError(err: unknown): boolean {
+  if (err instanceof HttpError) {
+    const st = err.body?.telegram_status;
+    if (typeof st === "number" && st >= 400 && st < 500 && st !== 429) return false;
+  }
+  return true;
 }
 
 function normStamp(iso: string): string {
@@ -264,6 +273,7 @@ export async function notifyCalendarChange(
   payload: CalendarPayload,
   change: CalendarChange,
   nowMs: number,
+  budget?: SubrequestBudget,
 ): Promise<void> {
   const tz = settings.user.timezone;
   const cfg = settings.notifications;
@@ -280,6 +290,7 @@ export async function notifyCalendarChange(
         ? normStamp(change.oldStart)
         : normStamp(change.start);
   const dedupKey = `calchange:${sourceKey}:${change.kind}:${stamp}`;
+  spendBudget(budget, 1);
   const claimed = await ws.all(
     "INSERT OR IGNORE INTO notification_log (dedup_key, sent_at) VALUES (?, ?) RETURNING dedup_key",
     [dedupKey, now()],
@@ -311,10 +322,14 @@ export async function notifyCalendarChange(
       `<b>New meeting added:</b> ${escHtml(payload.title)}\n` + `<i>${escHtml(formatLocalTime(change.start, tz))}</i>`;
   }
   try {
+    spendBudget(budget, 1);
     await sendTelegram(env, chatId, html, buttons);
   } catch (err) {
-    // Release dedup key so the next sync can retry on transient Telegram failures.
-    await ws.run("DELETE FROM notification_log WHERE dedup_key = ?", [dedupKey]).catch(() => undefined);
+    // Release dedup key only on transient Telegram failures so permanent 4xx errors never loop forever.
+    if (isTransientTelegramError(err)) {
+      spendBudget(budget, 1);
+      await ws.run("DELETE FROM notification_log WHERE dedup_key = ?", [dedupKey]).catch(() => undefined);
+    }
     throw err;
   }
 }
@@ -519,28 +534,38 @@ export async function syncCalendarLive(
 
   // Send individual change alerts BEFORE committing their raw_items upsert: if Telegram transiently fails,
   // leaving the previous raw_items row intact lets the next 5-minute sync naturally re-detect and retry it.
+  // Permanent 4xx errors (e.g., user blocked bot) still commit raw_items so Web UI & MCP never stay stale.
   for (const a of toNotify) {
-    if (budgetLeft(budget) < 3) {
+    if (budgetLeft(budget) < 4) {
       deferredKeys.add(a.sourceKey);
       continue;
     }
     try {
-      spendBudget(budget, 2);
-      await notifyCalendarChange(ws, env, chatId, settings, a.sourceKey, a.payload, a.change, nowMs);
-    } catch {
-      deferredKeys.add(a.sourceKey);
+      await notifyCalendarChange(ws, env, chatId, settings, a.sourceKey, a.payload, a.change, nowMs, budget);
+    } catch (err) {
+      if (isTransientTelegramError(err)) deferredKeys.add(a.sourceKey);
     }
   }
-  if (deliverable.length > 4 && budgetLeft(budget) >= 2) {
+  if (deliverable.length > 4) {
     const extra = deliverable.slice(4);
-    const summary =
-      `<b>+${extra.length} more calendar updates:</b>\n` +
-      extra
-        .slice(0, 10)
-        .map((a) => `• ${escHtml(a.payload.title)} (${a.change.kind})`)
-        .join("\n");
-    spendBudget(budget, 1);
-    await sendTelegram(env, chatId, summary).catch(() => undefined);
+    if (budgetLeft(budget) < 2) {
+      for (const a of extra) deferredKeys.add(a.sourceKey);
+    } else {
+      const summary =
+        `<b>+${extra.length} more calendar updates:</b>\n` +
+        extra
+          .slice(0, 10)
+          .map((a) => `• ${escHtml(a.payload.title)} (${a.change.kind})`)
+          .join("\n");
+      spendBudget(budget, 1);
+      try {
+        await sendTelegram(env, chatId, summary);
+      } catch (err) {
+        if (isTransientTelegramError(err)) {
+          for (const a of extra) deferredKeys.add(a.sourceKey);
+        }
+      }
+    }
   }
 
   // Batch all committed raw_items upserts into one Turso HTTP subrequest (excluding deferred retryable alerts).
@@ -577,7 +602,8 @@ export async function verifyCalendarEventLive(
   if (!match?.[1] || !match[2]) return { stillValid: true, payload: fallback };
   const [, calId, eventId] = match;
 
-  if (budgetLeft(budget) < 3) return { stillValid: true, payload: fallback };
+  const minBudget = tokenCache.token ? 4 : 6;
+  if (budgetLeft(budget) < minBudget) return { stillValid: true, payload: fallback };
   const token = await resolveCalendarToken(env, ws, user, tokenCache, budget);
   if (!token) return { stillValid: true, payload: fallback };
 
@@ -603,8 +629,7 @@ export async function verifyCalendarEventLive(
       if (canAlert && budgetLeft(budget) >= 2) {
         const diff = diffCalendarEvent(cached, cancelled, nowMs, true);
         if (diff) {
-          spendBudget(budget, 2);
-          await notifyCalendarChange(ws, env, chatId, settings, sourceKey, cancelled, diff, nowMs).catch(
+          await notifyCalendarChange(ws, env, chatId, settings, sourceKey, cancelled, diff, nowMs, budget).catch(
             () => undefined,
           );
         }
@@ -629,8 +654,9 @@ export async function verifyCalendarEventLive(
       if (canAlert && budgetLeft(budget) >= 2) {
         const diff = diffCalendarEvent(cached, fresh, nowMs, true);
         if (diff) {
-          spendBudget(budget, 2);
-          await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, nowMs).catch(() => undefined);
+          await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, nowMs, budget).catch(
+            () => undefined,
+          );
         }
       }
     }

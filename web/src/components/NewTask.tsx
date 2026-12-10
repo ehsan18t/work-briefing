@@ -52,6 +52,7 @@ export function NewTask() {
       close();
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["context"] });
     },
     onError: (err: Error) =>
       notifications.show({ color: "red", title: "Task could not be added", message: err.message }),

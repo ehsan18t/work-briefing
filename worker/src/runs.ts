@@ -1,6 +1,7 @@
 // Refresh runs: request, dispatch to the user's runner repository, status, and the cron schedule.
 
 import type { Runner, RunView } from "../../shared/types.ts";
+import { budgetLeft, type SubrequestBudget, spendBudget } from "./calendar_sync.ts";
 import { open, seal } from "./crypto.ts";
 import { type Db, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
@@ -41,9 +42,16 @@ export async function runner(env: Env, user: User): Promise<Runner | null> {
     : null;
 }
 
+function isValidRepo(repo: string): boolean {
+  const [owner, name, ...extra] = repo.split("/");
+  if (extra.length || !owner || !name) return false;
+  if (owner === "." || owner === ".." || name === "." || name === "..") return false;
+  return /^[A-Za-z0-9_.-]+$/.test(owner) && /^[A-Za-z0-9_.-]+$/.test(name);
+}
+
 /** Tests the dispatch token by reading the repository and its refresh workflow, then stores it sealed. */
 export async function connectRunner(env: Env, user: User, repo: string, token: string): Promise<Runner> {
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new HttpError(422, "invalid", "Use owner/repo.");
+  if (!isValidRepo(repo)) throw new HttpError(422, "invalid", "Use owner/repo.");
   if (!token || token.length > 400) throw new HttpError(422, "invalid", "Paste the dispatch token.");
   const repoRes = await fetch(`${GH}/repos/${repo}`, { headers: gh(token) });
   if (!repoRes.ok)
@@ -135,11 +143,6 @@ function expireStmts(t = Date.now()): Stmt[] {
   ];
 }
 
-/** Marks runs that stopped responding, or never started, as failed. */
-async function expire(ws: Db): Promise<void> {
-  await ws.many(expireStmts());
-}
-
 /** Returns the active run, or queues and dispatches a new one. Repeat requests return the same ID. */
 export async function requestRun(
   env: Env,
@@ -147,27 +150,47 @@ export async function requestRun(
   trigger: "web" | "bot" | "schedule",
   debug = false,
   backfillDays = 0,
+  budget?: SubrequestBudget,
 ): Promise<{ run: RunView; created: boolean }> {
   const ws = workspace(env, user);
-  await expire(ws);
   const marks = ACTIVE.map(() => "?").join(", ");
   const id = crypto.randomUUID();
-  // Insert only when no run is active, in one statement, so two requests cannot both start one.
-  await ws.run(
-    `INSERT INTO runs(id, trigger, state, debug, created_at, backfill_days)
-     SELECT ?, ?, 'queued', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks}))`,
-    [id, trigger, debug ? 1 : 0, now(), Math.max(0, Math.min(Math.trunc(backfillDays), 90)), ...ACTIVE],
-  );
-  const active = await ws.one(`SELECT * FROM runs WHERE state IN (${marks}) ORDER BY created_at LIMIT 1`, ACTIVE);
+  // Batch expire + conditional insert + active read into ONE Turso subrequest.
+  spendBudget(budget, 1);
+  const results = await ws.many([
+    ...expireStmts(),
+    {
+      sql: `INSERT INTO runs(id, trigger, state, debug, created_at, backfill_days)
+            SELECT ?, ?, 'queued', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks}))`,
+      args: [id, trigger, debug ? 1 : 0, now(), Math.max(0, Math.min(Math.trunc(backfillDays), 90)), ...ACTIVE],
+    },
+    {
+      sql: `SELECT * FROM runs WHERE state IN (${marks}) ORDER BY created_at LIMIT 1`,
+      args: ACTIVE,
+    },
+  ]);
+  const active = results[results.length - 1]?.[0];
   if (!active) throw new HttpError(500, "internal", "The run could not be queued.");
   const created = str(active.id) === id;
-  if (created || str(active.state) === "queued") await dispatch(env, user, ws, str(active.id), num(active.debug) === 1);
+  if (created || str(active.state) === "queued") {
+    await dispatch(env, user, ws, str(active.id), num(active.debug) === 1, budget);
+  }
+  spendBudget(budget, 1);
   return { run: await getRun(ws, str(active.id)), created };
 }
 
-export async function dispatch(env: Env, user: User, ws: Db, runId: string, debug: boolean): Promise<void> {
+export async function dispatch(
+  env: Env,
+  user: User,
+  ws: Db,
+  runId: string,
+  debug: boolean,
+  budget?: SubrequestBudget,
+): Promise<void> {
+  spendBudget(budget, 1);
   const row = await control(env).one("SELECT * FROM runners WHERE user_id = ?", [user.id]);
   if (!row) {
+    spendBudget(budget, 1);
     await ws.run("UPDATE runs SET problem = ? WHERE id = ? AND state = 'queued'", [
       "Connect your runner repository in Settings, or run refresh.yml from GitHub.",
       runId,
@@ -179,9 +202,11 @@ export async function dispatch(env: Env, user: User, ws: Db, runId: string, debu
   try {
     token = await open(env.APP_KEY, `dispatch:${user.id}`, str(row.token_enc));
   } catch {
+    spendBudget(budget, 1);
     await markRunner(env, user, "reconnect");
     return;
   }
+  spendBudget(budget, 1);
   const res = await fetch(`${GH}/repos/${repo}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: "POST",
     headers: { ...gh(token), "Content-Type": "application/json" },
@@ -199,19 +224,27 @@ export async function dispatch(env: Env, user: User, ws: Db, runId: string, debu
       ghId = data.workflow_run_id ? String(data.workflow_run_id) : null;
       url = data.html_url ?? (ghId ? `https://github.com/${repo}/actions/runs/${ghId}` : null);
     }
+    spendBudget(budget, 1);
     await ws.run(
       "UPDATE runs SET state = 'dispatched', dispatched_at = ?, problem = '', gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) WHERE id = ? AND state = 'queued'",
       [now(), ghId, url, runId],
     );
-    if (str(row.status) !== "ok") await markRunner(env, user, "ok");
+    if (str(row.status) !== "ok") {
+      spendBudget(budget, 1);
+      await markRunner(env, user, "ok");
+    }
     return;
   }
   const problem =
     res.status === 401 || res.status === 403 || res.status === 404
       ? "Reconnect your runner repository: GitHub refused the dispatch token."
       : `GitHub did not accept the refresh (HTTP ${res.status}). It will be retried.`;
+  spendBudget(budget, 1);
   await ws.run("UPDATE runs SET problem = ? WHERE id = ? AND state = 'queued'", [problem, runId]);
-  if (res.status === 401 || res.status === 403 || res.status === 404) await markRunner(env, user, "reconnect");
+  if (res.status === 401 || res.status === 403 || res.status === 404) {
+    spendBudget(budget, 1);
+    await markRunner(env, user, "reconnect");
+  }
 }
 
 /**
@@ -255,26 +288,54 @@ export async function scheduled(
   prefetchedUsers?: User[],
   settingsCache?: Map<string, { settings: import("./settings.ts").Settings; version: number }>,
   runnerUserIds?: Set<string>,
+  budget?: SubrequestBudget,
 ): Promise<void> {
-  const users = prefetchedUsers ?? (await control(env).all("SELECT * FROM users")).map(toUser);
-  for (const user of users) {
+  const users =
+    prefetchedUsers ??
+    (() => {
+      spendBudget(budget, 1);
+      return control(env).all("SELECT * FROM users");
+    })().then((rows) => rows.map(toUser));
+  const list = await users;
+  for (const user of list) {
+    if (budgetLeft(budget) < 2) break;
     try {
       const ws = workspace(env, user);
       // Batch expire + queued-run lookup into one Turso subrequest using the exact same rules as expire().
+      spendBudget(budget, 1);
       const [, , , queuedRows = []] = await ws.many([
         ...expireStmts(),
         { sql: "SELECT id, debug FROM runs WHERE state = 'queued' ORDER BY created_at LIMIT 1" },
       ]);
       const queued = queuedRows[0];
-      if (queued) await dispatch(env, user, ws, str(queued.id), num(queued.debug) === 1);
-      const hasRunner = runnerUserIds ? runnerUserIds.has(user.id) : Boolean(await runner(env, user));
+      if (queued && budgetLeft(budget) >= 4) {
+        await dispatch(env, user, ws, str(queued.id), num(queued.debug) === 1, budget);
+      }
+      const hasRunner = runnerUserIds
+        ? runnerUserIds.has(user.id)
+        : Boolean(
+            await (() => {
+              spendBudget(budget, 1);
+              return runner(env, user);
+            })(),
+          );
       if (!hasRunner) continue;
-      const { settings, version } = settingsCache?.get(user.id) ?? (await loadSettings(ws));
+      let loaded = settingsCache?.get(user.id);
+      if (!loaded) {
+        if (budgetLeft(budget) < 2) continue;
+        spendBudget(budget, 1);
+        const fresh = await loadSettings(ws);
+        loaded = { settings: fresh.settings, version: fresh.version };
+      }
+      const { settings, version } = loaded;
       if (!version) continue;
       const tz = settings.user.timezone;
       const day = dayIn(Date.now(), tz);
       if (user.last_scheduled_day === day || hourIn(Date.now(), tz) < settings.user.morning_hour) continue;
-      await requestRun(env, user, "schedule");
+      // Reserve full budget for requestRun + last_scheduled_day update so a morning run is never dispatched twice.
+      if (budgetLeft(budget) < 7) continue;
+      await requestRun(env, user, "schedule", false, 0, budget);
+      spendBudget(budget, 1);
       await control(env).run("UPDATE users SET last_scheduled_day = ? WHERE id = ?", [day, user.id]);
     } catch (err) {
       console.error("schedule failed for a user", err instanceof Error ? err.name : "unknown");
