@@ -1,6 +1,7 @@
 // 1-minute notification scheduler: meeting alerts (always fire, even outside work hours),
 // custom timed reminders (always fire), and morning / midday / end-of-day digests.
 
+import { type CalendarPayload, verifyCalendarEventLive } from "./calendar_sync.ts";
 import { getContext } from "./context.ts";
 import { type Db, str } from "./db.ts";
 import { parseIso } from "./ranking.ts";
@@ -8,7 +9,7 @@ import { formatLocalTime, localParts, reminderView } from "./reminders.ts";
 import type { Settings } from "./settings.ts";
 import { brief, loadSettings } from "./tasks.ts";
 import { escHtml, formatTodayBriefHtml, type InlineButton, sendTelegram } from "./telegram.ts";
-import { control, now, toUser, workspace } from "./users.ts";
+import { control, now, toUser, type User, workspace } from "./users.ts";
 
 const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "focusTime"]);
 
@@ -84,6 +85,7 @@ async function processDueReminders(ws: Db, env: Env, chatId: string, tz: string,
 async function processMeetingReminders(
   ws: Db,
   env: Env,
+  user: User,
   chatId: string,
   settings: Settings,
   nowMs: number,
@@ -106,6 +108,7 @@ async function processMeetingReminders(
 
   const tz = settings.user.timezone;
   const firstOffset = offsets[0];
+  const tokenCache: { token?: string; failed?: boolean } = {};
 
   for (const row of events) {
     let p: Record<string, unknown> = {};
@@ -137,19 +140,35 @@ async function processMeetingReminders(
       if (nextSmaller !== undefined && minsLeft <= nextSmaller) continue;
 
       const dedupKey = `meeting:${sourceKey}:${start}:${offset}`;
+      // Verify live against Google Calendar right before alerting so last-second reschedules/cancellations never false-fire.
+      const verified = await verifyCalendarEventLive(
+        env,
+        ws,
+        user,
+        settings,
+        sourceKey,
+        p as Partial<CalendarPayload>,
+        tokenCache,
+        nowMs,
+      );
+      if (!verified.stillValid) break;
+
       if (!(await claimDedup(ws, dedupKey))) continue;
 
+      const liveTitle = verified.payload.title || title;
+      const liveMeet = verified.payload.meet_link || meetLink;
+      const liveCal = verified.payload.link || calLink;
       const isFirst = offset === firstOffset;
       const startLabel = formatLocalTime(start, tz);
       const lines: string[] = [
         isFirst
-          ? `<b>Meeting in ${offset} min:</b> ${escHtml(title)}`
-          : `<b>Starting in ${offset} min:</b> ${escHtml(title)}`,
+          ? `<b>Meeting in ${offset} min:</b> ${escHtml(liveTitle)}`
+          : `<b>Starting in ${offset} min:</b> ${escHtml(liveTitle)}`,
         `<i>${escHtml(startLabel)}</i>`,
       ];
 
       if (isFirst && cfg.meeting_context_on_first) {
-        const cleanQuery = title
+        const cleanQuery = liveTitle
           .replace(/[^\p{L}\p{N}\s-]/gu, " ")
           .replace(/\s+/g, " ")
           .trim();
@@ -183,8 +202,8 @@ async function processMeetingReminders(
 
       const buttons: InlineButton[][] = [];
       const rowBtns: InlineButton[] = [];
-      if (meetLink) rowBtns.push({ text: "Join Google Meet", url: meetLink });
-      if (calLink) rowBtns.push({ text: "Calendar", url: calLink });
+      if (liveMeet) rowBtns.push({ text: "Join Google Meet", url: liveMeet });
+      if (liveCal) rowBtns.push({ text: "Calendar", url: liveCal });
       if (rowBtns.length) buttons.push(rowBtns);
 
       await sendTelegram(env, chatId, lines.join("\n"), buttons);
@@ -280,7 +299,7 @@ export async function tickNotifications(env: Env, nowMs = Date.now()): Promise<v
       await processDueReminders(ws, env, chatId, tz, nowIso);
 
       // 2. Meeting reminders ALWAYS fire (even outside work hours / quiet hours).
-      await processMeetingReminders(ws, env, chatId, settings, nowMs);
+      await processMeetingReminders(ws, env, user, chatId, settings, nowMs);
 
       // 3. Digests & nudges respect quiet hours and weekday settings.
       if (!quiet) {

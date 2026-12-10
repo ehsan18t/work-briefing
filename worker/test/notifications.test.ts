@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { type CalendarPayload, diffCalendarEvent } from "../src/calendar_sync.ts";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import { migrations } from "../src/migrations.gen.ts";
 import { inQuietHours } from "../src/notify.ts";
@@ -111,4 +112,46 @@ test("reminders support add, snooze, recurring completion, and delete", async ()
   assert.equal((await listReminders(db)).length, 1);
   await deleteReminder(db, r.id);
   assert.equal((await listReminders(db)).length, 0);
+});
+
+test("diffCalendarEvent detects rescheduled, cancelled, and new upcoming meetings accurately", () => {
+  const nowMs = Date.parse("2026-12-10T08:00:00Z");
+  const base: CalendarPayload = {
+    title: "ENS standup",
+    status: "confirmed",
+    start: "2026-12-10T09:30:00Z",
+    end: "2026-12-10T10:00:00Z",
+    my_rsvp: "accepted",
+    organizer: "Yamin",
+    link: "",
+    meet_link: "https://meet.google.com/abc",
+    event_type: "default",
+    has_call: true,
+  };
+
+  // Unchanged
+  assert.equal(diffCalendarEvent(base, { ...base }, nowMs, true), null);
+
+  // Rescheduled
+  const moved = diffCalendarEvent(base, { ...base, start: "2026-12-10T11:00:00Z" }, nowMs, true);
+  assert.deepEqual(moved, {
+    kind: "rescheduled",
+    oldStart: "2026-12-10T09:30:00Z",
+    newStart: "2026-12-10T11:00:00Z",
+  });
+
+  // Cancelled
+  const cancelled = diffCalendarEvent(base, { ...base, status: "cancelled" }, nowMs, true);
+  assert.deepEqual(cancelled, { kind: "cancelled", oldStart: "2026-12-10T09:30:00Z" });
+
+  // Newly added today
+  const added = diffCalendarEvent(null, base, nowMs, true);
+  assert.deepEqual(added, { kind: "new", start: "2026-12-10T09:30:00Z" });
+
+  // Brand new empty DB does not spam
+  assert.equal(diffCalendarEvent(null, base, nowMs, false), null);
+
+  // Declined and marker events are ignored
+  assert.equal(diffCalendarEvent(null, { ...base, my_rsvp: "declined" }, nowMs, true), null);
+  assert.equal(diffCalendarEvent(null, { ...base, event_type: "workingLocation" }, nowMs, true), null);
 });

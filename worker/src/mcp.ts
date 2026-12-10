@@ -360,6 +360,10 @@ const TOOLS = [
             "Minutes before meetings to alert (e.g. [10, 5, 1]). Meetings always notify even during quiet hours.",
         },
         meeting_context_on_first: { type: "boolean" },
+        calendar_change_alerts: {
+          type: "boolean",
+          description: "Notify immediately when a meeting is rescheduled, cancelled, or newly added today.",
+        },
         morning_digest: { type: "boolean" },
         morning_time: { type: "string", description: "24-hour HH:MM local time (e.g. '09:00')." },
         morning_weekdays_only: { type: "boolean" },

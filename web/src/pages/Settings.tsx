@@ -656,6 +656,11 @@ function SettingsForm({
               label="Include open tasks, promises, and recent decisions on the first alert"
               {...form.getInputProps("notifications.meeting_context_on_first", { type: "checkbox" })}
             />
+            <Switch
+              label="Notify when a meeting is rescheduled, cancelled, or newly added today"
+              description="Calendar syncs live every 5 minutes and verifies again right before each alert."
+              {...form.getInputProps("notifications.calendar_change_alerts", { type: "checkbox" })}
+            />
           </Section>
 
           <Section

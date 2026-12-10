@@ -1,6 +1,7 @@
 // The Worker: website assets, /api, /auth, /mcp, and the 1-minute schedule.
 import { handleApi } from "./api.ts";
 import { handleAuth } from "./auth.ts";
+import { tickCalendarSync } from "./calendar_sync.ts";
 import { errorResponse } from "./http.ts";
 import { handleMcp } from "./mcp.ts";
 import { tickNotifications } from "./notify.ts";
@@ -32,10 +33,12 @@ export default {
   },
 
   async scheduled(event, env, ctx): Promise<void> {
-    const minute = new Date(event.scheduledTime || Date.now()).getUTCMinutes();
+    const at = event.scheduledTime || Date.now();
+    const minute = new Date(at).getUTCMinutes();
     ctx.waitUntil(
       (async () => {
-        await tickNotifications(env, event.scheduledTime || Date.now());
+        if (minute % 5 === 0) await tickCalendarSync(env, at);
+        await tickNotifications(env, at);
         if (minute % 15 === 0) await scheduled(env);
       })(),
     );
