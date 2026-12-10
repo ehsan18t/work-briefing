@@ -102,7 +102,7 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
 
     own_refs: dict[str, list[str]] = {}
     queue = []
-    for t in db.get_tasks("source_id IS NULL AND status NOT IN ('completed', 'cancelled')"):
+    for t in db.get_tasks("source_id IS NULL AND COALESCE(scope, 'work') != 'personal' AND status NOT IN ('completed', 'cancelled')"):
         extra = {k: v for k, v in (("asked_by", t["requester"]), ("due", t["due_date"]), ("impact", t["impact"]),
                                    ("waiting", t["waiting_on_me"]), ("refs", t["refs"])) if v}
         meeting = [s for s in t["sources"] if s.startswith("transcript:")]

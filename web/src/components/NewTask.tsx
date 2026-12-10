@@ -1,27 +1,44 @@
-import { Button, Group, Modal, Select, SimpleGrid, Stack, TextInput } from "@mantine/core";
+import {
+  Button,
+  Group,
+  Modal,
+  SegmentedControl,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+} from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { IconCalendarEvent, IconFlag, IconPlus } from "@tabler/icons-react";
+import { IconCalendarEvent, IconFlag, IconPlus, IconRepeat } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { PRIORITY_LEVELS, type Priority } from "../../../shared/types";
+import { PRIORITY_LEVELS, type Priority, REPEAT_RULES, type RepeatRule, type TaskScope } from "../../../shared/types";
 import { api } from "../api";
-import { newOpId, PRIORITY_META } from "../format";
+import { newOpId, PRIORITY_META, REPEAT_LABEL } from "../format";
 
 export function NewTask() {
   const qc = useQueryClient();
   const [opened, { open, close }] = useDisclosure();
   const [title, setTitle] = useState("");
+  const [scope, setScope] = useState<TaskScope>("work");
   const [planned, setPlanned] = useState<string | null>(null);
   const [priority, setPriority] = useState<Priority>("");
+  const [repeat, setRepeat] = useState<RepeatRule>("");
+  const [notes, setNotes] = useState("");
   const [opId, setOpId] = useState(newOpId);
   const add = useMutation({
     mutationFn: () =>
       api.addTask({
         title: title.trim(),
+        scope,
         planned_date: planned,
         ...(priority ? { priority } : {}),
+        ...(repeat ? { repeat_rule: repeat } : {}),
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
         op_id: opId,
       }),
     onSuccess: ({ task }) => {
@@ -29,6 +46,8 @@ export function NewTask() {
       setTitle("");
       setPlanned(null);
       setPriority("");
+      setRepeat("");
+      setNotes("");
       setOpId(newOpId());
       close();
       qc.invalidateQueries({ queryKey: ["brief"] });
@@ -60,11 +79,26 @@ export function NewTask() {
             if (title.trim() && !add.isPending) add.mutate();
           }}
         >
-          <Stack gap="lg">
+          <Stack gap="md">
+            <Stack gap={4}>
+              <Text size="sm" fw={500}>
+                Scope
+              </Text>
+              <SegmentedControl
+                fullWidth
+                size="xs"
+                value={scope}
+                onChange={(v) => setScope(v as TaskScope)}
+                data={[
+                  { value: "work", label: "Work" },
+                  { value: "personal", label: "Personal" },
+                ]}
+              />
+            </Stack>
             <TextInput
               data-autofocus
               label="Title"
-              placeholder="What needs to get done?"
+              placeholder={scope === "personal" ? "e.g. Buy medicines, Call doctor..." : "What needs to get done?"}
               required
               maxLength={300}
               value={title}
@@ -90,6 +124,25 @@ export function NewTask() {
                 valueFormat="ddd D MMM"
               />
             </SimpleGrid>
+            <Select
+              label="Repeat"
+              placeholder="Does not repeat"
+              leftSection={<IconRepeat size={16} stroke={1.7} />}
+              clearable
+              value={repeat || null}
+              onChange={(v) => setRepeat((v as RepeatRule) ?? "")}
+              data={REPEAT_RULES.map((value) => ({ value, label: REPEAT_LABEL[value] ?? value }))}
+            />
+            <Textarea
+              label="Notes or checklist"
+              placeholder={"Optional details, or checklist items:\n- [ ] Item 1\n- [ ] Item 2"}
+              autosize
+              minRows={2}
+              maxRows={6}
+              maxLength={4000}
+              value={notes}
+              onChange={(e) => setNotes(e.currentTarget.value)}
+            />
             <Group justify="flex-end" gap="xs">
               <Button variant="default" disabled={add.isPending} onClick={close}>
                 Cancel

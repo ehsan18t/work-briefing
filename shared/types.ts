@@ -31,17 +31,26 @@ export type Tier = (typeof TIER_NAMES)[number];
 export const PRIORITY_LEVELS = ["urgent", "high", "medium", "low"] as const;
 export type Priority = (typeof PRIORITY_LEVELS)[number] | "";
 
+export const TASK_SCOPES = ["work", "personal"] as const;
+export type TaskScope = (typeof TASK_SCOPES)[number];
+
+export const REPEAT_RULES = ["daily", "weekdays", "weekly", "monthly"] as const;
+export type RepeatRule = (typeof REPEAT_RULES)[number] | "";
+
 export type TaskView = {
   id: string;
   revision: number;
   title: string;
   project: string;
+  scope: TaskScope;
+  repeat_rule: RepeatRule;
   kind: string;
   origin: string;
   status: string;
   due_date: string | null;
   planned_date: string | null;
   notes: string;
+  checklist: { done: number; total: number };
   link: string;
   requester: string;
   waiting_on_me: string;
@@ -63,15 +72,54 @@ export type TaskView = {
   overdue?: number;
 };
 
-/** Omitted fields are kept; null clears a date; "" clears priority back to auto. */
+/** Omitted fields are kept; null clears a date; "" clears priority or repeat_rule. */
 export type TaskPatch = {
   revision: number;
   title?: string;
   planned_date?: string | null;
   due_date?: string | null;
   notes?: string;
+  append_notes?: string;
+  add_checklist_items?: string[];
+  toggle_checklist_items?: { item: number | string; checked?: boolean }[];
   project?: string;
+  scope?: TaskScope;
+  repeat_rule?: RepeatRule;
   priority?: Priority;
+};
+
+export type PersonalNoteView = {
+  id: string;
+  title: string;
+  body: string;
+  pinned: boolean;
+  revision: number;
+  checklist: { done: number; total: number };
+  created_at: string;
+  updated_at: string;
+};
+
+export type MeetingMemory = {
+  file_id: string;
+  title: string;
+  date: string;
+  summary: string;
+  decisions: string[];
+  my_action_items: { task: string; requester: string; due: string; quote: string }[];
+  waiting_on_others: { owner: string; item: string; due: string }[];
+  open_questions: string[];
+  link: string;
+};
+
+export type ContextBundle = {
+  query: string;
+  open_tasks: TaskView[];
+  recently_closed_tasks: TaskView[];
+  waiting_on_others: { id: string; title: string; who: string; due: string | null; link: string }[];
+  meetings: MeetingMemory[];
+  notes: NoteView[];
+  personal_notes: PersonalNoteView[];
+  upcoming_meetings: UpcomingMeeting[];
 };
 
 export type UpcomingMeeting = {
@@ -101,6 +149,8 @@ export type Brief = {
   notes: Record<NoteType, NoteView[]>;
   /** Completed waiting/info/announcement/learning notes from the last 30 days (reopenable). */
   closed_notes: ClosedNoteView[];
+  /** Standalone personal notes and ongoing lists (pinned first). */
+  personal_notes: PersonalNoteView[];
 };
 
 export const NOTE_TYPES = ["info", "announcement", "learning"] as const;

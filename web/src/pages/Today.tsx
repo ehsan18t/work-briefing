@@ -10,6 +10,7 @@ import {
   Loader,
   Menu,
   Paper,
+  SegmentedControl,
   Select,
   Stack,
   Tabs,
@@ -19,9 +20,10 @@ import {
   UnstyledButton,
   VisuallyHidden,
 } from "@mantine/core";
-import { useDisclosure, useMediaQuery } from "@mantine/hooks";
+import { useDisclosure, useLocalStorage, useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
+  IconBrain,
   IconCalendarEvent,
   IconChevronDown,
   IconExternalLink,
@@ -32,7 +34,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import dayjs from "dayjs";
 import { useMemo, useRef, useState } from "react";
 import {
@@ -46,6 +48,7 @@ import {
   type UpcomingMeeting,
 } from "../../../shared/types";
 import { api } from "../api";
+import { PersonalNotesSection } from "../components/PersonalNotes";
 import { RefreshBriefButton, RunStatus, useLatestRun } from "../components/RunStatus";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, NoteRow, SectionHeader } from "../components/ui";
@@ -70,11 +73,13 @@ function Agenda({
   meetings,
   today,
   timezone,
+  onContext,
   showTitle = true,
 }: {
   meetings: UpcomingMeeting[];
   today: string;
   timezone: string;
+  onContext: (query: string) => void;
   showTitle?: boolean;
 }) {
   const byDay = useMemo(() => {
@@ -120,6 +125,17 @@ function Agenda({
                       )}
                     </div>
                     <Group gap={4} wrap="nowrap" className="wb-meeting-actions">
+                      <Tooltip label="Context & memory">
+                        <ActionIcon
+                          size={32}
+                          variant="subtle"
+                          color="gray"
+                          aria-label={`Context for ${m.title}`}
+                          onClick={() => onContext(m.title)}
+                        >
+                          <IconBrain size={15} stroke={1.8} />
+                        </ActionIcon>
+                      </Tooltip>
                       {m.meet_link && (
                         <Button
                           size="xs"
@@ -258,11 +274,13 @@ function TaskSection({
   tasks,
   subtitle,
   showProject = true,
+  showScope = true,
 }: {
   title: string;
   tasks: TaskView[];
   subtitle?: string;
   showProject?: boolean;
+  showScope?: boolean;
 }) {
   if (!tasks.length) return null;
   return (
@@ -270,7 +288,7 @@ function TaskSection({
       <SectionHeader title={title} count={tasks.length} {...(subtitle ? { subtitle } : {})} />
       <ul className="wb-row-list">
         {tasks.map((t) => (
-          <TaskRow key={t.id} task={t} showProject={showProject} />
+          <TaskRow key={t.id} task={t} showProject={showProject} showScope={showScope} />
         ))}
       </ul>
     </section>
@@ -311,7 +329,12 @@ function ProjectAccordions({ tasks, defaultOpenCount = 3 }: { tasks: TaskView[];
 export function TodayPage() {
   const brief = useQuery({ queryKey: ["brief"], queryFn: api.brief });
   const run = useLatestRun();
+  const navigate = useNavigate();
   const b = brief.data;
+  const [scopeMode, setScopeMode] = useLocalStorage<"all" | "work" | "personal">({
+    key: "wb-scope-mode",
+    defaultValue: "all",
+  });
   const [tab, setTab] = useState<string>("focus");
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
@@ -325,16 +348,23 @@ export function TodayPage() {
   const viewHeading = useRef<HTMLHeadingElement>(null);
   const viewSelector = useRef<HTMLButtonElement>(null);
   const filterToggle = useRef<HTMLButtonElement>(null);
-  const canGroup = tab !== "reviews" && tab !== "fyi";
+  const effectiveTab = scopeMode === "work" && tab === "personal" ? "focus" : tab;
+  const canGroup = effectiveTab !== "reviews" && effectiveTab !== "fyi" && effectiveTab !== "personal";
+
+  const openContext = (query: string) =>
+    navigate({ to: ".", search: (prev) => ({ ...prev, ctx: query }), resetScroll: false });
 
   const allTasks = useMemo(() => {
     if (!b) return [] as TaskView[];
-    return TIER_NAMES.flatMap((tier) => b.tiers[tier]);
-  }, [b]);
+    return TIER_NAMES.flatMap((tier) => b.tiers[tier]).filter((t) =>
+      scopeMode === "all" ? true : t.scope === scopeMode,
+    );
+  }, [b, scopeMode]);
 
   const projectCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const t of allTasks) {
+      if (t.scope === "personal") continue;
       const p = t.project || "General";
       map.set(p, (map.get(p) ?? 0) + 1);
     }
@@ -355,10 +385,14 @@ export function TodayPage() {
   );
 
   const filtered = useMemo(() => allTasks.filter(matches), [allTasks, matches]);
+  const todayStr = b?.today ?? dayjs().format("YYYY-MM-DD");
 
   const buckets = useMemo(() => {
     const byTier = (tier: Tier) => filtered.filter((t) => t.tier === tier);
-    const prReviews = filtered.filter((t) => t.kind === "review");
+    const workOnly = filtered.filter((t) => t.scope !== "personal");
+    const personalTasks = filtered.filter((t) => t.scope === "personal");
+
+    const prReviews = workOnly.filter((t) => t.kind === "review");
     const followUpReviews = prReviews.filter((t) => t.re_review && t.tier !== "later" && t.tier !== "stale");
     const freshReviewsToday = prReviews.filter((t) => !t.re_review && (t.tier === "today" || t.tier === "now"));
 
@@ -367,24 +401,36 @@ export function TodayPage() {
     const focusNow = [...nowItems, ...followUpReviews.filter((t) => !nowIds.has(t.id))];
     const focusNowIds = new Set(focusNow.map((t) => t.id));
 
-    const todayAll = byTier("today").filter((t) => !focusNowIds.has(t.id));
-    const directToday = todayAll.filter((t) => !t.source_id);
-    const trackedToday = todayAll.filter((t) => Boolean(t.source_id) && !(t.kind === "review" && !t.re_review));
-    const weekItems = byTier("week");
+    const focusPersonalToday = personalTasks.filter(
+      (t) =>
+        !focusNowIds.has(t.id) &&
+        (t.priority === "urgent" ||
+          t.priority === "high" ||
+          t.due_date?.slice(0, 10) === todayStr ||
+          t.planned_date === todayStr),
+    );
+    const focusPersonalIds = new Set(focusPersonalToday.map((t) => t.id));
 
-    const focusAll = [...focusNow, ...directToday, ...trackedToday, ...weekItems];
-    const directAsks = filtered.filter((t) => !t.source_id);
-    const trackedWork = filtered.filter((t) => Boolean(t.source_id) && t.kind !== "review");
+    const todayWork = workOnly.filter((t) => t.tier === "today" && !focusNowIds.has(t.id));
+    const directToday = todayWork.filter((t) => !t.source_id);
+    const trackedToday = todayWork.filter((t) => Boolean(t.source_id) && !(t.kind === "review" && !t.re_review));
+    const weekItems = byTier("week").filter((t) => !focusNowIds.has(t.id) && !focusPersonalIds.has(t.id));
+
+    const focusAll = [...focusNow, ...focusPersonalToday, ...directToday, ...trackedToday, ...weekItems];
+    const directAsks = workOnly.filter((t) => !t.source_id);
+    const trackedWork = workOnly.filter((t) => Boolean(t.source_id) && t.kind !== "review");
     const laterAndStale = [...byTier("stale"), ...byTier("later")];
 
     return {
       focusNow,
+      focusPersonalToday,
       directToday,
       trackedToday,
       weekItems,
       focusAll,
       freshReviewsToday,
       directAsks,
+      personalTasks,
       prReviews,
       followUpReviews: prReviews.filter((t) => t.re_review),
       firstTimeReviews: prReviews.filter((t) => !t.re_review),
@@ -393,8 +439,9 @@ export function TodayPage() {
       staleItems: byTier("stale"),
       laterItems: byTier("later"),
     };
-  }, [filtered]);
+  }, [filtered, todayStr]);
 
+  const personalNotes = scopeMode === "work" ? [] : (b?.personal_notes ?? []);
   const waitingAndFyiCount = b
     ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
     : 0;
@@ -415,19 +462,29 @@ export function TodayPage() {
       ? [{ field: "Group by", value: "Project", clear: () => setGroupMode("urgency") }]
       : []),
   ];
+  const focusTab = {
+    id: "focus",
+    label: "Focus",
+    count: buckets.focusAll.length,
+  };
   const tabs = [
-    {
-      id: "focus",
-      label: "Focus",
-      count: buckets.focusAll.length,
-    },
+    focusTab,
+    ...(scopeMode !== "work"
+      ? [
+          {
+            id: "personal",
+            label: "Personal",
+            count: buckets.personalTasks.length + personalNotes.length,
+          },
+        ]
+      : []),
     { id: "direct", label: "Direct asks", count: buckets.directAsks.length },
     { id: "reviews", label: "PR reviews", count: buckets.prReviews.length },
     { id: "tracked", label: "Jira & my PRs", count: buckets.trackedWork.length },
     { id: "later", label: "Later & stale", count: buckets.laterAndStale.length },
     { id: "fyi", label: "Waiting & FYI", count: waitingAndFyiCount },
-  ] as const;
-  const currentView = tabs.find(({ id }) => id === tab) ?? tabs[0];
+  ];
+  const currentView = tabs.find(({ id }) => id === effectiveTab) ?? focusTab;
   const stats = b
     ? [
         { label: "open", value: b.counts.open },
@@ -460,6 +517,17 @@ export function TodayPage() {
           )}
         </div>
         <div className="wb-day-actions">
+          <SegmentedControl
+            size="xs"
+            aria-label="Visibility scope"
+            value={scopeMode}
+            onChange={(v) => setScopeMode(v as "all" | "work" | "personal")}
+            data={[
+              { value: "all", label: "All" },
+              { value: "work", label: "Work only" },
+              { value: "personal", label: "Personal" },
+            ]}
+          />
           {!withAgenda && (
             <Button
               size="sm"
@@ -504,7 +572,7 @@ export function TodayPage() {
       <div className="wb-brief-workspace" data-agenda={withAgenda || undefined}>
         {b && (
           <Tabs
-            value={tab}
+            value={effectiveTab}
             onChange={(v) => setTab(v || "focus")}
             variant="unstyled"
             orientation="vertical"
@@ -538,7 +606,7 @@ export function TodayPage() {
                     </UnstyledButton>
                   </Menu.Target>
                   <Menu.Dropdown>
-                    <Menu.RadioGroup value={tab} onChange={setTab}>
+                    <Menu.RadioGroup value={effectiveTab} onChange={setTab}>
                       {tabs.map(({ id, label, count }) => (
                         <Menu.RadioItem key={id} value={id}>
                           <span className="wb-view-option">
@@ -550,7 +618,7 @@ export function TodayPage() {
                     </Menu.RadioGroup>
                   </Menu.Dropdown>
                 </Menu>
-                {tab !== "fyi" && (
+                {effectiveTab !== "fyi" && (
                   <Button
                     ref={filterToggle}
                     size="sm"
@@ -564,7 +632,7 @@ export function TodayPage() {
                   </Button>
                 )}
               </div>
-              {tab !== "fyi" && !showFilters && filters.length > 0 && (
+              {effectiveTab !== "fyi" && !showFilters && filters.length > 0 && (
                 <ul className="wb-active-filters" aria-label="Applied view settings">
                   {filters.map(({ field, value, clear }) => (
                     <li key={field}>
@@ -585,7 +653,7 @@ export function TodayPage() {
                   ))}
                 </ul>
               )}
-              {tab !== "fyi" && showFilters && (
+              {effectiveTab !== "fyi" && showFilters && (
                 <div className="wb-queue-filters" id="queue-filters">
                   <Select
                     label="Project"
@@ -654,6 +722,11 @@ export function TodayPage() {
                   ) : (
                     <>
                       <TaskSection
+                        title="Personal priority & today"
+                        tasks={buckets.focusPersonalToday}
+                        subtitle="Urgent, high priority, or scheduled for today"
+                      />
+                      <TaskSection
                         title="Direct asks"
                         tasks={buckets.directToday}
                         subtitle="Requests from chat, email, or meetings"
@@ -695,6 +768,20 @@ export function TodayPage() {
                       {!buckets.focusAll.length && <EmptyState message={emptyFocus} />}
                     </>
                   )}
+                </Stack>
+              </Tabs.Panel>
+
+              <Tabs.Panel value="personal">
+                <Stack gap="lg">
+                  {buckets.personalTasks.length > 0 ? (
+                    TIER_NAMES.map((tier) => {
+                      const list = buckets.personalTasks.filter((t) => t.tier === tier);
+                      return <TaskSection key={tier} title={TIER_LABEL[tier]} tasks={list} showScope={false} />;
+                    })
+                  ) : (
+                    <EmptyState message="No open personal tasks. Add one with New task or via your MCP agent." />
+                  )}
+                  <PersonalNotesSection notes={personalNotes} />
                 </Stack>
               </Tabs.Panel>
 
@@ -818,7 +905,14 @@ export function TodayPage() {
         )}
         {withAgenda && (
           <aside className="wb-agenda-pane" aria-label="Agenda and refresh history">
-            {b && <Agenda meetings={b.upcoming_meetings ?? []} today={b.today} timezone={b.timezone} />}
+            {b && (
+              <Agenda
+                meetings={b.upcoming_meetings ?? []}
+                today={b.today}
+                timezone={b.timezone}
+                onContext={openContext}
+              />
+            )}
             {status}
           </aside>
         )}
@@ -833,7 +927,18 @@ export function TodayPage() {
           closeButtonProps={{ "aria-label": "Close agenda" }}
           classNames={{ body: "wb-agenda-sheet" }}
         >
-          {b && <Agenda meetings={b.upcoming_meetings ?? []} today={b.today} timezone={b.timezone} showTitle={false} />}
+          {b && (
+            <Agenda
+              meetings={b.upcoming_meetings ?? []}
+              today={b.today}
+              timezone={b.timezone}
+              onContext={(q) => {
+                agenda.close();
+                openContext(q);
+              }}
+              showTitle={false}
+            />
+          )}
           {status}
         </Drawer>
       )}

@@ -9,9 +9,11 @@ import {
   Stack,
   Text,
   Title,
+  Tooltip,
   UnstyledButton,
   VisuallyHidden,
 } from "@mantine/core";
+import { useHotkeys } from "@mantine/hooks";
 import {
   IconBrandGoogle,
   IconInbox,
@@ -32,7 +34,10 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
+import { useState } from "react";
 import { ApiError, api, bindAccount } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
+import { ContextDrawer } from "./components/ContextDrawer";
 import { NewTask } from "./components/NewTask";
 import { TaskDrawer } from "./components/TaskDrawer";
 import { AppearanceControl, ThemeToggleIcon } from "./components/ThemeToggle";
@@ -160,10 +165,14 @@ function SignIn() {
 function Shell() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const { id: openTaskId } = rootRoute.useSearch();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [contextQuery, setContextQuery] = useState<string | null>(null);
+  const { id: openTaskId, ctx: routeContext } = rootRoute.useSearch();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  useHotkeys([["mod+K", () => setPaletteOpen((o) => !o)]]);
   if (me.data) bindAccount(me.data.user.email);
+  const activeContext = contextQuery ?? routeContext ?? null;
 
   if (me.isPending)
     return (
@@ -205,9 +214,16 @@ function Shell() {
           <Brand />
           <Navigation path={path} />
           <div className="wb-header-actions">
-            <Link to="/tasks" hash="task-search" className="wb-search-link" aria-label="Search tasks">
-              <IconSearch size={18} stroke={1.8} />
-            </Link>
+            <Tooltip label="Search or add (Ctrl+K)">
+              <button
+                type="button"
+                className="wb-search-link"
+                aria-label="Search or add (Ctrl+K)"
+                onClick={() => setPaletteOpen(true)}
+              >
+                <IconSearch size={18} stroke={1.8} />
+              </button>
+            </Tooltip>
             <NewTask />
             <AccountPopover email={email} name={name} logout={logout} />
           </div>
@@ -236,13 +252,39 @@ function Shell() {
         )}
       </div>
       <Navigation path={path} mobile />
+      {activeContext && (
+        <ContextDrawer
+          query={activeContext}
+          onClose={() => {
+            setContextQuery(null);
+            if (routeContext) {
+              navigate({
+                to: ".",
+                search: (prev) => {
+                  const { ctx: _ctx, ...rest } = prev;
+                  return rest;
+                },
+                replace: true,
+                resetScroll: false,
+              });
+            }
+          }}
+        />
+      )}
+      <CommandPalette
+        opened={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onOpenContext={(q) => setContextQuery(q)}
+      />
     </div>
   );
 }
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  validateSearch: (s: Record<string, unknown>): { id?: string } =>
-    typeof s.id === "string" && /^[TFLW]-\d+$/.test(s.id) ? { id: s.id } : {},
+  validateSearch: (s: Record<string, unknown>): { id?: string; ctx?: string } => ({
+    ...(typeof s.id === "string" && /^[TFLW]-\d+$/.test(s.id) ? { id: s.id } : {}),
+    ...(typeof s.ctx === "string" && s.ctx.trim() ? { ctx: s.ctx.trim() } : {}),
+  }),
   component: Shell,
 });
 

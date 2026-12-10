@@ -230,6 +230,14 @@ class WorkspaceDB:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN user_priority INTEGER NOT NULL DEFAULT 0"
                 )
+            if "scope" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN scope TEXT NOT NULL DEFAULT 'work'"
+                )
+            if "repeat_rule" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN repeat_rule TEXT NOT NULL DEFAULT ''"
+                )
 
     @staticmethod
     def _migrate_tasks(conn: sqlite3.Connection) -> None:

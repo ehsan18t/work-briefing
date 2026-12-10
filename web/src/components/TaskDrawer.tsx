@@ -3,11 +3,13 @@ import {
   Anchor,
   Badge,
   Button,
+  Checkbox,
   CloseButton,
   Drawer,
   Group,
   Loader,
   Paper,
+  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -21,12 +23,22 @@ import { DatePickerInput } from "@mantine/dates";
 import { useForm } from "@mantine/form";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { IconCheck, IconEdit, IconExternalLink } from "@tabler/icons-react";
+import { IconCheck, IconEdit, IconExternalLink, IconPlus } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { PRIORITY_LEVELS, type Priority, type TaskDetail, type TaskPatch, type TaskView } from "../../../shared/types";
+import { parseChecklist } from "../../../shared/checklist";
+import {
+  PRIORITY_LEVELS,
+  type Priority,
+  REPEAT_RULES,
+  type RepeatRule,
+  type TaskDetail,
+  type TaskPatch,
+  type TaskScope,
+  type TaskView,
+} from "../../../shared/types";
 import { ApiError, api } from "../api";
-import { day, PRIORITY_META, when } from "../format";
+import { day, PRIORITY_META, REPEAT_LABEL, when } from "../format";
 import { useTaskActions } from "./TaskRow";
 import { SectionHeader } from "./ui";
 
@@ -35,6 +47,8 @@ type Draft = {
   planned_date: string | null;
   due_date: string | null;
   priority: Priority;
+  scope: TaskScope;
+  repeat_rule: RepeatRule;
   notes: string;
   project: string;
 };
@@ -45,9 +59,77 @@ function draftOf(t: TaskView): Draft {
     planned_date: t.planned_date,
     due_date: t.due_date ? t.due_date.slice(0, 10) : null,
     priority: t.priority,
+    scope: t.scope,
+    repeat_rule: t.repeat_rule,
     notes: t.notes,
     project: t.project,
   };
+}
+
+function TaskChecklist({ task }: { task: TaskView }) {
+  const qc = useQueryClient();
+  const [newItem, setNewItem] = useState("");
+  const items = parseChecklist(task.notes);
+  const mutate = useMutation({
+    mutationFn: (patch: TaskPatch) => api.editTask(task.id, patch),
+    onSuccess: ({ task: saved }) => {
+      qc.setQueryData<TaskDetail>(["task", task.id], (detail) => detail && { ...detail, task: saved });
+      qc.invalidateQueries({ queryKey: ["brief"] });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["task", task.id] });
+    },
+    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
+  });
+
+  return (
+    <Stack gap="xs">
+      <SectionHeader
+        title="Checklist"
+        {...(items.length > 0 ? { count: items.length } : {})}
+        {...(items.length > 0 ? { subtitle: `${task.checklist.done} of ${task.checklist.total} done` } : {})}
+      />
+      {items.length > 0 && (
+        <Stack gap={6}>
+          {items.map((item) => (
+            <Checkbox
+              key={`${item.index}-${item.text}`}
+              size="sm"
+              checked={item.checked}
+              disabled={mutate.isPending}
+              label={
+                <Text size="sm" {...(item.checked ? { td: "line-through", c: "dimmed" } : {})}>
+                  {item.text}
+                </Text>
+              }
+              onChange={() =>
+                mutate.mutate({
+                  revision: task.revision,
+                  toggle_checklist_items: [{ item: item.index, checked: !item.checked }],
+                })
+              }
+            />
+          ))}
+        </Stack>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const val = newItem.trim();
+          if (!val || mutate.isPending) return;
+          setNewItem("");
+          mutate.mutate({ revision: task.revision, add_checklist_items: [val] });
+        }}
+      >
+        <TextInput
+          size="xs"
+          placeholder="Add checklist item and press Enter..."
+          value={newItem}
+          onChange={(e) => setNewItem(e.currentTarget.value)}
+          leftSection={<IconPlus size={14} stroke={2} />}
+        />
+      </form>
+    </Stack>
+  );
 }
 
 function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
@@ -76,6 +158,8 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
       if (v.planned_date !== orig.planned_date) patch.planned_date = v.planned_date;
       if (v.due_date !== orig.due_date) patch.due_date = v.due_date;
       if (v.priority !== orig.priority) patch.priority = v.priority;
+      if (v.scope !== orig.scope) patch.scope = v.scope;
+      if (v.repeat_rule !== orig.repeat_rule) patch.repeat_rule = v.repeat_rule;
       if (v.notes !== orig.notes) patch.notes = v.notes;
       if (v.project !== orig.project) patch.project = v.project;
       return api.editTask(task.id, patch);
@@ -164,6 +248,30 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
                 onChange={(v) => form.setFieldValue("priority", (v as Priority) ?? "")}
                 data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
               />
+              <Select
+                label="Repeat"
+                clearable
+                placeholder="Does not repeat"
+                value={form.values.repeat_rule || null}
+                onChange={(v) => form.setFieldValue("repeat_rule", (v as RepeatRule) ?? "")}
+                data={REPEAT_RULES.map((r) => ({ value: r, label: REPEAT_LABEL[r] ?? r }))}
+              />
+            </SimpleGrid>
+            <SimpleGrid className="wb-drawer-fields" cols={2} spacing="sm">
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>
+                  Scope
+                </Text>
+                <SegmentedControl
+                  size="xs"
+                  value={form.values.scope}
+                  onChange={(v) => form.setFieldValue("scope", v as TaskScope)}
+                  data={[
+                    { value: "work", label: "Work" },
+                    { value: "personal", label: "Personal" },
+                  ]}
+                />
+              </Stack>
               <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
             </SimpleGrid>
             <Textarea
@@ -206,7 +314,14 @@ function TaskReadView({
     { label: "Deadline", value: task.due_date ? day(task.due_date) : "None set" },
     { label: "Priority", value: PRIORITY_META[task.priority]?.label ?? "Auto" },
     { label: "Project", value: task.project || "General" },
+    ...(task.scope === "personal" ? [{ label: "Scope", value: "Personal" }] : []),
+    ...(task.repeat_rule ? [{ label: "Repeat", value: REPEAT_LABEL[task.repeat_rule] ?? task.repeat_rule }] : []),
   ];
+  const plainNotes = task.notes
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*[-*]\s+\[[ xX]\]\s+/.test(l))
+    .join("\n")
+    .trim();
   return (
     <>
       <div className="wb-task-drawer-body">
@@ -255,11 +370,12 @@ function TaskReadView({
               </div>
             )}
           </dl>
-          {task.notes && (
+          <TaskChecklist task={task} />
+          {plainNotes && (
             <Stack gap={6}>
               <SectionHeader title="Notes" />
               <Text size="sm" className="wb-drawer-notes">
-                {task.notes}
+                {plainNotes}
               </Text>
             </Stack>
           )}

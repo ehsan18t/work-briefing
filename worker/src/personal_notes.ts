@@ -1,0 +1,220 @@
+// Standalone personal notes and ongoing lists (P-001, P-002, ...).
+// Stored outside the runner's ENGINE_TABLES so website and MCP writes never conflict with syncs.
+
+import { addChecklistItems, appendText, checklistSummary, toggleChecklistItems } from "../../shared/checklist.ts";
+import type { PersonalNoteView } from "../../shared/types.ts";
+import { type Db, DbError, num, type Row, str } from "./db.ts";
+import { HttpError } from "./http.ts";
+import { now } from "./users.ts";
+
+export function noteView(row: Row): PersonalNoteView {
+  const body = str(row.body);
+  return {
+    id: str(row.id),
+    title: str(row.title),
+    body,
+    pinned: num(row.pinned) === 1,
+    revision: num(row.revision) || 1,
+    checklist: checklistSummary(body),
+    created_at: str(row.created_at),
+    updated_at: str(row.updated_at),
+  };
+}
+
+function checkText(v: unknown, field: string, max: number, required = false): string {
+  if (typeof v !== "string") throw new HttpError(422, "invalid", `${field} must be text.`);
+  const value = field === "body" ? v.trim() : v.replace(/\s+/g, " ").trim();
+  if (required && !value) throw new HttpError(422, "invalid", `${field} cannot be empty.`);
+  if (value.length > max) throw new HttpError(422, "invalid", `${field} is longer than ${max} characters.`);
+  return value;
+}
+
+function checkStringList(v: unknown, field: string): string[] {
+  if (!Array.isArray(v)) throw new HttpError(422, "invalid", `${field} must be a list of strings.`);
+  return v.map((x) => {
+    if (typeof x !== "string") throw new HttpError(422, "invalid", `${field} entries must be text.`);
+    return x.trim();
+  });
+}
+
+function checkToggles(v: unknown): { item: number | string; checked?: boolean }[] {
+  if (!Array.isArray(v)) throw new HttpError(422, "invalid", "toggle_items must be a list.");
+  return v.map((entry) => {
+    if (!entry || typeof entry !== "object") throw new HttpError(422, "invalid", "Invalid toggle entry.");
+    const rec = entry as Record<string, unknown>;
+    const item = rec.item;
+    if (typeof item !== "number" && typeof item !== "string")
+      throw new HttpError(422, "invalid", "Each toggle entry needs an item index or text.");
+    const checked = rec.checked;
+    if (checked !== undefined && typeof checked !== "boolean")
+      throw new HttpError(422, "invalid", "checked must be true or false.");
+    return checked === undefined ? { item } : { item, checked };
+  });
+}
+
+export async function listPersonalNotes(
+  ws: Db,
+  opts?: { q?: string; pinnedOnly?: boolean; limit?: number },
+): Promise<PersonalNoteView[]> {
+  const limit = Math.min(Math.max(opts?.limit ?? 100, 1), 200);
+  const rows = await ws.all(
+    `SELECT * FROM personal_notes ${opts?.pinnedOnly ? "WHERE pinned = 1" : ""}
+     ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
+    [limit],
+  );
+  const all = rows.map(noteView);
+  const q = (opts?.q ?? "").trim().toLowerCase();
+  if (!q) return all;
+  const words = q.split(/\s+/).filter(Boolean);
+  return all.filter((n) => {
+    const hay = `${n.id} ${n.title} ${n.body}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+export async function getPersonalNote(ws: Db, id: string): Promise<PersonalNoteView> {
+  const row = await ws.one("SELECT * FROM personal_notes WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "not_found", `Personal note ${id} was not found.`);
+  return noteView(row);
+}
+
+export type AddPersonalNoteInput = {
+  title: unknown;
+  body?: unknown;
+  items?: unknown;
+  pinned?: unknown;
+};
+
+export async function addPersonalNote(ws: Db, input: AddPersonalNoteInput): Promise<PersonalNoteView> {
+  const title = checkText(input.title, "title", 200, true);
+  let body = input.body === undefined ? "" : checkText(input.body, "body", 8000);
+  if (input.items !== undefined) {
+    body = addChecklistItems(body, checkStringList(input.items, "items"));
+  }
+  const pinned = input.pinned === true ? 1 : 0;
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const seqRow = await ws.one(
+      "SELECT COALESCE(MAX(CAST(substr(id, 3) AS INTEGER)), 0) + 1 AS seq FROM personal_notes WHERE id LIKE 'P-%'",
+    );
+    const seq = num(seqRow?.seq) || 1;
+    const id = `P-${String(seq).padStart(3, "0")}`;
+    const at = now();
+    try {
+      const res = await ws.tx(
+        [
+          {
+            sql: `INSERT INTO personal_notes (id, title, body, pinned, revision, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, 1, ?, ?)`,
+            args: [id, title, body, pinned, at, at],
+          },
+          { sql: "SELECT * FROM personal_notes WHERE id = ?", args: [id] },
+        ],
+        { sql: "NOT EXISTS (SELECT 1 FROM personal_notes WHERE id = ?)", args: [id] },
+      );
+      const row = res[1]?.[0];
+      if (!row) throw new HttpError(500, "internal", "The note could not be read back.");
+      return noteView(row);
+    } catch (err) {
+      if (err instanceof DbError && err.guard) continue;
+      throw err;
+    }
+  }
+  throw new HttpError(503, "busy", "Could not allocate a note ID. Try again.");
+}
+
+export type EditPersonalNoteInput = {
+  revision?: unknown;
+  title?: unknown;
+  body?: unknown;
+  append_body?: unknown;
+  add_items?: unknown;
+  toggle_items?: unknown;
+  pinned?: unknown;
+};
+
+export async function editPersonalNote(ws: Db, id: string, input: EditPersonalNoteInput): Promise<PersonalNoteView> {
+  const row = await ws.one("SELECT * FROM personal_notes WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "not_found", `Personal note ${id} was not found.`);
+  const currentRev = num(row.revision) || 1;
+  if (input.revision !== undefined) {
+    if (typeof input.revision !== "number" || !Number.isInteger(input.revision))
+      throw new HttpError(422, "invalid", "revision must be an integer.");
+    if (input.revision !== currentRev) {
+      throw new HttpError(409, "conflict", "This note changed since you read it. Here are the latest values.", {
+        note: noteView(row),
+      });
+    }
+  }
+
+  let nextTitle = str(row.title);
+  let nextBody = str(row.body);
+  let nextPinned = num(row.pinned);
+  let touched = false;
+
+  if (input.title !== undefined) {
+    nextTitle = checkText(input.title, "title", 200, true);
+    touched = true;
+  }
+  if (input.body !== undefined) {
+    nextBody = checkText(input.body, "body", 8000);
+    touched = true;
+  }
+  if (input.append_body !== undefined) {
+    nextBody = appendText(nextBody, checkText(input.append_body, "append_body", 4000));
+    touched = true;
+  }
+  if (input.add_items !== undefined) {
+    nextBody = addChecklistItems(nextBody, checkStringList(input.add_items, "add_items"));
+    touched = true;
+  }
+  if (input.toggle_items !== undefined) {
+    const res = toggleChecklistItems(nextBody, checkToggles(input.toggle_items));
+    nextBody = res.body;
+    touched = true;
+  }
+  if (input.pinned !== undefined) {
+    if (typeof input.pinned !== "boolean") throw new HttpError(422, "invalid", "pinned must be true or false.");
+    nextPinned = input.pinned ? 1 : 0;
+    touched = true;
+  }
+  if (!touched) {
+    throw new HttpError(
+      422,
+      "invalid",
+      "Nothing to change: send title, body, append_body, add_items, toggle_items, or pinned.",
+    );
+  }
+  if (nextBody.length > 8000) throw new HttpError(422, "invalid", "body is longer than 8000 characters.");
+
+  const at = now();
+  try {
+    const res = await ws.tx(
+      [
+        {
+          sql: `UPDATE personal_notes SET title = ?, body = ?, pinned = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ?`,
+          args: [nextTitle, nextBody, nextPinned, at, id],
+        },
+        { sql: "SELECT * FROM personal_notes WHERE id = ?", args: [id] },
+      ],
+      { sql: "(SELECT revision FROM personal_notes WHERE id = ?) = ?", args: [id, currentRev] },
+    );
+    const updated = res[1]?.[0];
+    if (!updated) throw new HttpError(404, "not_found", `Personal note ${id} was not found.`);
+    return noteView(updated);
+  } catch (err) {
+    if (err instanceof DbError && err.guard) {
+      const latest = await getPersonalNote(ws, id);
+      throw new HttpError(409, "conflict", "This note changed since you read it. Here are the latest values.", {
+        note: latest,
+      });
+    }
+    throw err;
+  }
+}
+
+export async function deletePersonalNote(ws: Db, id: string): Promise<void> {
+  const res = await ws.tx([{ sql: "DELETE FROM personal_notes WHERE id = ? RETURNING id", args: [id] }]);
+  if (!res[0]?.length) throw new HttpError(404, "not_found", `Personal note ${id} was not found.`);
+}

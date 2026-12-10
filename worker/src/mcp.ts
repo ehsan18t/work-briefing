@@ -1,14 +1,20 @@
-// /mcp: a stateless MCP server (Streamable HTTP, JSON responses) over the same task handlers.
+// /mcp: a stateless MCP server (Streamable HTTP, JSON responses) over the workspace handlers.
 // Authorization: Bearer <bot key>. Keys never travel in the URL.
+import { parseChecklist } from "../../shared/checklist.ts";
+import type { PersonalNoteView } from "../../shared/types.ts";
+import { getContext, searchMeetings } from "./context.ts";
 import { bearer, HttpError, json } from "./http.ts";
+import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { getRun, latestRuns, requestRun } from "./runs.ts";
 import {
   addTask,
   brief,
+  bulkReschedule,
   detail,
   dismissNote,
   editTask,
   loadSettings,
+  reopenNote,
   search,
   setStatus,
   type TaskView,
@@ -22,22 +28,66 @@ const PRIORITY = {
   enum: ["urgent", "high", "medium", "low", "", null],
   description: "App-local priority (independent of Jira): urgent, high, medium, low, or empty/null for auto.",
 };
+const SCOPE = {
+  type: "string",
+  enum: ["work", "personal"],
+  description: "Use 'personal' for errands, shopping, medicines, family, bills, or reminders; 'work' for work tasks.",
+};
+const REPEAT = {
+  type: ["string", "null"],
+  enum: ["daily", "weekdays", "weekly", "monthly", "", null],
+  description: "Optional recurrence rule. Completing a recurring task advances its dates and resets its checklist.",
+};
+const TOGGLE_ITEMS = {
+  type: "array",
+  description: "Checklist items to check/uncheck by 0-based index or text match.",
+  items: {
+    type: "object",
+    properties: {
+      item: { type: ["integer", "string"], description: "0-based checklist index or item text substring." },
+      checked: { type: "boolean", description: "True to check, false to uncheck. Omit to toggle." },
+    },
+    required: ["item"],
+  },
+};
+
+const MCP_INSTRUCTIONS = [
+  "You are connected to the user's Work & Personal Briefing workspace (tasks, checklists, personal lists/notes, calendar, and meeting memory).",
+  "1. Work vs Personal: Set scope='personal' for personal errands, shopping, medicines, family check-ins, bills, or reminders. Use scope='work' for job tasks.",
+  "2. Priorities & Dates: Infer priority and dates from casual phrasing. Urgent/ASAP/today cutoffs -> priority='urgent' or 'high' with due_date/planned_date set. Within 2-3 days -> 'high' or 'medium' with due_date. Whenever/low-stakes -> 'low'. Urgent/high personal items automatically show up in Focus.",
+  "3. Lists & Checklists: Before creating a new list or errand (e.g. 'add Vitamin D to my medicine list'), search existing tasks (search_tasks) and personal notes (list_personal_notes). Append to an existing match using edit_task(add_checklist_items/append_notes) or edit_personal_note(add_items/append_body) instead of creating duplicates. Use personal tasks for dated errands and personal notes (save_personal_note) for ongoing reference lists.",
+  "4. Context & Memory: Whenever the user asks what they promised someone, what was decided in a meeting, what is going on with a person/project/topic, or wants context before a call, call get_context or search_meetings automatically.",
+  "5. Concurrency: Read a task's revision before editing/completing it; a 409 conflict returns the latest values.",
+].join(" ");
 
 const TOOLS = [
   {
     name: "get_brief",
-    description: "Today's brief: the top three actions with reasons, then every open task by tier.",
-    inputSchema: { type: "object", properties: {} },
+    description:
+      "Today's brief with a curated focus digest (urgent/high work & personal items, today's meetings, follow-up PRs, waiting items, pinned personal lists), plus all open tasks by tier.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: {
+          type: "string",
+          enum: ["all", "work", "personal"],
+          description: "Filter tasks by scope (default 'all').",
+        },
+      },
+    },
   },
   {
     name: "search_tasks",
     description:
-      "Find tasks across the whole history by words or ID; small typos still match. Without a query, lists tasks by latest activity. Filter by status (active by default) and by last activity with since/until. Pass next_cursor back as cursor for the next page.",
+      "Find work or personal tasks across the whole history by words or ID (small typos match). Returns notes and checklist items directly. Filter by scope, priority, project, status, or activity dates.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Words or a task ID. Optional." },
         status: { type: "string", enum: ["active", "closed", "all"] },
+        scope: { type: "string", enum: ["all", "work", "personal"] },
+        priority: { type: "string", enum: ["all", "urgent", "high", "medium", "low", "auto"] },
+        project: { type: "string", description: "Exact project name or shorthand (optional)." },
         since: { type: "string", description: "Last activity on or after this date (YYYY-MM-DD) or ISO time." },
         until: { type: "string", description: "Last activity before this date or ISO time." },
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Results per page, 50 by default." },
@@ -47,20 +97,28 @@ const TOOLS = [
   },
   {
     name: "get_task",
-    description: "One task with its evidence and edit history. Returns its revision for edits.",
+    description: "One task with its full notes, checklist items, evidence, and edit history. Returns its revision.",
     inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   },
   {
     name: "add_task",
-    description: "Add a manual task. Send op_id to make retries safe.",
+    description:
+      "Add a work or personal task. Supports priority, due/planned dates, recurrence, notes, and checklist_items. Send op_id to make retries safe.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string" },
+        scope: SCOPE,
         planned_date: DATE,
         due_date: DATE,
         priority: PRIORITY,
+        repeat_rule: REPEAT,
         notes: { type: "string" },
+        checklist_items: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional checklist items to store as checkboxes inside the task.",
+        },
         project: { type: "string" },
         op_id: { type: "string" },
       },
@@ -70,17 +128,26 @@ const TOOLS = [
   {
     name: "edit_task",
     description:
-      "Change title, planned_date, due_date, priority, notes or project in this app (never alters Jira). Omitted fields are kept; null clears a date; '' or null resets priority to auto. Needs the revision you last read.",
+      "Update a task (never alters Jira). Supports checklist-safe operations (append_notes, add_checklist_items, toggle_checklist_items) without overwriting existing notes. Needs the revision you last read.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         revision: { type: "integer" },
         title: { type: "string" },
+        scope: SCOPE,
         planned_date: DATE,
         due_date: DATE,
         priority: PRIORITY,
-        notes: { type: "string" },
+        repeat_rule: REPEAT,
+        notes: { type: "string", description: "Replaces the entire notes field." },
+        append_notes: { type: "string", description: "Appends text safely to the end of notes." },
+        add_checklist_items: {
+          type: "array",
+          items: { type: "string" },
+          description: "Appends new unchecked checklist items without duplicating existing ones.",
+        },
+        toggle_checklist_items: TOGGLE_ITEMS,
         project: { type: "string" },
       },
       required: ["id", "revision"],
@@ -88,7 +155,10 @@ const TOOLS = [
   },
   ...(["complete", "drop", "reopen"] as const).map((action) => ({
     name: `${action}_task`,
-    description: `${action[0]?.toUpperCase()}${action.slice(1)} a task. Needs the revision you last read.`,
+    description:
+      action === "complete"
+        ? "Complete a task (if repeat_rule is set, advances to the next occurrence and resets its checklist). Needs revision."
+        : `${action[0]?.toUpperCase()}${action.slice(1)} a task. Needs the revision you last read.`,
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" }, revision: { type: "integer" }, outcome: { type: "string" } },
@@ -96,9 +166,119 @@ const TOOLS = [
     },
   })),
   {
+    name: "bulk_reschedule",
+    description:
+      "Move unfinished tasks to another date (for example, end-of-day rollover to tomorrow). Pass explicit ids OR filter by scope and max_priority (defaults to today/now tasks up to medium priority without earlier deadlines).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        to_date: { type: "string", description: "Target YYYY-MM-DD date." },
+        ids: { type: "array", items: { type: "string" }, description: "Optional explicit task IDs to move." },
+        scope: { type: "string", enum: ["all", "work", "personal"] },
+        max_priority: {
+          type: "string",
+          enum: ["low", "medium", "high", "urgent"],
+          description: "Highest priority to include when moving by filter (default 'medium').",
+        },
+        include_due: {
+          type: "boolean",
+          description: "Include tasks whose due_date is earlier than to_date (default false).",
+        },
+      },
+      required: ["to_date"],
+    },
+  },
+  {
     name: "dismiss_note",
-    description: "Hide an info, announcement or learning note (IDs I-, F-, L-), or a promise from someone else (W-).",
+    description:
+      "Mark an info, announcement or learning note (IDs I-, F-, L-), or a promise from someone else (W-) completed.",
     inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "reopen_note",
+    description: "Reopen a previously completed waiting/info/announcement/learning note (IDs I-, F-, L-, W-).",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "list_personal_notes",
+    description:
+      "List or search standalone personal notes and ongoing lists (IDs P-001, ...), such as shopping lists, regular medicines, or reminders.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional search text across title and body." },
+        pinned_only: { type: "boolean", description: "Only return pinned lists/notes." },
+      },
+    },
+  },
+  {
+    name: "save_personal_note",
+    description:
+      "Create a new standalone personal note or ongoing list (returns ID P-xxx). Use items for checklist entries and pinned=true for lists you revisit often.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        body: { type: "string" },
+        items: { type: "array", items: { type: "string" }, description: "Optional checklist items." },
+        pinned: { type: "boolean" },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    name: "edit_personal_note",
+    description:
+      "Update a personal note/list (P-xxx). Supports safe additive updates via append_body, add_items, and toggle_items.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        revision: { type: "integer", description: "Optional optimistic concurrency check." },
+        title: { type: "string" },
+        body: { type: "string", description: "Replaces the whole body." },
+        append_body: { type: "string", description: "Appends text safely." },
+        add_items: { type: "array", items: { type: "string" }, description: "Appends unchecked checklist items." },
+        toggle_items: TOGGLE_ITEMS,
+        pinned: { type: "boolean" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "delete_personal_note",
+    description: "Delete a standalone personal note or list (ID P-xxx).",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "get_context",
+    description:
+      "Cross-source context and memory lookup for any person, project, meeting, or topic. Returns open & recently closed tasks (including what the user promised whom), waiting-on-others items, past meeting summaries/decisions/commitments, FYI notes, personal notes, and upcoming meetings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Person name, project name/shorthand, meeting title, or topic (e.g. 'Yamin', 'ENS standup', 'Tactile pricing').",
+        },
+        include_closed: { type: "boolean", description: "Include tasks closed in the last 30 days (default true)." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "search_meetings",
+    description:
+      "Search past meeting transcripts and extracted memory (summaries, key decisions, your action items/promises with verbatim quotes, waiting-on-others, and open questions).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional search terms (person, project, meeting title, or topic)." },
+        since: { type: "string", description: "Optional YYYY-MM-DD lower bound on meeting date." },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "Max meetings to return (default 15)." },
+      },
+    },
   },
   {
     name: "request_refresh",
@@ -116,20 +296,46 @@ const TOOLS = [
 type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 
 function compact(t: TaskView) {
+  const items =
+    t.checklist.total > 0
+      ? parseChecklist(t.notes).map((i) => ({ index: i.index, done: i.checked, text: i.text }))
+      : undefined;
   return {
     id: t.id,
     revision: t.revision,
     title: t.title,
     status: t.status,
+    scope: t.scope,
     priority: t.priority || "auto",
+    repeat_rule: t.repeat_rule || undefined,
     due_date: t.due_date,
     planned_date: t.planned_date,
     tier: t.tier,
     reason: t.reason,
-    link: t.link,
     project: t.project,
     kind: t.kind,
+    requester: t.requester || undefined,
+    waiting_on_me: t.waiting_on_me || undefined,
     re_review: t.re_review || undefined,
+    notes: t.notes || undefined,
+    checklist: items ? { ...t.checklist, items } : undefined,
+    link: t.link || undefined,
+  };
+}
+
+function compactPersonalNote(n: PersonalNoteView) {
+  const items =
+    n.checklist.total > 0
+      ? parseChecklist(n.body).map((i) => ({ index: i.index, done: i.checked, text: i.text }))
+      : undefined;
+  return {
+    id: n.id,
+    revision: n.revision,
+    title: n.title,
+    pinned: n.pinned,
+    body: n.body,
+    checklist: items ? { ...n.checklist, items } : undefined,
+    updated_at: n.updated_at,
   };
 }
 
@@ -142,23 +348,57 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
     case "get_brief": {
       const { settings } = await loadSettings(ws);
       const b = await brief(ws, settings);
+      const scopeFilter = args.scope === "work" || args.scope === "personal" ? args.scope : "all";
+      const keep = (t: TaskView) => scopeFilter === "all" || t.scope === scopeFilter;
+      const filteredTiers = Object.fromEntries(
+        Object.entries(b.tiers).map(([k, v]) => [k, v.filter(keep)]),
+      ) as typeof b.tiers;
+      const allOpen = Object.values(filteredTiers).flat();
+      const focusNow = [
+        ...filteredTiers.now,
+        ...allOpen.filter(
+          (t) => t.kind === "review" && t.re_review && t.tier !== "now" && t.tier !== "later" && t.tier !== "stale",
+        ),
+      ];
+      const focusPersonal = allOpen.filter(
+        (t) =>
+          t.scope === "personal" &&
+          (t.priority === "urgent" ||
+            t.priority === "high" ||
+            t.due_date?.slice(0, 10) === b.today ||
+            t.planned_date === b.today),
+      );
+      const todaysMeetings = b.upcoming_meetings.filter((m) => m.day === b.today);
+      const pinnedNotes = b.personal_notes.filter((n) => n.pinned);
       return {
         today: b.today,
+        timezone: b.timezone,
+        focus: {
+          now_and_followups: focusNow.map(compact),
+          urgent_or_today_personal: focusPersonal.map(compact),
+          todays_meetings: todaysMeetings,
+          pinned_personal_notes: pinnedNotes.map(compactPersonalNote),
+        },
         upcoming_meetings: b.upcoming_meetings,
         counts: b.counts,
-        top: b.top.map(compact),
-        tiers: Object.fromEntries(Object.entries(b.tiers).map(([k, v]) => [k, v.map(compact)])),
+        top: b.top.filter(keep).map(compact),
+        tiers: Object.fromEntries(Object.entries(filteredTiers).map(([k, v]) => [k, v.map(compact)])),
         waiting_on_others: b.waiting_on_others,
         notes: b.notes,
+        personal_notes: scopeFilter === "work" ? [] : b.personal_notes.map(compactPersonalNote),
       };
     }
     case "search_tasks": {
       const { settings } = await loadSettings(ws);
       const status = args.status === "closed" || args.status === "all" ? args.status : "active";
+      const scope = args.scope === "work" || args.scope === "personal" ? args.scope : undefined;
       const opt = (k: string) => (typeof args[k] === "string" && args[k] ? (args[k] as string) : undefined);
       const found = await search(ws, settings, {
         q: String(args.query ?? ""),
         status,
+        scope,
+        priority: opt("priority"),
+        project: opt("project"),
         since: opt("since"),
         until: opt("until"),
         cursor: opt("cursor"),
@@ -168,7 +408,11 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
     }
     case "get_task": {
       const { settings } = await loadSettings(ws);
-      return await detail(ws, settings, id);
+      const d = await detail(ws, settings, id);
+      return {
+        ...d,
+        checklist_items: parseChecklist(d.task.notes).map((i) => ({ index: i.index, done: i.checked, text: i.text })),
+      };
     }
     case "add_task":
       return { task: compact(await addTask(ws, args as { title: unknown }, "bot")) };
@@ -177,13 +421,68 @@ async function call(env: Env, key: string, name: string, args: Record<string, un
     case "complete_task":
     case "drop_task":
     case "reopen_task": {
+      const { settings } = await loadSettings(ws);
       const action = name.replace("_task", "") as "complete" | "drop" | "reopen";
-      return { task: compact(await setStatus(ws, id, args.revision, action, "bot", args.outcome)) };
+      return {
+        task: compact(await setStatus(ws, id, args.revision, action, "bot", args.outcome, settings.user.timezone)),
+      };
+    }
+    case "bulk_reschedule": {
+      const { settings } = await loadSettings(ws);
+      const res = await bulkReschedule(ws, settings, args as { to_date: unknown }, "bot");
+      return { count: res.count, to_date: res.to_date, moved: res.moved.map(compact) };
     }
     case "dismiss_note": {
       if (!/^[FLWI]-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a note ID such as I-001.");
       await dismissNote(ws, id, "bot");
       return { ok: true, id };
+    }
+    case "reopen_note": {
+      if (!/^[FLWI]-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a note ID such as I-001.");
+      await reopenNote(ws, id, "bot");
+      return { ok: true, id };
+    }
+    case "list_personal_notes": {
+      const notes = await listPersonalNotes(ws, {
+        q: typeof args.query === "string" ? args.query : "",
+        pinnedOnly: args.pinned_only === true,
+      });
+      return { personal_notes: notes.map(compactPersonalNote) };
+    }
+    case "save_personal_note":
+      return { note: compactPersonalNote(await addPersonalNote(ws, args as { title: unknown })) };
+    case "edit_personal_note": {
+      if (!/^P-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a personal note ID such as P-001.");
+      return { note: compactPersonalNote(await editPersonalNote(ws, id, args)) };
+    }
+    case "delete_personal_note": {
+      if (!/^P-\d{1,6}$/.test(id)) throw new HttpError(422, "invalid", "Send a personal note ID such as P-001.");
+      await deletePersonalNote(ws, id);
+      return { ok: true, id };
+    }
+    case "get_context": {
+      const { settings } = await loadSettings(ws);
+      const q = String(args.query ?? "").trim();
+      if (!q) throw new HttpError(422, "invalid", "query is required.");
+      const ctx = await getContext(ws, settings, { query: q, includeClosed: args.include_closed !== false });
+      return {
+        query: ctx.query,
+        open_tasks: ctx.open_tasks.map(compact),
+        recently_closed_tasks: ctx.recently_closed_tasks.map(compact),
+        waiting_on_others: ctx.waiting_on_others,
+        meetings: ctx.meetings,
+        notes: ctx.notes,
+        personal_notes: ctx.personal_notes.map(compactPersonalNote),
+        upcoming_meetings: ctx.upcoming_meetings,
+      };
+    }
+    case "search_meetings": {
+      const meetings = await searchMeetings(ws, {
+        q: typeof args.query === "string" ? args.query : "",
+        since: typeof args.since === "string" ? args.since : "",
+        limit: Math.min(Number(args.limit) || 15, 50),
+      });
+      return { meetings };
     }
     case "request_refresh": {
       const days = typeof args.backfill_days === "number" ? args.backfill_days : 0;
@@ -210,9 +509,8 @@ async function handle(env: Env, key: string, msg: Rpc): Promise<Record<string, u
       return reply({
         protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "work-briefing", version: "1.0.0" },
-        instructions:
-          "Tasks from the user's work briefing. Read a task's revision before editing it; a 409-style conflict returns the latest values.",
+        serverInfo: { name: "work-briefing", version: "1.1.0" },
+        instructions: MCP_INSTRUCTIONS,
       });
     }
     case "ping":

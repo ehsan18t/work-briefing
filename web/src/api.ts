@@ -1,14 +1,19 @@
 // Calls to the Worker. State changes carry X-Requested-With, which the Worker requires (CSRF).
 import type {
   Brief,
+  ContextBundle,
   Me,
+  MeetingMemory,
   Option,
+  PersonalNoteView,
   Priority,
+  RepeatRule,
   Runner,
   RunView,
   Settings,
   TaskDetail,
   TaskPatch,
+  TaskScope,
   TaskView,
 } from "../../shared/types";
 
@@ -71,9 +76,13 @@ export const api = {
   addTask: (data: {
     title: string;
     planned_date?: string | null;
+    due_date?: string | null;
     priority?: Priority;
+    scope?: TaskScope;
+    repeat_rule?: RepeatRule;
     project?: string;
     notes?: string;
+    checklist_items?: string[];
     op_id: string;
   }) => call<{ task: TaskView }>("POST", "/api/tasks", data),
   editTask: (id: string, patch: TaskPatch) => call<{ task: TaskView }>("PATCH", `/api/tasks/${id}`, patch),
@@ -106,6 +115,25 @@ export const api = {
     call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
   dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
   reopenNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/reopen`, {}),
+  personalNotes: (q = "") =>
+    call<{ notes: PersonalNoteView[] }>("GET", `/api/personal-notes?${new URLSearchParams({ q })}`),
+  addPersonalNote: (data: { title: string; body?: string; items?: string[]; pinned?: boolean }) =>
+    call<{ note: PersonalNoteView }>("POST", "/api/personal-notes", data),
+  editPersonalNote: (
+    id: string,
+    patch: {
+      revision?: number;
+      title?: string;
+      body?: string;
+      append_body?: string;
+      add_items?: string[];
+      toggle_items?: { item: number | string; checked?: boolean }[];
+      pinned?: boolean;
+    },
+  ) => call<{ note: PersonalNoteView }>("PATCH", `/api/personal-notes/${id}`, patch),
+  deletePersonalNote: (id: string) => call<{ ok: true }>("DELETE", `/api/personal-notes/${id}`),
+  context: (q: string) => call<ContextBundle>("GET", `/api/context?${new URLSearchParams({ q })}`),
+  meetings: (q = "") => call<{ meetings: MeetingMemory[] }>("GET", `/api/meetings?${new URLSearchParams({ q })}`),
   logout: async () => {
     await call<Record<string, never>>("POST", "/auth/logout", {});
     localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));

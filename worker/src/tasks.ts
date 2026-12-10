@@ -1,5 +1,12 @@
 // Task operations shared by the website and MCP. Every call is scoped to one workspace database.
 
+import {
+  addChecklistItems,
+  appendText,
+  checklistSummary,
+  resetChecklist,
+  toggleChecklistItems,
+} from "../../shared/checklist.ts";
 import { index, parse, type Query, score, trigrams } from "../../shared/search.ts";
 import {
   type Brief,
@@ -8,11 +15,16 @@ import {
   NOTE_TYPES,
   PRIORITY_LEVELS,
   type Priority,
+  REPEAT_RULES,
+  type RepeatRule,
+  TASK_SCOPES,
+  type TaskScope,
   type TaskView,
   type UpcomingMeeting,
 } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
+import { noteView } from "./personal_notes.ts";
 import {
   compareSort,
   dayIn,
@@ -81,12 +93,46 @@ function facts(row: Row): Record<string, unknown> {
 }
 
 const VALID_PRIORITIES = new Set<string>(PRIORITY_LEVELS);
+const VALID_SCOPES = new Set<string>(TASK_SCOPES);
+const VALID_REPEATS = new Set<string>(REPEAT_RULES);
 const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "focusTime"]);
 const UPCOMING_MEETING_DAYS = 4;
 
 function normPriority(raw: unknown): Priority {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
   return VALID_PRIORITIES.has(s) ? (s as Priority) : "";
+}
+
+function normScope(raw: unknown): TaskScope {
+  return typeof raw === "string" && raw.trim().toLowerCase() === "personal" ? "personal" : "work";
+}
+
+function normRepeat(raw: unknown): RepeatRule {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return VALID_REPEATS.has(s) ? (s as RepeatRule) : "";
+}
+
+export function nextRecurrenceDate(baseYmd: string, rule: Exclude<RepeatRule, "">, todayYmd: string): string {
+  const start = baseYmd >= todayYmd ? baseYmd : todayYmd;
+  const [y, m, d] = start.split("-").map(Number);
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1));
+  if (rule === "daily") {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  } else if (rule === "weekdays") {
+    do {
+      dt.setUTCDate(dt.getUTCDate() + 1);
+    } while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6);
+  } else if (rule === "weekly") {
+    dt.setUTCDate(dt.getUTCDate() + 7);
+  } else if (rule === "monthly") {
+    const targetMonth = dt.getUTCMonth() + 1;
+    const origDay = dt.getUTCDate();
+    dt.setUTCDate(1);
+    dt.setUTCMonth(targetMonth);
+    const lastDay = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
+    dt.setUTCDate(Math.min(origDay, lastDay));
+  }
+  return dt.toISOString().slice(0, 10);
 }
 
 function rankTask(row: Row): RankTask {
@@ -110,17 +156,21 @@ function rankTask(row: Row): RankTask {
 
 export function view(row: Row, ranked?: Ranked): TaskView {
   const f = facts(row);
+  const notesText = str(row.notes);
   const t: TaskView = {
     id: str(row.id),
     revision: num(row.revision) || 1,
     title: str(row.title),
     project: str(row.project),
+    scope: normScope(row.scope),
+    repeat_rule: normRepeat(row.repeat_rule),
     kind: str(row.kind) || "task",
     origin: str(row.origin),
     status: str(row.status),
     due_date: row.due_date === null ? null : str(row.due_date) || null,
     planned_date: row.planned_date === null ? null : str(row.planned_date) || null,
-    notes: str(row.notes),
+    notes: notesText,
+    checklist: checklistSummary(notesText),
     link: str(row.link),
     requester: str(row.requester),
     waiting_on_me: str(row.waiting_on_me),
@@ -197,7 +247,7 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
   const closedNoteCutoff = new Date(at - 30 * 86_400_000).toISOString();
   const calFrom = new Date(at - 24 * 3_600_000).toISOString();
   const calUntil = new Date(at + (UPCOMING_MEETING_DAYS + 1) * 86_400_000).toISOString();
-  const [active, closed, notes, fyi, calendar, closedNotes] = await ws.many([
+  const [active, closed, notes, fyi, calendar, closedNotes, personalNotes] = await ws.many([
     { sql: `SELECT * FROM tasks WHERE status IN (${marks})`, args: ACTIVE },
     {
       sql: "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?",
@@ -223,6 +273,9 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
             WHERE closed_at IS NOT NULL AND closed_at >= ?
             ORDER BY closed_at DESC LIMIT 60`,
       args: [closedNoteCutoff],
+    },
+    {
+      sql: "SELECT * FROM personal_notes ORDER BY pinned DESC, updated_at DESC LIMIT 100",
     },
   ]);
   const tiers = Object.fromEntries(TIERS.map((t) => [t, [] as { v: TaskView; r: Ranked }[]])) as Record<
@@ -273,6 +326,7 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
       link: str(n.link),
       closed_at: str(n.closed_at),
     })),
+    personal_notes: (personalNotes ?? []).map(noteView),
   };
 }
 
@@ -297,6 +351,9 @@ export async function reopenNote(ws: Db, id: string, actor: Actor): Promise<void
 export type SearchOpts = {
   q?: string;
   status?: "active" | "closed" | "all";
+  scope?: "work" | "personal" | "all" | undefined;
+  priority?: string | undefined;
+  project?: string | undefined;
   /** Last activity on or after this date or time (ISO). */
   since?: string | undefined;
   /** Last activity before this date or time (ISO). */
@@ -317,6 +374,23 @@ function filters(opts: SearchOpts): { where: string[]; args: (string | number)[]
     const list = status === "active" ? ACTIVE : CLOSED;
     where.push(`t.status IN (${list.map(() => "?").join(", ")})`);
     args.push(...list);
+  }
+  if (opts.scope === "work" || opts.scope === "personal") {
+    where.push("COALESCE(t.scope, 'work') = ?");
+    args.push(opts.scope);
+  }
+  if (opts.priority && opts.priority !== "all") {
+    const p = opts.priority.toLowerCase();
+    if (p === "auto") {
+      where.push("COALESCE(t.priority, '') = ''");
+    } else if (VALID_PRIORITIES.has(p)) {
+      where.push("t.priority = ?");
+      args.push(p);
+    }
+  }
+  if (opts.project) {
+    where.push("lower(t.project) = lower(?)");
+    args.push(opts.project);
   }
   for (const [key, op] of [
     ["since", ">="],
@@ -541,12 +615,57 @@ function checkPriority(v: unknown): Priority {
   return p as Priority;
 }
 
+function checkScope(v: unknown): TaskScope {
+  if (v === undefined || v === null || v === "") return "work";
+  if (typeof v !== "string") throw new HttpError(422, "invalid", "scope must be work or personal.");
+  const s = v.trim().toLowerCase();
+  if (!VALID_SCOPES.has(s)) throw new HttpError(422, "invalid", "scope must be work or personal.");
+  return s as TaskScope;
+}
+
+function checkRepeat(v: unknown): RepeatRule {
+  if (v === undefined || v === null || v === "") return "";
+  if (typeof v !== "string")
+    throw new HttpError(422, "invalid", "repeat_rule must be daily, weekdays, weekly, monthly, or empty.");
+  const s = v.trim().toLowerCase();
+  if (s === "" || s === "none") return "";
+  if (!VALID_REPEATS.has(s))
+    throw new HttpError(422, "invalid", "repeat_rule must be daily, weekdays, weekly, monthly, or empty.");
+  return s as RepeatRule;
+}
+
+function checkChecklistInput(v: unknown, field: string): string[] {
+  if (!Array.isArray(v)) throw new HttpError(422, "invalid", `${field} must be a list of strings.`);
+  return v.map((x) => {
+    if (typeof x !== "string") throw new HttpError(422, "invalid", `${field} items must be text.`);
+    return x.trim();
+  });
+}
+
+function checkChecklistToggles(v: unknown): { item: number | string; checked?: boolean }[] {
+  if (!Array.isArray(v)) throw new HttpError(422, "invalid", "toggle_checklist_items must be a list.");
+  return v.map((entry) => {
+    if (!entry || typeof entry !== "object") throw new HttpError(422, "invalid", "Invalid toggle entry.");
+    const rec = entry as Record<string, unknown>;
+    const item = rec.item;
+    if (typeof item !== "number" && typeof item !== "string")
+      throw new HttpError(422, "invalid", "Each toggle entry needs an item index or text.");
+    const checked = rec.checked;
+    if (checked !== undefined && typeof checked !== "boolean")
+      throw new HttpError(422, "invalid", "checked must be true or false.");
+    return checked === undefined ? { item } : { item, checked };
+  });
+}
+
 export type AddInput = {
   title: unknown;
   planned_date?: unknown;
   due_date?: unknown;
   notes?: unknown;
+  checklist_items?: unknown;
   project?: unknown;
+  scope?: unknown;
+  repeat_rule?: unknown;
   priority?: unknown;
   op_id?: unknown;
 };
@@ -555,8 +674,16 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
   const title = checkText(input.title, "title", 300, true);
   const planned = input.planned_date === undefined ? null : checkDate(input.planned_date, "planned_date");
   const due = input.due_date === undefined ? null : checkDate(input.due_date, "due_date");
-  const notes = input.notes === undefined ? "" : checkText(input.notes, "notes", 4000);
-  const project = input.project === undefined ? "General" : checkText(input.project, "project", 80) || "General";
+  let notes = input.notes === undefined ? "" : checkText(input.notes, "notes", 4000);
+  if (input.checklist_items !== undefined) {
+    notes = addChecklistItems(notes, checkChecklistInput(input.checklist_items, "checklist_items"));
+    if (notes.length > 4000) throw new HttpError(422, "invalid", "notes is longer than 4000 characters.");
+  }
+  const scope = checkScope(input.scope);
+  const repeatRule = checkRepeat(input.repeat_rule);
+  const defaultProject = scope === "personal" ? "Personal" : "General";
+  const project =
+    input.project === undefined ? defaultProject : checkText(input.project, "project", 80) || defaultProject;
   const priority = input.priority === undefined ? "" : checkPriority(input.priority);
   const userPriority = priority ? 1 : 0;
   const opId = input.op_id === undefined ? "" : checkText(input.op_id, "op_id", 100);
@@ -578,10 +705,27 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
     const at = now();
     const stmts: Stmt[] = [
       {
-        sql: `INSERT INTO tasks (id, title, project, origin, category, status, priority, user_priority, due_date, notes, created_at,
+        sql: `INSERT INTO tasks (id, title, project, scope, repeat_rule, origin, category, status, priority, user_priority, due_date, notes, created_at,
                updated_at, kind, first_seen, last_activity, user_title, facts_json, planned_date, revision, created_by)
-              VALUES (?, ?, ?, 'other', 'action', 'open', ?, ?, ?, ?, ?, ?, 'task', ?, ?, 1, ?, ?, 1, ?)`,
-        args: [id, title, project, priority, userPriority, due, notes, at, at, at, at, facts, planned, actor],
+              VALUES (?, ?, ?, ?, ?, 'other', 'action', 'open', ?, ?, ?, ?, ?, ?, 'task', ?, ?, 1, ?, ?, 1, ?)`,
+        args: [
+          id,
+          title,
+          project,
+          scope,
+          repeatRule,
+          priority,
+          userPriority,
+          due,
+          notes,
+          at,
+          at,
+          at,
+          at,
+          facts,
+          planned,
+          actor,
+        ],
       },
       {
         sql: "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -621,7 +765,12 @@ export type EditInput = {
   planned_date?: unknown;
   due_date?: unknown;
   notes?: unknown;
+  append_notes?: unknown;
+  add_checklist_items?: unknown;
+  toggle_checklist_items?: unknown;
   project?: unknown;
+  scope?: unknown;
+  repeat_rule?: unknown;
   priority?: unknown;
 };
 
@@ -702,17 +851,48 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     args.push(due);
     changes.due_date = due;
   }
+  let nextNotes = str(row.notes);
+  let notesChanged = false;
   if (input.notes !== undefined) {
-    const notes = checkText(input.notes, "notes", 4000);
+    nextNotes = checkText(input.notes, "notes", 4000);
+    notesChanged = true;
+  }
+  if (input.append_notes !== undefined) {
+    nextNotes = appendText(nextNotes, checkText(input.append_notes, "append_notes", 4000));
+    notesChanged = true;
+  }
+  if (input.add_checklist_items !== undefined) {
+    nextNotes = addChecklistItems(nextNotes, checkChecklistInput(input.add_checklist_items, "add_checklist_items"));
+    notesChanged = true;
+  }
+  if (input.toggle_checklist_items !== undefined) {
+    const res = toggleChecklistItems(nextNotes, checkChecklistToggles(input.toggle_checklist_items));
+    nextNotes = res.body;
+    notesChanged = true;
+  }
+  if (notesChanged) {
+    if (nextNotes.length > 4000) throw new HttpError(422, "invalid", "notes is longer than 4000 characters.");
     sets.push("notes = ?");
-    args.push(notes);
-    changes.notes = notes.length > 80 ? `${notes.slice(0, 80)}…` : notes;
+    args.push(nextNotes);
+    changes.notes = nextNotes.length > 80 ? `${nextNotes.slice(0, 80)}…` : nextNotes;
   }
   if (input.project !== undefined) {
     const project = checkText(input.project, "project", 80) || "General";
     sets.push("project = ?");
     args.push(project);
     changes.project = project;
+  }
+  if (input.scope !== undefined) {
+    const scope = checkScope(input.scope);
+    sets.push("scope = ?");
+    args.push(scope);
+    changes.scope = scope;
+  }
+  if (input.repeat_rule !== undefined) {
+    const repeatRule = checkRepeat(input.repeat_rule);
+    sets.push("repeat_rule = ?");
+    args.push(repeatRule);
+    changes.repeat_rule = repeatRule || null;
   }
   if (input.priority !== undefined) {
     const priority = checkPriority(input.priority);
@@ -724,7 +904,7 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     throw new HttpError(
       422,
       "invalid",
-      "Nothing to change: send title, planned_date, due_date, notes, project or priority.",
+      "Nothing to change: send title, planned_date, due_date, notes, append_notes, checklist updates, project, scope, repeat_rule or priority.",
     );
   return guarded(ws, id, input.revision, sets, args, actor, "edit", changes);
 }
@@ -736,6 +916,7 @@ export async function setStatus(
   action: "complete" | "drop" | "reopen",
   actor: Actor,
   outcome?: unknown,
+  tz = "UTC",
 ): Promise<TaskView> {
   if (typeof revision !== "number" || !Number.isInteger(revision))
     throw new HttpError(422, "invalid", "revision is required: send the revision you last read.");
@@ -761,6 +942,34 @@ export async function setStatus(
   }
   if (CLOSED.includes(status)) throw new HttpError(422, "invalid", `Task ${id} is already closed.`);
   const note = outcome === undefined ? "" : checkText(outcome, "outcome", 300);
+
+  // Completing a recurring task advances its date(s) and resets checklist items instead of closing it permanently.
+  const repeat = normRepeat(row.repeat_rule);
+  if (action === "complete" && repeat) {
+    const today = dayIn(Date.now(), tz);
+    const curDue = row.due_date === null ? null : str(row.due_date).slice(0, 10) || null;
+    const curPlan = row.planned_date === null ? null : str(row.planned_date).slice(0, 10) || null;
+    const nextDue = curDue ? nextRecurrenceDate(curDue, repeat, today) : null;
+    const nextPlan = curPlan
+      ? nextRecurrenceDate(curPlan, repeat, today)
+      : curDue
+        ? null
+        : nextRecurrenceDate(today, repeat, today);
+    const resetNotes = resetChecklist(str(row.notes));
+    const sets = ["due_date = ?", "planned_date = ?", "notes = ?", "last_activity = ?"];
+    const args: (string | number | null)[] = [nextDue, nextPlan, resetNotes, now()];
+    if (note) {
+      sets.push("outcome = ?");
+      args.push(note);
+    }
+    return guarded(ws, id, revision, sets, args, actor, "complete_recurring", {
+      repeat_rule: repeat,
+      next_due: nextDue,
+      next_planned: nextPlan,
+      ...(note ? { outcome: note } : {}),
+    });
+  }
+
   return guarded(
     ws,
     id,
@@ -777,6 +986,64 @@ export async function setStatus(
     action,
     note ? { outcome: note } : {},
   );
+}
+
+const PRIORITY_RANK: Record<string, number> = { low: 1, "": 2, medium: 2, high: 3, urgent: 4 };
+
+export async function bulkReschedule(
+  ws: Db,
+  settings: Settings,
+  input: {
+    to_date: unknown;
+    ids?: unknown;
+    scope?: unknown;
+    max_priority?: unknown;
+    include_due?: unknown;
+  },
+  actor: Actor,
+): Promise<{ moved: TaskView[]; count: number; to_date: string }> {
+  const toDate = checkDate(input.to_date, "to_date");
+  if (!toDate) throw new HttpError(422, "invalid", "to_date must be a valid YYYY-MM-DD date.");
+  const b = await brief(ws, settings);
+  let pool = Object.values(b.tiers).flat();
+
+  if (Array.isArray(input.ids) && input.ids.length) {
+    const idSet = new Set(input.ids.map((x) => String(x).toUpperCase()));
+    pool = pool.filter((t) => idSet.has(t.id));
+  } else {
+    const scope = typeof input.scope === "string" ? input.scope.trim().toLowerCase() : "all";
+    const maxPriRaw = typeof input.max_priority === "string" ? input.max_priority.trim().toLowerCase() : "medium";
+    const maxRank = PRIORITY_RANK[maxPriRaw] ?? 2;
+    const includeDue = input.include_due === true;
+    pool = pool.filter((t) => {
+      if (scope === "work" && t.scope !== "work") return false;
+      if (scope === "personal" && t.scope !== "personal") return false;
+      if (t.tier !== "today" && t.tier !== "now") return false;
+      if ((PRIORITY_RANK[t.priority] ?? 2) > maxRank) return false;
+      if (!includeDue && t.due_date && t.due_date.slice(0, 10) < toDate) return false;
+      return true;
+    });
+  }
+
+  if (!pool.length) return { moved: [], count: 0, to_date: toDate };
+  const at = now();
+  const stmts: Stmt[] = [];
+  for (const t of pool) {
+    stmts.push({
+      sql: "UPDATE tasks SET planned_date = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+      args: [toDate, at, t.id],
+    });
+    stmts.push({
+      sql: "INSERT INTO task_history(task_id, at, actor, action, changes_json) VALUES (?, ?, ?, 'reschedule', ?)",
+      args: [t.id, at, actor, JSON.stringify({ planned_date: toDate })],
+    });
+  }
+  await ws.tx(stmts);
+  const refreshed = await ws.all(
+    `SELECT * FROM tasks WHERE id IN (${pool.map(() => "?").join(", ")})`,
+    pool.map((t) => t.id),
+  );
+  return { moved: refreshed.map((r) => view(r)), count: refreshed.length, to_date: toDate };
 }
 
 export function pickSettingsUpdate(input: unknown): Settings {

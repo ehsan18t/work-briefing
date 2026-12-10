@@ -35,6 +35,13 @@ export const PRIORITY_META: Record<string, { label: string; color: string }> = {
   low: { label: "Low", color: "gray" },
 };
 
+export const REPEAT_LABEL: Record<string, string> = {
+  daily: "Daily",
+  weekdays: "Weekdays",
+  weekly: "Weekly",
+  monthly: "Monthly",
+};
+
 export const ORIGIN_LABEL: Record<string, string> = {
   chat_dm: "DM",
   chat_group: "Group chat",

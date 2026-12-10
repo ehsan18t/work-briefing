@@ -1,11 +1,24 @@
 // /api/*: the website's API. The user always comes from the session, a bot key or a job key.
 import { SESSION_COOKIE } from "./auth.ts";
+import { getContext, searchMeetings } from "./context.ts";
 import { num, str } from "./db.ts";
 import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
+import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { cancelRun, connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
 import { DEFAULTS, SettingsError, validate } from "./settings.ts";
-import { addTask, brief, detail, dismissNote, editTask, loadSettings, reopenNote, search, setStatus } from "./tasks.ts";
+import {
+  addTask,
+  brief,
+  bulkReschedule,
+  detail,
+  dismissNote,
+  editTask,
+  loadSettings,
+  reopenNote,
+  search,
+  setStatus,
+} from "./tasks.ts";
 import {
   disableBotKey,
   mintDatabaseToken,
@@ -21,6 +34,7 @@ const TASK = /^\/api\/tasks\/([TFLW]-\d{1,6})(?:\/(complete|drop|reopen))?$/;
 const RUN = /^\/api\/runs\/([0-9a-f-]{36})$/;
 const RUN_CANCEL = /^\/api\/runs\/([0-9a-f-]{36})\/cancel$/;
 const NOTE = /^\/api\/notes\/([FLWI]-\d{1,6})\/(dismiss|reopen)$/;
+const PERSONAL_NOTE = /^\/api\/personal-notes\/(P-\d{1,6})$/;
 
 async function sessionUser(req: Request, env: Env): Promise<User> {
   const user = await userBySession(env, cookies(req).get(SESSION_COOKIE) ?? "");
@@ -87,10 +101,14 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   if (path === "/api/tasks" && method === "GET") {
     const { settings } = await loadSettings(ws);
     const status = url.searchParams.get("status");
+    const scopeParam = url.searchParams.get("scope");
     return json(
       await search(ws, settings, {
         q: url.searchParams.get("q") ?? "",
         status: status === "closed" || status === "all" ? status : "active",
+        scope: scopeParam === "work" || scopeParam === "personal" ? scopeParam : undefined,
+        priority: url.searchParams.get("priority") ?? undefined,
+        project: url.searchParams.get("project") ?? undefined,
         since: url.searchParams.get("since") ?? undefined,
         until: url.searchParams.get("until") ?? undefined,
         cursor: url.searchParams.get("cursor") ?? undefined,
@@ -100,6 +118,10 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
   }
   if (path === "/api/tasks" && method === "POST") {
     return json({ task: await addTask(ws, await body(req), "web") }, 201);
+  }
+  if (path === "/api/tasks/reschedule" && method === "POST") {
+    const { settings } = await loadSettings(ws);
+    return json(await bulkReschedule(ws, settings, await body(req), "web"));
   }
   const t = TASK.exec(path);
   if (t?.[1]) {
@@ -111,8 +133,9 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     if (!t[2] && method === "PATCH") return json({ task: await editTask(ws, id, await body(req), "web") });
     if (t[2] && method === "POST") {
       const b = await body<{ revision?: unknown; outcome?: unknown }>(req);
+      const { settings } = await loadSettings(ws);
       const action = t[2] as "complete" | "drop" | "reopen";
-      return json({ task: await setStatus(ws, id, b.revision, action, "web", b.outcome) });
+      return json({ task: await setStatus(ws, id, b.revision, action, "web", b.outcome, settings.user.timezone) });
     }
   }
 
@@ -121,6 +144,45 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     if (n[2] === "reopen") await reopenNote(ws, n[1], "web");
     else await dismissNote(ws, n[1], "web");
     return json({ ok: true });
+  }
+
+  if (path === "/api/personal-notes" && method === "GET") {
+    return json({
+      notes: await listPersonalNotes(ws, {
+        q: url.searchParams.get("q") ?? "",
+        pinnedOnly: url.searchParams.get("pinned") === "1",
+      }),
+    });
+  }
+  if (path === "/api/personal-notes" && method === "POST") {
+    return json({ note: await addPersonalNote(ws, await body(req)) }, 201);
+  }
+  const pn = PERSONAL_NOTE.exec(path);
+  if (pn?.[1]) {
+    if (method === "PATCH") return json({ note: await editPersonalNote(ws, pn[1], await body(req)) });
+    if (method === "DELETE") {
+      await deletePersonalNote(ws, pn[1]);
+      return json({ ok: true });
+    }
+  }
+
+  if (path === "/api/context" && method === "GET") {
+    const { settings } = await loadSettings(ws);
+    return json(
+      await getContext(ws, settings, {
+        query: url.searchParams.get("q") ?? "",
+        includeClosed: url.searchParams.get("include_closed") !== "0",
+      }),
+    );
+  }
+  if (path === "/api/meetings" && method === "GET") {
+    return json({
+      meetings: await searchMeetings(ws, {
+        q: url.searchParams.get("q") ?? "",
+        since: url.searchParams.get("since") ?? "",
+        limit: Number(url.searchParams.get("limit")) || 15,
+      }),
+    });
   }
 
   if (path === "/api/settings" && method === "GET") {

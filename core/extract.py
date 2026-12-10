@@ -214,7 +214,7 @@ def build_prompt(
             }
             for p in (config.get("projects") or [])
         ],
-        "open_tasks": [_task_view(t) for t in db.get_active_tasks()],
+        "open_tasks": [_task_view(t) for t in db.get_active_tasks() if (t.get("scope") or "work") != "personal"],
         **({"open_waiting": open_waiting} if open_waiting else {}),
         **({"open_info": open_info} if open_info else {}),
         "recently_closed": [

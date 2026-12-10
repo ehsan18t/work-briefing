@@ -30,6 +30,7 @@ export function TasksPage() {
   const [q, setQ] = useState(search.q ?? "");
   const [debounced] = useDebouncedValue(q.trim(), 300);
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
+  const [scopeFilter, setScopeFilter] = useState<string>("ALL");
   const status = search.status ?? "active";
   // The recent tasks load once per status; typing filters them in the browser, with no round trip.
   const all = useQuery({ queryKey: ["tasks", "", status], queryFn: () => api.tasks("", status, LOADED) });
@@ -56,9 +57,11 @@ export function TasksPage() {
       remote.data && debounced && debounced === q.trim()
         ? [...local, ...remote.data.tasks.filter((t) => !seen.has(t.id))]
         : local;
-    if (priorityFilter === "ALL") return base;
-    return base.filter((t) => (t.priority || "auto") === priorityFilter);
-  }, [local, remote.data, debounced, q, priorityFilter]);
+    let out = base;
+    if (priorityFilter !== "ALL") out = out.filter((t) => (t.priority || "auto") === priorityFilter);
+    if (scopeFilter !== "ALL") out = out.filter((t) => t.scope === scopeFilter);
+    return out;
+  }, [local, remote.data, debounced, q, priorityFilter, scopeFilter]);
   const searchingOlder = truncated && q.trim() !== "" && (debounced !== q.trim() || remote.isFetching);
 
   return (
@@ -76,6 +79,16 @@ export function TasksPage() {
           rightSection={q ? <CloseButton aria-label="Clear search" onClick={() => setQ("")} /> : null}
           value={q}
           onChange={(e) => setQ(e.currentTarget.value)}
+        />
+        <Select
+          aria-label="Filter by scope"
+          value={scopeFilter}
+          onChange={(v) => setScopeFilter(v || "ALL")}
+          data={[
+            { value: "ALL", label: "All scopes" },
+            { value: "work", label: "Work" },
+            { value: "personal", label: "Personal" },
+          ]}
         />
         <Select
           aria-label="Filter by priority"
@@ -139,7 +152,7 @@ export function TasksPage() {
             !searchingOlder && (
               <EmptyState
                 message={
-                  q.trim() || priorityFilter !== "ALL"
+                  q.trim() || priorityFilter !== "ALL" || scopeFilter !== "ALL"
                     ? "No tasks match your search and filters."
                     : status === "closed"
                       ? "No closed tasks yet."
@@ -148,13 +161,14 @@ export function TasksPage() {
                         : "No tasks yet."
                 }
                 action={
-                  q.trim() || priorityFilter !== "ALL" ? (
+                  q.trim() || priorityFilter !== "ALL" || scopeFilter !== "ALL" ? (
                     <Button
                       size="xs"
                       variant="light"
                       onClick={() => {
                         setQ("");
                         setPriorityFilter("ALL");
+                        setScopeFilter("ALL");
                       }}
                     >
                       Clear search and filters

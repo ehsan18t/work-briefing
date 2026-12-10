@@ -12,6 +12,7 @@ import {
   IconFlagFilled,
   IconLayoutSidebarRight,
   IconRotateClockwise,
+  IconSun,
   IconTrash,
 } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -20,7 +21,7 @@ import dayjs from "dayjs";
 import { useEffect, useRef, useState } from "react";
 import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
-import { day, ORIGIN_LABEL, PRIORITY_META } from "../format";
+import { day, ORIGIN_LABEL, PRIORITY_META, REPEAT_LABEL } from "../format";
 
 const KIND: Record<string, string> = { review: "Review", rsvp: "RSVP", qa: "QA", reply: "Reply" };
 
@@ -44,9 +45,12 @@ export function useTaskActions() {
   const status = useMutation({
     mutationFn: (v: { task: TaskView; action: "complete" | "drop" | "reopen" }) =>
       api.setStatus(v.task.id, v.action, v.task.revision),
-    onSuccess: (_d, v) =>
+    onSuccess: (d, v) =>
       notifications.show({
-        message: `${v.task.id} ${v.action === "complete" ? "done" : v.action === "drop" ? "dropped" : "reopened"}`,
+        message:
+          v.action === "complete" && v.task.repeat_rule
+            ? `${v.task.id} done. Next: ${day(d.task.due_date || d.task.planned_date)}`
+            : `${v.task.id} ${v.action === "complete" ? "done" : v.action === "drop" ? "dropped" : "reopened"}`,
       }),
     onError,
     onSettled: done,
@@ -70,10 +74,12 @@ export function TaskRow({
   task,
   showReason = true,
   showProject = true,
+  showScope = true,
 }: {
   task: TaskView;
   showReason?: boolean;
   showProject?: boolean;
+  showScope?: boolean;
 }) {
   const { status, edit } = useTaskActions();
   const navigate = useNavigate();
@@ -86,6 +92,8 @@ export function TaskRow({
     if (menuOpen) (menuView === "actions" ? firstItem : backItem).current?.focus({ preventScroll: true });
   }, [menuOpen, menuView]);
   const closed = task.status === "completed" || task.status === "cancelled";
+  const todayStr = dayjs().format("YYYY-MM-DD");
+  const plannedToday = task.planned_date === todayStr;
   const plan = (value: string | null) => {
     setMenuOpen(false);
     edit.mutate({ id: task.id, patch: { revision: task.revision, planned_date: value } });
@@ -101,9 +109,11 @@ export function TaskRow({
       : ORIGIN_LABEL[task.origin] || (task.created_by === "website" ? "Manual" : "");
   const followUp = task.kind === "review" && task.re_review;
   const context = [
-    showProject && task.project !== "General" ? task.project : "",
+    showProject && task.project !== "General" && task.project !== "Personal" ? task.project : "",
     originTag,
     followUp ? "" : KIND[task.kind],
+    task.checklist.total > 0 ? `${task.checklist.done}/${task.checklist.total} items` : "",
+    task.repeat_rule ? (REPEAT_LABEL[task.repeat_rule] ?? task.repeat_rule) : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -140,6 +150,11 @@ export function TaskRow({
             {task.title}
           </Anchor>
           <div className="wb-row-meta">
+            {showScope && task.scope === "personal" && (
+              <span className="wb-task-signal" data-tone="followup">
+                Personal
+              </span>
+            )}
             {followUp && (
               <span className="wb-task-signal" data-tone="followup">
                 Follow-up
@@ -185,6 +200,19 @@ export function TaskRow({
         </div>
 
         <Group gap={2} wrap="nowrap" className="wb-row-actions">
+          {!closed && !plannedToday && (
+            <Tooltip label="Plan for today">
+              <ActionIcon
+                size={36}
+                variant="subtle"
+                color="gray"
+                aria-label="Plan for today"
+                onClick={() => plan(todayStr)}
+              >
+                <IconSun size={16} stroke={1.8} />
+              </ActionIcon>
+            </Tooltip>
+          )}
           {task.link && (
             <Tooltip label="Open source">
               <ActionIcon
