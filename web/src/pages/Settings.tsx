@@ -159,13 +159,23 @@ function parseOverrides(text: string): Record<string, string> {
   return out;
 }
 
-function SettingsForm({ initial, version: initialVersion }: { initial: Settings; version: number }) {
+function modelText(settings: Settings): string {
+  return JSON.stringify({ profiles: settings.llm.profiles, models: settings.llm.models }, null, 2);
+}
+
+function SettingsForm({
+  initial,
+  version: initialVersion,
+  needsSave,
+}: {
+  initial: Settings;
+  version: number;
+  needsSave: boolean;
+}) {
   const qc = useQueryClient();
   const form = useForm<Settings>({ initialValues: initial });
   const [version, setVersion] = useState(initialVersion);
-  const [models, setModels] = useState(
-    JSON.stringify({ profiles: initial.llm.profiles, models: initial.llm.models }, null, 2),
-  );
+  const [models, setModels] = useState(() => modelText(initial));
   const [overrides, setOverrides] = useState(overridesText(initial.chat.user_name_overrides));
   const discovered = useQuery({ queryKey: ["discovered"], queryFn: api.discovered });
   const spaces = useGoogleOptions("spaces");
@@ -192,10 +202,14 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
     },
     onSuccess: (d) => {
       setVersion(d.version);
+      form.setInitialValues(d.settings);
       form.setValues(d.settings);
       form.resetDirty(d.settings);
+      setModels(modelText(d.settings));
+      setOverrides(overridesText(d.settings.chat.user_name_overrides));
       notifications.show({ color: "teal", message: "Settings saved. They apply from the next refresh." });
       qc.invalidateQueries({ queryKey: ["me"] });
+      qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["brief"] });
     },
     onError: (err: Error) => {
@@ -212,11 +226,14 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
   });
 
   const projectKeys = v.projects.map((p) => p.shorthand || p.name).filter(Boolean);
-  const saveBar = (
-    <Paper px="md" py="xs" radius="md" className="wb-save-bar">
+  const saved = form.getInitialValues();
+  const dirty =
+    form.isDirty() || models !== modelText(saved) || overrides !== overridesText(saved.chat.user_name_overrides);
+  const saveBar = (dirty || needsSave || save.isPending) && (
+    <Paper px="sm" py={6} radius="md" className="wb-save-bar">
       <Group justify="space-between" align="center" gap={8} wrap="nowrap">
         <Text size="xs" c="dimmed">
-          Applies on the next refresh.
+          {dirty ? "Unsaved changes" : "Applies on the next refresh"}
         </Text>
         <Button size="sm" onClick={() => save.mutate()} loading={save.isPending}>
           Save settings
@@ -241,7 +258,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               description="Matches mail addressed to you; also the Jira login email by default"
               {...form.getInputProps("user.email")}
             />
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <Select label="Timezone" searchable data={TIMEZONES} {...form.getInputProps("user.timezone")} />
               <NumberInput
                 label="Morning refresh hour"
@@ -260,7 +277,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
         <Stack>
           <Section
             title="Projects"
-            description="Bind each project's Google Chat spaces & group chats, GitHub repositories, Jira Cloud site, and keywords so tasks map directly to the right project."
+            description="Match requests to projects using chat spaces, repositories, Jira sites, and keywords."
           >
             <PickerButton state={spaces} label="Load spaces & group chats" />
             {v.projects.map((proj, i) => {
@@ -269,35 +286,33 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               const siteStatusOpts = (host ? opts[`jira_status:${host}`] : undefined) ?? opts.jira_status ?? [];
               return (
                 // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity beyond their position
-                <Paper key={i} p="md" radius="md" className="wb-surface-subtle">
+                <Paper key={i} radius="md" className="wb-project-fields">
                   <Stack gap="xs">
-                    <Group align="flex-end">
-                      <TextInput label="Name" style={{ flex: 2 }} {...form.getInputProps(`projects.${i}.name`)} />
+                    <Group align="flex-end" className="wb-project-name">
+                      <TextInput label="Name" {...form.getInputProps(`projects.${i}.name`)} />
                       <TextInput
                         label="Shorthand"
                         placeholder="e.g. ENS"
-                        style={{ flex: 1 }}
                         {...form.getInputProps(`projects.${i}.shorthand`)}
                       />
                       <ActionIcon
                         variant="subtle"
                         color="red"
-                        mb={4}
                         onClick={() => form.removeListItem("projects", i)}
-                        aria-label="Remove"
+                        aria-label={proj.name ? `Remove project ${proj.name}` : "Remove project"}
                       >
                         <IconTrash size={18} />
                       </ActionIcon>
                     </Group>
                     <TagsInput
                       label="Keywords & tech stack"
-                      description="Sub-products, tools or libraries used by this project (helps match meetings and filter vulnerability alerts)"
+                      description="Used to match meetings and relevant alerts to this project."
                       placeholder="Press Enter after each"
                       {...form.getInputProps(`projects.${i}.keywords`)}
                     />
                     <MultiSelect
                       label="Google Chat spaces & group chats"
-                      description="Read as work channels and tagged directly with this project. Click 'Load spaces & group chats' above to pick from your account."
+                      description="Messages in these spaces are tagged with this project."
                       searchable
                       data={values(proj.chat_spaces, spaces.data?.options)}
                       {...form.getInputProps(`projects.${i}.chat_spaces`)}
@@ -310,7 +325,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
                       {...form.getInputProps(`projects.${i}.github_repos`)}
                     />
                     <Divider label="Jira Cloud (optional, per-project site)" labelPosition="left" />
-                    <Group grow align="flex-start">
+                    <Group grow align="flex-start" className="wb-settings-fields">
                       <TextInput
                         label="Jira site"
                         placeholder="https://your-site.atlassian.net"
@@ -324,7 +339,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
                         {...form.getInputProps(`projects.${i}.jira_email`)}
                       />
                     </Group>
-                    <Group grow align="flex-start">
+                    <Group grow align="flex-start" className="wb-settings-fields">
                       <TagsInput
                         label="Jira project keys"
                         description="Empty uses the project shorthand"
@@ -378,7 +393,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               {...form.getInputProps("gmail.exclude_query")}
             />
             <TagsInput label="Ignored senders" {...form.getInputProps("gmail.ignored_senders")} />
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <NumberInput label="Max body characters" {...form.getInputProps("gmail.max_body_chars")} />
               <NumberInput label="Quota units per minute" {...form.getInputProps("gmail.max_units_per_minute")} />
             </Group>
@@ -392,7 +407,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
               data={values(v.calendar.calendar_ids, calendars.data?.options)}
               {...form.getInputProps("calendar.calendar_ids")}
             />
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <NumberInput label="Look back (days)" {...form.getInputProps("calendar.lookback_days")} />
               <NumberInput label="Look ahead (days)" {...form.getInputProps("calendar.lookahead_days")} />
             </Group>
@@ -471,7 +486,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
             description="The token lives in your runner repository's secrets. Bind repositories to projects on the Projects tab; extra unassigned repos can still be listed below."
           >
             <Switch label="Read GitHub" {...form.getInputProps("github.enabled", { type: "checkbox" })} />
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <TextInput label="Your GitHub username" {...form.getInputProps("github.username")} />
               <NumberInput label="Look back (days)" {...form.getInputProps("github.lookback_days")} />
             </Group>
@@ -556,7 +571,7 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
             title="Model"
             description="Gemini only. The key is GEMINI_API_KEY in your runner repository's secrets."
           >
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <Select
                 label="Profile"
                 data={Object.keys(form.getValues().llm.profiles)}
@@ -594,19 +609,19 @@ function SettingsForm({ initial, version: initialVersion }: { initial: Settings;
             />
           </Section>
           <Section title="Ranking" description="Tier sizes and day thresholds.">
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <NumberInput label="Now: most shown" {...form.getInputProps("ranking.now_max")} />
               <NumberInput label="Today: most shown" {...form.getInputProps("ranking.today_max")} />
             </Group>
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <NumberInput label="Due soon (days)" {...form.getInputProps("ranking.due_soon_days")} />
               <NumberInput label="This week (days)" {...form.getInputProps("ranking.week_days")} />
             </Group>
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <NumberInput label="Overdue becomes stale (days)" {...form.getInputProps("ranking.overdue_stale_days")} />
               <NumberInput label="Quiet becomes stale (days)" {...form.getInputProps("ranking.quiet_days")} />
             </Group>
-            <Group grow>
+            <Group grow className="wb-settings-fields">
               <NumberInput label="RSVP soon (days)" {...form.getInputProps("ranking.rsvp_days")} />
               <NumberInput label="FYI kept (days)" {...form.getInputProps("ranking.fyi_days")} />
               <NumberInput label="Group reviews from" {...form.getInputProps("ranking.group_reviews_from")} />
@@ -811,74 +826,69 @@ function Connections() {
         title="Runner secrets"
         description="Add these to the runner repository: Settings → Secrets and variables → Actions."
       >
-        <Table.ScrollContainer minWidth={510} type="native">
-          <Table aria-label="Runner secrets">
-            <Table.Tbody>
-              <Table.Tr>
-                <Table.Td>
-                  <Code>BRIEFING_API_URL</Code>
-                </Table.Td>
-                <Table.Td>
-                  <Code>{m.app_url}</Code>
-                </Table.Td>
-                <Table.Td />
-              </Table.Tr>
-              <Table.Tr>
-                <Table.Td>
-                  <Code>BRIEFING_JOB_KEY</Code>
-                </Table.Td>
-                <Table.Td>{m.keys.job_key_at ? `created ${when(m.keys.job_key_at)}` : "not created"}</Table.Td>
-                <Table.Td>
-                  <Button size="xs" variant="light" loading={jobKey.isPending} onClick={() => jobKey.mutate()}>
-                    {m.keys.job_key_at ? "Rotate" : "Create"}
-                  </Button>
-                </Table.Td>
-              </Table.Tr>
-              <Table.Tr>
-                <Table.Td>
-                  <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
-                </Table.Td>
-                <Table.Td>
-                  {m.keys.db_token_at ? `last revealed ${when(m.keys.db_token_at)}` : "not revealed"}
-                  {m.keys.db_token_expires && (
-                    <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
-                      expires {m.keys.db_token_expires}
-                    </Text>
-                  )}
-                </Table.Td>
-                <Table.Td>
-                  <Group gap={4} wrap="nowrap">
-                    <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate(false)}>
-                      New token
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="subtle"
-                      color="red"
-                      loading={dbToken.isPending}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            "Revoke every database token, including the one in your runner repository, and create a new one? Refreshes fail until you update TURSO_AUTH_TOKEN.",
-                          )
-                        )
-                          dbToken.mutate(true);
-                      }}
-                    >
-                      Revoke all
-                    </Button>
-                  </Group>
-                </Table.Td>
-              </Table.Tr>
-              <Table.Tr>
-                <Table.Td>
-                  <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>GEMINI_API_KEY</Code>
-                </Table.Td>
-                <Table.Td colSpan={2}>Your own; see the setup guide.</Table.Td>
-              </Table.Tr>
-            </Table.Tbody>
-          </Table>
-        </Table.ScrollContainer>
+        <dl className="wb-secret-list">
+          <div>
+            <dt>
+              <Code>BRIEFING_API_URL</Code>
+            </dt>
+            <dd>
+              <Code>{m.app_url}</Code>
+            </dd>
+          </div>
+          <div>
+            <dt>
+              <Code>BRIEFING_JOB_KEY</Code>
+            </dt>
+            <dd>{m.keys.job_key_at ? `Created ${when(m.keys.job_key_at)}` : "Not created"}</dd>
+            <dd>
+              <Button size="xs" variant="light" loading={jobKey.isPending} onClick={() => jobKey.mutate()}>
+                {m.keys.job_key_at ? "Rotate" : "Create"}
+              </Button>
+            </dd>
+          </div>
+          <div>
+            <dt>
+              <Code>TURSO_DATABASE_URL</Code>, <Code>TURSO_AUTH_TOKEN</Code>
+            </dt>
+            <dd>
+              {m.keys.db_token_at ? `Last revealed ${when(m.keys.db_token_at)}` : "Not revealed"}
+              {m.keys.db_token_expires && (
+                <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
+                  expires {m.keys.db_token_expires}
+                </Text>
+              )}
+            </dd>
+            <dd>
+              <Group gap={4}>
+                <Button size="xs" variant="light" loading={dbToken.isPending} onClick={() => dbToken.mutate(false)}>
+                  New token
+                </Button>
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  color="red"
+                  loading={dbToken.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Revoke every database token, including the one in your runner repository, and create a new one? Refreshes fail until you update TURSO_AUTH_TOKEN.",
+                      )
+                    )
+                      dbToken.mutate(true);
+                  }}
+                >
+                  Revoke all
+                </Button>
+              </Group>
+            </dd>
+          </div>
+          <div>
+            <dt>
+              <Code>BRIEFING_GITHUB_TOKEN</Code>, <Code>JIRA_API_TOKEN</Code>, <Code>GEMINI_API_KEY</Code>
+            </dt>
+            <dd>Use your own tokens. See the setup guide.</dd>
+          </div>
+        </dl>
       </Section>
 
       <Section title="Bot (MCP)" description="One URL for any MCP client that can send a bearer header.">
@@ -1057,7 +1067,7 @@ export function SettingsPage() {
   const tab = search.tab ?? "profile";
   return (
     <div className="wb-page wb-inner-page">
-      <PageHeader title="Settings" description="Manage your profile, sources, and briefing preferences." />
+      <PageHeader title="Settings" />
       <Tabs
         value={tab}
         onChange={(t) => navigate({ to: "/settings", search: { tab: t ?? "profile" } })}
@@ -1093,7 +1103,13 @@ export function SettingsPage() {
             saved settings with what the form shows, so check every tab first.
           </Alert>
         )}
-        {settings.data && <SettingsForm initial={settings.data.settings} version={settings.data.version} />}
+        {settings.data && (
+          <SettingsForm
+            initial={settings.data.settings}
+            version={settings.data.version}
+            needsSave={me.data?.settings_saved === false || Boolean(settings.data.invalid)}
+          />
+        )}
         <Tabs.Panel value="connections">
           <Connections />
         </Tabs.Panel>

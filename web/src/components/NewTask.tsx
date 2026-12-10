@@ -9,7 +9,7 @@ import { PRIORITY_LEVELS, type Priority } from "../../../shared/types";
 import { api } from "../api";
 import { newOpId, PRIORITY_META } from "../format";
 
-export function NewTask({ onBrief = false }: { onBrief?: boolean }) {
+export function NewTask() {
   const qc = useQueryClient();
   const [opened, { open, close }] = useDisclosure();
   const [title, setTitle] = useState("");
@@ -40,11 +40,7 @@ export function NewTask({ onBrief = false }: { onBrief?: boolean }) {
 
   return (
     <>
-      <Button
-        className={onBrief ? "wb-hero-add" : undefined}
-        leftSection={<IconPlus size={18} stroke={2} />}
-        onClick={open}
-      >
+      <Button leftSection={<IconPlus size={18} stroke={2} />} onClick={open}>
         New task
       </Button>
       <Modal

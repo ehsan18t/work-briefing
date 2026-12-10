@@ -32,7 +32,6 @@ import {
   IconGitPullRequest,
   IconListCheck,
   IconSparkles,
-  IconStack2,
   IconVideo,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -143,7 +142,6 @@ function UpcomingMeetingsCard({
                         <Button
                           size="xs"
                           variant="light"
-                          color="teal"
                           component="a"
                           href={m.meet_link}
                           target="_blank"
@@ -433,50 +431,41 @@ export function TodayPage() {
     { id: "fyi", label: "Waiting & FYI", count: waitingAndFyiCount },
   ];
   const stats = [
-    { label: "Open tasks", value: b?.counts.open, tone: "brand", icon: IconListCheck },
-    { label: "Overdue", value: b?.counts.overdue, tone: "red", icon: IconClockExclamation },
-    { label: "Done in 24h", value: b?.counts.closed_today, tone: "violet", icon: IconCircleCheck },
+    { label: "Open tasks", value: b?.counts.open, tone: "neutral", icon: IconListCheck },
+    {
+      label: "Overdue",
+      value: b?.counts.overdue,
+      tone: b?.counts.overdue ? "red" : "neutral",
+      icon: IconClockExclamation,
+    },
+    { label: "Done in 24h", value: b?.counts.closed_today, tone: "neutral", icon: IconCircleCheck },
   ];
 
   return (
     <div className="wb-page wb-today">
-      <header className="wb-hero">
-        <div className="wb-hero-art" aria-hidden="true">
-          <span className="wb-hero-orbits" />
-          <span className="wb-hero-orb">
-            <IconStack2 size={66} stroke={1.05} />
-          </span>
-          <span className="wb-hero-spark wb-hero-spark-first">
-            <IconSparkles size={21} stroke={1.3} />
-          </span>
-          <span className="wb-hero-spark wb-hero-spark-second">
-            <IconSparkles size={13} stroke={1.3} />
-          </span>
-        </div>
-        <div className="wb-hero-copy">
+      <header className="wb-page-heading wb-brief-heading">
+        <div>
           {b && (
-            <time className="wb-hero-date" dateTime={b.today}>
-              <IconCalendarEvent size={16} stroke={1.75} />
+            <time className="wb-brief-date" dateTime={b.today}>
               {dayjs(b.today).format("dddd, D MMMM YYYY")}
             </time>
           )}
-          <Title order={1} className="wb-hero-title">
+          <Title order={1} className="wb-page-title">
             Today’s brief
           </Title>
-          <Text className="wb-hero-description">Ranked work and upcoming meetings.</Text>
-          <div className="wb-hero-actions">
-            <NewTask onBrief />
-            <RefreshBriefButton latest={run.latest} refresh={run.refresh} />
-          </div>
+        </div>
+        <div className="wb-brief-actions">
+          <NewTask />
+          <RefreshBriefButton latest={run.latest} refresh={run.refresh} />
         </div>
       </header>
 
       {b && (
-        <dl className="wb-stats" aria-label="Task summary">
+        <dl className="wb-card wb-stats" aria-label="Task summary">
           {stats.map(({ label, value, tone, icon: Icon }) => (
-            <div className="wb-card wb-stat" key={label}>
+            <div className="wb-stat" data-tone={tone} key={label}>
               <span className="wb-section-icon" data-tone={tone} aria-hidden="true">
-                <Icon size={22} stroke={1.75} />
+                <Icon size={18} stroke={1.8} />
               </span>
               <dt>{label}</dt>
               <dd className="wb-tabular">{value?.toLocaleString()}</dd>
@@ -587,7 +576,7 @@ export function TodayPage() {
                       title="Now & follow-ups"
                       badgeColor="red"
                       tasks={buckets.focusNow}
-                      subtitle="Overdue, urgent, due soon, or follow-up reviews"
+                      subtitle="Urgent or due soon, plus follow-ups"
                     />
                   )}
                   {buckets.freshReviewsToday.length > 0 && (

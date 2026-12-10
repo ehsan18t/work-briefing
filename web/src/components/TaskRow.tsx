@@ -110,6 +110,8 @@ export function TaskRow({
       ? "GitHub"
       : ORIGIN_LABEL[task.origin] || (task.created_by === "website" ? "Manual" : "");
   const accent = rowAccent(task, closed);
+  const showRequester =
+    task.requester && !(showReason && task.reason?.toLowerCase().includes(task.requester.toLowerCase()));
 
   const openDetails = () =>
     navigate({
@@ -123,23 +125,24 @@ export function TaskRow({
       <div className="wb-row-layout">
         <Checkbox
           className="wb-row-check"
+          label={<span aria-hidden="true" />}
           aria-label={closed ? `Reopen ${task.id}` : `Mark ${task.id} done`}
           checked={closed}
           disabled={status.isPending}
           onChange={() => status.mutate({ task, action: closed ? "reopen" : "complete" })}
         />
         <Stack gap={6} className="wb-row-content">
-          <Group gap={6} wrap="wrap" align="center">
-            <Anchor
-              component="button"
-              className="wb-row-title"
-              td={closed ? "line-through" : undefined}
-              onClick={openDetails}
-            >
-              {task.title}
-            </Anchor>
+          <Anchor
+            component="button"
+            className="wb-row-title"
+            td={closed ? "line-through" : undefined}
+            onClick={openDetails}
+          >
+            {task.title}
+          </Anchor>
+          <Group gap={7} wrap="wrap" align="center" className="wb-row-meta">
             {task.kind === "review" && task.re_review && (
-              <Badge size="xs" color="teal" variant="light">
+              <Badge size="xs" color="brand" variant="light">
                 Follow-up
               </Badge>
             )}
@@ -163,9 +166,6 @@ export function TaskRow({
                 {f}
               </Badge>
             ))}
-          </Group>
-
-          <Group gap={8} wrap="wrap" align="center" className="wb-row-meta">
             {showProject && task.project && task.project !== "General" && (
               <Badge
                 size="xs"
@@ -187,11 +187,6 @@ export function TaskRow({
                 {KIND[task.kind]}
               </Badge>
             )}
-            {showReason && task.reason && (
-              <Text size="xs" fw={task.overdue ? 600 : 400} c={task.overdue ? "red" : "dimmed"}>
-                {task.reason}
-              </Text>
-            )}
             {task.due_date && (
               <Group gap={3} wrap="nowrap">
                 <IconClock size={12} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />
@@ -208,7 +203,12 @@ export function TaskRow({
                 </Text>
               </Group>
             )}
-            {task.requester && (
+            {showReason && task.reason && (
+              <Text size="xs" fw={task.overdue ? 600 : 400} c={task.overdue ? "red" : "dimmed"}>
+                {task.reason}
+              </Text>
+            )}
+            {showRequester && (
               <Group gap={3} wrap="nowrap">
                 <IconUser size={12} stroke={1.8} style={{ color: "var(--wb-text-subtle)" }} />
                 <Text size="xs" c="dimmed">

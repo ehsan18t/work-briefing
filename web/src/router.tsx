@@ -242,6 +242,7 @@ function Shell() {
       <Navigation path={path} mobile />
       {openTaskId && (
         <TaskDrawer
+          key={openTaskId}
           id={openTaskId}
           onClose={() =>
             navigate({

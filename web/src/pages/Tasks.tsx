@@ -58,8 +58,8 @@ export function TasksPage() {
   const searchingOlder = truncated && q.trim() !== "" && (debounced !== q.trim() || remote.isFetching);
 
   return (
-    <div className="wb-page wb-inner-page">
-      <PageHeader title="All tasks" description="Search and manage tasks across your workspace." action={<NewTask />} />
+    <div className="wb-page">
+      <PageHeader title="All tasks" action={<NewTask />} />
       <Paper className="wb-card wb-task-toolbar">
         <TextInput
           type="search"

@@ -2,27 +2,12 @@ import { ActionIcon, Anchor, Badge, Checkbox, Group, Paper, Stack, Text, Title, 
 import { IconExternalLink, IconInbox } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 
-export function PageHeader({
-  title,
-  description,
-  action,
-}: {
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
+export function PageHeader({ title, action }: { title: string; action?: ReactNode }) {
   return (
     <header className="wb-page-heading">
-      <div>
-        <Title order={1} className="wb-page-title">
-          {title}
-        </Title>
-        {description && (
-          <Text className="wb-page-description" c="dimmed">
-            {description}
-          </Text>
-        )}
-      </div>
+      <Title order={1} className="wb-page-title">
+        {title}
+      </Title>
       {action}
     </header>
   );
@@ -99,6 +84,7 @@ export function NoteRow({
       <div className="wb-row-layout">
         <Checkbox
           className="wb-row-check"
+          label={<span aria-hidden="true" />}
           aria-label={checked ? `Reopen ${id}` : `Mark ${id} completed`}
           checked={checked}
           disabled={disabled}

@@ -3,7 +3,6 @@ import {
   Anchor,
   Badge,
   Button,
-  Divider,
   Drawer,
   Group,
   Loader,
@@ -20,10 +19,10 @@ import {
 import { DatePickerInput } from "@mantine/dates";
 import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
-import { IconExternalLink } from "@tabler/icons-react";
+import { IconCheck, IconEdit, IconExternalLink } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
+import { useEffect, useRef, useState } from "react";
+import { PRIORITY_LEVELS, type Priority, type TaskDetail, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { day, PRIORITY_META, when } from "../format";
 import { useTaskActions } from "./TaskRow";
@@ -49,12 +48,13 @@ function draftOf(t: TaskView): Draft {
   };
 }
 
-function TaskEditor({ task }: { task: TaskView }) {
+function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
   const qc = useQueryClient();
-  const { status } = useTaskActions();
   const form = useForm<Draft>({ initialValues: draftOf(task) });
   const [conflict, setConflict] = useState<TaskView | null>(null);
   const [base, setBase] = useState(task);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus({ preventScroll: true }), []);
 
   // A new revision from elsewhere resets the form only when the user has no unsaved draft.
   useEffect(() => {
@@ -79,14 +79,12 @@ function TaskEditor({ task }: { task: TaskView }) {
       return api.editTask(task.id, patch);
     },
     onSuccess: ({ task: saved }) => {
-      setConflict(null);
-      setBase(saved);
-      form.setValues(draftOf(saved));
-      form.resetDirty(draftOf(saved));
+      qc.setQueryData<TaskDetail>(["task", task.id], (detail) => detail && { ...detail, task: saved });
       notifications.show({ message: `Saved ${saved.id}` });
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["task", task.id] });
+      onDone();
     },
     onError: (err: Error) => {
       if (err instanceof ApiError && err.status === 409 && err.body.task) {
@@ -97,229 +95,234 @@ function TaskEditor({ task }: { task: TaskView }) {
     },
   });
 
-  const closed = task.status === "completed" || task.status === "cancelled";
   return (
-    <form onSubmit={form.onSubmit(() => save.mutate(base.revision))}>
-      <Stack gap="sm">
-        {conflict && (
-          <Alert color="yellow" title="This task changed elsewhere">
-            <Text size="sm">
-              Latest: <b>{conflict.title}</b>
-              {conflict.planned_date ? ` · planned ${day(conflict.planned_date)}` : ""}
-              {conflict.due_date ? ` · due ${day(conflict.due_date)}` : ""} · {conflict.status}
-            </Text>
-            <Group mt="xs" gap="xs">
-              <Button size="xs" onClick={() => save.mutate(conflict.revision)}>
-                Save my draft over it
-              </Button>
-              <Button
-                size="xs"
-                variant="default"
-                onClick={() => {
-                  setBase(conflict);
-                  form.setValues(draftOf(conflict));
-                  form.resetDirty(draftOf(conflict));
-                  setConflict(null);
-                }}
-              >
-                Use the latest
-              </Button>
-            </Group>
-          </Alert>
-        )}
-        <TextInput label="Title" maxLength={300} {...form.getInputProps("title")} />
-        {task.source_id && (
-          <Text size="xs" c="dimmed" className="wb-mono">
-            {task.personal_title ? "Your title · " : ""}Source: {task.source_id}
-          </Text>
-        )}
-        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
-          <DatePickerInput
-            label="Planned for"
-            clearable
-            valueFormat="ddd D MMM YYYY"
-            {...form.getInputProps("planned_date")}
-          />
-          <DatePickerInput
-            label="Deadline"
-            clearable
-            valueFormat="ddd D MMM YYYY"
-            disabled={task.kind === "rsvp"}
-            {...form.getInputProps("due_date")}
-          />
-        </SimpleGrid>
-        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
-          <Select
-            label="Priority (this app)"
-            description={task.source_priority ? `Jira: ${task.source_priority}` : undefined}
-            clearable
-            placeholder="Auto"
-            value={form.values.priority || null}
-            onChange={(v) => form.setFieldValue("priority", (v as Priority) ?? "")}
-            data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
-          />
-          <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
-        </SimpleGrid>
-        <Textarea label="Notes" autosize minRows={3} maxRows={10} maxLength={4000} {...form.getInputProps("notes")} />
-        <Group justify="space-between" className="wb-drawer-actions">
-          <Button type="submit" loading={save.isPending} disabled={!form.isDirty()}>
-            Save changes
-          </Button>
-          <Group gap="xs">
-            {closed ? (
-              <Button variant="default" onClick={() => status.mutate({ task, action: "reopen" })}>
-                Reopen
-              </Button>
-            ) : (
-              <>
-                <Button color="teal" variant="light" onClick={() => status.mutate({ task, action: "complete" })}>
-                  Complete
-                </Button>
-                <Button color="red" variant="subtle" onClick={() => status.mutate({ task, action: "drop" })}>
-                  Drop
-                </Button>
-              </>
+    <>
+      <Drawer.Body>
+        <Title order={2} className="wb-drawer-title" mb="md" tabIndex={-1} ref={heading}>
+          Edit task
+        </Title>
+        <form id="task-edit-form" onSubmit={form.onSubmit(() => save.mutate(base.revision))}>
+          <Stack gap="sm">
+            {conflict && (
+              <Alert color="yellow" title="This task changed elsewhere">
+                <Text size="sm">
+                  Latest: <b>{conflict.title}</b>
+                  {conflict.planned_date ? ` · planned ${day(conflict.planned_date)}` : ""}
+                  {conflict.due_date ? ` · due ${day(conflict.due_date)}` : ""} · {conflict.status}
+                </Text>
+                <Group mt="xs" gap="xs">
+                  <Button size="xs" onClick={() => save.mutate(conflict.revision)}>
+                    Save my draft over it
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    onClick={() => {
+                      setBase(conflict);
+                      form.setValues(draftOf(conflict));
+                      form.resetDirty(draftOf(conflict));
+                      setConflict(null);
+                    }}
+                  >
+                    Use the latest
+                  </Button>
+                </Group>
+              </Alert>
             )}
-          </Group>
-        </Group>
-      </Stack>
-    </form>
+            <Textarea label="Title" autosize minRows={2} maxRows={6} maxLength={300} {...form.getInputProps("title")} />
+            {task.source_id && (
+              <Text size="xs" c="dimmed" className="wb-mono">
+                {task.personal_title ? "Your title · " : ""}Source: {task.source_id}
+              </Text>
+            )}
+            <SimpleGrid className="wb-drawer-fields" cols={2} spacing="sm">
+              <DatePickerInput
+                label="Planned for"
+                clearable
+                placeholder="Set date"
+                valueFormat="D MMM YYYY"
+                {...form.getInputProps("planned_date")}
+              />
+              <DatePickerInput
+                label="Deadline"
+                clearable
+                placeholder={task.kind === "rsvp" ? "Set by Calendar" : "Set date"}
+                valueFormat="D MMM YYYY"
+                disabled={task.kind === "rsvp"}
+                {...form.getInputProps("due_date")}
+              />
+            </SimpleGrid>
+            <SimpleGrid className="wb-drawer-fields" cols={2} spacing="sm">
+              <Select
+                label="Priority"
+                description={task.source_priority ? `Jira: ${task.source_priority}` : undefined}
+                clearable
+                placeholder="Auto"
+                value={form.values.priority || null}
+                onChange={(v) => form.setFieldValue("priority", (v as Priority) ?? "")}
+                data={PRIORITY_LEVELS.map((p) => ({ value: p, label: PRIORITY_META[p]?.label ?? p }))}
+              />
+              <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
+            </SimpleGrid>
+            <Textarea
+              label="Notes"
+              autosize
+              minRows={3}
+              maxRows={10}
+              maxLength={4000}
+              {...form.getInputProps("notes")}
+            />
+          </Stack>
+        </form>
+      </Drawer.Body>
+      <div className="wb-drawer-actions">
+        <Button variant="default" onClick={onDone} disabled={save.isPending}>
+          Cancel
+        </Button>
+        <Button type="submit" form="task-edit-form" loading={save.isPending} disabled={!form.isDirty()}>
+          Save changes
+        </Button>
+      </div>
+    </>
   );
 }
 
-export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
-  const detail = useQuery({ queryKey: ["task", id], queryFn: () => api.task(id) });
-  const d = detail.data;
+function TaskReadView({
+  detail: d,
+  onEdit,
+  editButton,
+}: {
+  detail: TaskDetail;
+  onEdit: () => void;
+  editButton: React.Ref<HTMLButtonElement>;
+}) {
+  const { task } = d;
+  const { status } = useTaskActions();
+  const closed = task.status === "completed" || task.status === "cancelled";
+  const fields = [
+    { label: "Planned for", value: task.planned_date ? day(task.planned_date) : "Unscheduled" },
+    { label: "Deadline", value: task.due_date ? day(task.due_date) : "None set" },
+    { label: "Priority", value: PRIORITY_META[task.priority]?.label ?? "Auto" },
+    { label: "Project", value: task.project || "General" },
+  ];
   return (
-    <Drawer
-      opened
-      onClose={onClose}
-      position="right"
-      size="min(100%, 36rem)"
-      classNames={{ content: "wb-task-drawer", body: "wb-task-drawer-body" }}
-      closeButtonProps={{ "aria-label": "Close task details" }}
-      title={
-        <Group gap="xs">
-          <Text fw={600}>Task details</Text>
-          <Text size="xs" c="dimmed" className="wb-mono">
-            {id}
-          </Text>
-          {d && (
-            <Badge size="xs" variant="light" color={d.task.status === "completed" ? "teal" : "brand"}>
-              {d.task.status.replace("_", " ")}
-            </Badge>
-          )}
-        </Group>
-      }
-    >
-      {detail.isPending && <Loader size="sm" mt="md" />}
-      {detail.error && (
-        <Alert color="red" mt="md">
-          {detail.error.message}
-        </Alert>
-      )}
-      {d && (
+    <>
+      <Drawer.Body>
         <Stack gap="lg">
-          <Title order={2} className="wb-drawer-title">
-            {d.task.title}
-          </Title>
-          <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-            <Group gap="xs" wrap="wrap">
-              {d.task.tier && (
-                <Badge variant="default" size="sm">
-                  {d.task.tier.replace("_", " ")}
-                </Badge>
-              )}
-              {d.task.reason && (
-                <Text size="sm" c={d.task.overdue ? "red" : "dimmed"}>
-                  {d.task.reason}
-                </Text>
-              )}
-            </Group>
-            {d.task.link && (
-              <Button
-                size="compact-xs"
-                variant="light"
+          <div className="wb-drawer-summary">
+            <Title order={2} className="wb-drawer-title">
+              {task.title}
+            </Title>
+            {(task.tier || task.reason) && (
+              <Group gap="xs">
+                {task.tier && (
+                  <Badge variant="default" size="sm">
+                    {task.tier.replaceAll("_", " ")}
+                  </Badge>
+                )}
+                {task.reason && (
+                  <Text size="sm" c={task.overdue ? "red" : "dimmed"}>
+                    {task.reason}
+                  </Text>
+                )}
+              </Group>
+            )}
+            {task.link && (
+              <Anchor
+                className="wb-inline-link wb-drawer-source"
                 component="a"
-                href={d.task.link}
+                href={task.link}
                 target="_blank"
                 rel="noreferrer"
-                rightSection={<IconExternalLink size={13} stroke={2} />}
               >
-                Open source
-              </Button>
+                Open source <IconExternalLink size={15} stroke={1.8} />
+              </Anchor>
             )}
-          </Group>
-
-          <TaskEditor key={d.task.id} task={d.task} />
+          </div>
+          <dl className="wb-drawer-fields wb-drawer-facts">
+            {fields.map(({ label, value }) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+            {task.source_priority && (
+              <div>
+                <dt>Jira priority</dt>
+                <dd>{task.source_priority}</dd>
+              </div>
+            )}
+          </dl>
+          {task.notes && (
+            <Stack gap={6}>
+              <SectionHeader title="Notes" />
+              <Text size="sm" className="wb-drawer-notes">
+                {task.notes}
+              </Text>
+            </Stack>
+          )}
 
           {d.evidence.length > 0 && (
-            <>
-              <Divider color="var(--wb-border)" />
-              <Stack gap="xs">
-                <SectionHeader title="Evidence" count={d.evidence.length} />
-                {d.evidence.map((e) => (
-                  <Paper key={e.source} p="sm" radius="md" className="wb-surface-subtle">
-                    <Stack gap={4}>
-                      <Group gap={6} wrap="wrap">
-                        <Badge size="xs" variant="light" color="brand">
-                          {e.type}
-                        </Badge>
-                        {e.link ? (
-                          <Anchor size="sm" fw={500} href={e.link} target="_blank" rel="noreferrer">
-                            {e.title || e.source}
-                          </Anchor>
-                        ) : (
-                          <Text size="sm" fw={500}>
-                            {e.title || e.source}
-                          </Text>
-                        )}
-                      </Group>
-                      {(e.who || e.when) && (
-                        <Text size="xs" c="dimmed" className="wb-tabular">
-                          {[e.who, when(e.when)].filter(Boolean).join(" · ")}
+            <Stack gap="xs">
+              <SectionHeader title="Evidence" count={d.evidence.length} />
+              {d.evidence.map((e) => (
+                <Paper key={e.source} p="sm" radius="md" className="wb-evidence">
+                  <Stack gap={4}>
+                    <Group gap={6} wrap="wrap">
+                      <Badge size="xs" variant="default">
+                        {e.type}
+                      </Badge>
+                      {e.link ? (
+                        <Anchor size="sm" fw={600} className="wb-wrap" href={e.link} target="_blank" rel="noreferrer">
+                          {e.title || e.source}
+                        </Anchor>
+                      ) : (
+                        <Text size="sm" fw={500}>
+                          {e.title || e.source}
                         </Text>
                       )}
-                      {e.excerpt && (
-                        <Text size="xs" c="dimmed" lineClamp={3} lh={1.5}>
-                          {e.excerpt}
-                        </Text>
-                      )}
-                    </Stack>
-                  </Paper>
-                ))}
-              </Stack>
-            </>
+                    </Group>
+                    {(e.who || e.when) && (
+                      <Text size="xs" c="dimmed" className="wb-tabular">
+                        {[e.who, when(e.when)].filter(Boolean).join(" · ")}
+                      </Text>
+                    )}
+                    {e.excerpt && (
+                      <Text size="xs" c="dimmed" lineClamp={3} lh={1.5}>
+                        {e.excerpt}
+                      </Text>
+                    )}
+                  </Stack>
+                </Paper>
+              ))}
+            </Stack>
           )}
 
           {d.history.length > 0 && (
-            <>
-              <Divider color="var(--wb-border)" />
-              <Stack gap="xs">
-                <SectionHeader title="History" count={d.history.length} />
-                <Timeline bulletSize={10} lineWidth={2}>
-                  {d.history.map((h) => (
-                    <Timeline.Item
-                      key={`${h.at}-${h.action}`}
-                      title={
-                        <Text size="sm" fw={500}>
-                          {h.action} by {h.actor}
-                        </Text>
-                      }
-                    >
-                      <Text size="xs" c="dimmed" className="wb-tabular">
-                        {when(h.at)}
-                        {Object.keys(h.changes).length
-                          ? ` · ${Object.entries(h.changes)
-                              .map(([k, v]) => `${k}: ${v === null ? "cleared" : String(v)}`)
-                              .join(", ")}`
-                          : ""}
+            <Stack gap="xs">
+              <SectionHeader title="History" count={d.history.length} />
+              <Timeline bulletSize={10} lineWidth={2}>
+                {d.history.map((h) => (
+                  <Timeline.Item
+                    key={`${h.at}-${h.action}`}
+                    title={
+                      <Text size="sm" fw={500}>
+                        {h.action} by {h.actor}
                       </Text>
-                    </Timeline.Item>
-                  ))}
-                </Timeline>
-              </Stack>
-            </>
+                    }
+                  >
+                    <Text size="xs" c="dimmed" className="wb-tabular">
+                      {when(h.at)}
+                      {Object.keys(h.changes).length
+                        ? ` · ${Object.entries(h.changes)
+                            .map(([k, v]) => `${k}: ${v === null ? "cleared" : String(v)}`)
+                            .join(", ")}`
+                        : ""}
+                    </Text>
+                  </Timeline.Item>
+                ))}
+              </Timeline>
+            </Stack>
           )}
 
           <Text size="xs" c="dimmed" className="wb-tabular">
@@ -328,7 +331,96 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
             {d.task.revision}
           </Text>
         </Stack>
-      )}
-    </Drawer>
+      </Drawer.Body>
+      <div className="wb-drawer-actions">
+        {!closed && (
+          <Button
+            className="wb-drawer-drop"
+            color="red"
+            variant="subtle"
+            onClick={() => status.mutate({ task, action: "drop" })}
+            disabled={status.isPending}
+          >
+            Drop
+          </Button>
+        )}
+        <Button variant="default" ref={editButton} leftSection={<IconEdit size={16} stroke={1.8} />} onClick={onEdit}>
+          Edit task
+        </Button>
+        <Button
+          leftSection={closed ? null : <IconCheck size={17} stroke={2} />}
+          loading={status.isPending}
+          onClick={() => status.mutate({ task, action: closed ? "reopen" : "complete" })}
+        >
+          {closed ? "Reopen" : "Complete"}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+  const detail = useQuery({ queryKey: ["task", id], queryFn: () => api.task(id) });
+  const d = detail.data;
+  const [editing, setEditing] = useState(false);
+  const editButton = useRef<HTMLButtonElement>(null);
+
+  return (
+    <Drawer.Root
+      opened
+      onClose={onClose}
+      position="right"
+      size="min(100%, 35rem)"
+      classNames={{
+        content: "wb-task-drawer",
+        header: "wb-task-drawer-header",
+        body: "wb-task-drawer-body",
+      }}
+    >
+      <Drawer.Overlay backgroundOpacity={0.42} />
+      <Drawer.Content>
+        <Drawer.Header>
+          <Drawer.Title>
+            <Group gap="xs">
+              <Text fw={650}>Task details</Text>
+              <Text size="xs" c="dimmed" className="wb-mono">
+                {id}
+              </Text>
+              {d && (
+                <Badge size="xs" variant={d.task.status === "completed" ? "light" : "default"} color="teal">
+                  {d.task.status.replaceAll("_", " ")}
+                </Badge>
+              )}
+            </Group>
+          </Drawer.Title>
+          <Drawer.CloseButton aria-label="Close task details" />
+        </Drawer.Header>
+        {d ? (
+          editing ? (
+            <TaskEditor
+              task={d.task}
+              onDone={() => {
+                setEditing(false);
+                requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
+              }}
+            />
+          ) : (
+            <TaskReadView detail={d} onEdit={() => setEditing(true)} editButton={editButton} />
+          )
+        ) : (
+          <Drawer.Body>
+            {detail.isPending && <Loader size="sm" role="status" aria-label="Loading task details" />}
+            {detail.error && (
+              <Alert color="red" title="Task unavailable">
+                {detail.error.message}
+                <Button variant="light" color="red" size="xs" mt="xs" onClick={() => detail.refetch()}>
+                  Try again
+                </Button>
+              </Alert>
+            )}
+          </Drawer.Body>
+        )}
+      </Drawer.Content>
+    </Drawer.Root>
   );
 }

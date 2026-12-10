@@ -85,7 +85,7 @@ export function RefreshBriefButton({ latest, refresh }: Pick<ReturnType<typeof u
   const active = latest ? ACTIVE_RUN.includes(latest.state) : false;
   return (
     <Button
-      className="wb-hero-refresh"
+      variant="default"
       leftSection={<IconRefresh size={17} stroke={1.9} />}
       loading={refresh.isPending || active}
       onClick={() => refresh.mutate({})}
