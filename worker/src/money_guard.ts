@@ -13,10 +13,10 @@ import type {
 } from "../../shared/types.ts";
 import { type Db, num, str } from "./db.ts";
 import {
-  ACCOUNT_DELTA_STMTS,
+  accountListStatement,
+  accountView,
   addMonths,
   advanceDateByCycle,
-  buildAccountsFromRows,
   categoryView,
   computeLocations,
   daysInMonth,
@@ -61,9 +61,6 @@ export async function getMoneySummary(
   const [
     catRows = [],
     accRows = [],
-    deltaRows = [],
-    incomingRows = [],
-    earmarkAccRows = [],
     billRows = [],
     plannedRows = [],
     iouRows = [],
@@ -81,11 +78,7 @@ export async function getMoneySummary(
     recentTxRows = [],
   ] = await ws.many([
     { sql: "SELECT * FROM money_categories ORDER BY kind ASC, sort_order ASC, name ASC" },
-    {
-      sql: `SELECT * FROM money_accounts
-            ORDER BY CASE type WHEN 'bank' THEN 1 WHEN 'mfs' THEN 2 WHEN 'cash' THEN 3 WHEN 'savings' THEN 4 WHEN 'dps_fdr' THEN 5 ELSE 6 END, name ASC`,
-    },
-    ...ACCOUNT_DELTA_STMTS,
+    accountListStatement(true),
     {
       sql: `SELECT * FROM money_bills WHERE status IN ('active', 'trial', 'paused')
             ORDER BY CASE status WHEN 'active' THEN 1 WHEN 'trial' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END, next_due_date ASC`,
@@ -154,7 +147,7 @@ export async function getMoneySummary(
   ]);
 
   const categories = catRows.length > 0 ? catRows.map(categoryView) : await ensureDefaultCategories(ws);
-  const allAccounts = buildAccountsFromRows(accRows, deltaRows, incomingRows, earmarkAccRows);
+  const allAccounts = accRows.map(accountView);
   const accounts = allAccounts.filter((a) => !a.archived);
   const accountNames = new Map(allAccounts.map((a) => [a.id, a.name]));
 

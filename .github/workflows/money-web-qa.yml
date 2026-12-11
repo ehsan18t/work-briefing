@@ -64,3 +64,5 @@ jobs:
             ${{ runner.temp }}/money-web-evidence/quick-after-confirmed-retry.png
             ${{ runner.temp }}/money-web-evidence/old-log-hold-left-new-log-open.png
             ${{ runner.temp }}/money-web-evidence/old-bill-holdlose-left-new-pay-open.png
+            ${{ runner.temp }}/money-web-evidence/reconcile-uncertain.png
+            ${{ runner.temp }}/money-web-evidence/reconcile-confirmed.png

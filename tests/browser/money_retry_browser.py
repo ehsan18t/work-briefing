@@ -296,6 +296,72 @@ class MoneyUI:
         self.no_stored_terms()
 
 
+    def reconcile_flow(self):
+        p, f = self.page, self.f
+        self.tab("Accounts & Goals")
+        account_button = self.btn(p, "Reconcile Local checking")
+        def dialog():
+            account_button.click()
+            d = p.get_by_role("dialog", name="Reconcile Local checking")
+            expect(d).to_be_visible()
+            return d
+        def reconcile_calls():
+            return [op for op in f.state()["ops"] if op["path"].endswith("/reconcile") and op["method"] == "POST"]
+
+        # Test both a real adjustment and a new, independent count which needs no adjustment.
+        previous_key = None
+        for no_change, target in ((False, 34025), (True, 34100)):
+            d = dialog()
+            field = d.get_by_label(re.compile(r"^Actual balance right now"))
+            field.fill(str(target / 100))
+            before = sum(r["kind"] == "adjustment" for r in f.state()["tx"])
+            f.mode("lose")
+            self.tap(d, "Snap balance")
+            expect(self.btn(d, "Retry reconciliation")).to_be_enabled()
+            expect(field).to_be_disabled()
+            first = reconcile_calls()[-1]
+            assert first["reply"]["account"]["balance_minor"] == target
+            original_id = (first["reply"]["adjustment"] or {}).get("id")
+            assert (original_id is None) == no_change
+            assert (first["reply"]["delta_minor"] == 0) == no_change
+            assert first["body"]["op_id"] and first["body"]["op_id"] != previous_key
+            previous_key = first["body"]["op_id"]
+            f.ask("receiveIncome")  # A separate client records 0.75 after the lost confirmation.
+            f.mode("refuse")
+            with p.expect_response(lambda r: r.url.endswith("/reconcile") and r.status == 429):
+                self.tap(d, "Retry reconciliation")
+            expect(field).to_be_disabled()
+            expect(self.btn(d, "Close and check ledger")).to_be_enabled()
+            if not no_change:
+                self.shot("reconcile-uncertain")
+            self.tap(d, "Retry reconciliation")
+            self.closed()
+            calls = reconcile_calls()[-3:]
+            assert [op["wire"] for op in calls] == ["lose", "refuse", "pass"]
+            assert len({op["raw"] for op in calls}) == 1
+            replay = calls[-1]["reply"]
+            assert replay["account"]["balance_minor"] == target + 75
+            assert (replay["adjustment"] or {}).get("id") == original_id
+            assert replay["delta_minor"] == first["reply"]["delta_minor"]
+            assert sum(r["kind"] == "adjustment" for r in f.state()["tx"]) == before + int(not no_change)
+            if no_change:
+                self.shot("reconcile-confirmed")
+            self.record("A lost " + ("zero-delta count" if no_change else "adjustment") +
+                        " kept its receipt without reversing later income",
+                        receipt=original_id, target_minor=target, current_minor=target + 75,
+                        original_delta_minor=replay["delta_minor"], wire=[op["wire"] for op in calls])
+
+        d = dialog()
+        d.get_by_label(re.compile(r"^Actual balance right now")).fill("351.25")
+        f.mode("empty")
+        self.tap(d, "Snap balance")
+        expect(self.btn(d, "Close and check ledger")).to_be_enabled()
+        with p.expect_response(lambda r: "/api/money/transactions?" in r.url and r.ok):
+            self.tap(d, "Close and check ledger")
+        self.closed()
+        expect(p.get_by_role("tab", name=re.compile("^Transactions"))).to_have_attribute("aria-selected", "true")
+        self.record("An uncertain reconciliation could be closed to check the refreshed ledger")
+
     def empty_receipts(self):
         # A transport can return HTTP 200 with no response body even after a successful commit.
         self.tab("Overview")
@@ -384,7 +450,7 @@ def main():
             try:
                 page.goto(f.origin+"/money",wait_until="domcontentloaded")
                 ui.bill_flow();ui.log_flow();ui.other_kinds();ui.empty_receipts();ui.late("hold","log");ui.late("holdLose","pay","bill")
-                ui.no_stored_terms()
+                ui.reconcile_flow();ui.no_stored_terms()
                 assert not outside and not errors,(outside,errors)
                 result={"status":"passed","head":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
                     "browser":browser.version,"cases":ui.results,"screenshots":ui.pngs,

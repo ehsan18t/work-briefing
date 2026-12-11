@@ -179,8 +179,12 @@ export const api = {
       ? call<{ account: MoneyAccountView }>("PATCH", `/api/money/accounts/${id}`, data)
       : call<{ account: MoneyAccountView }>("POST", "/api/money/accounts", data),
   moneyArchiveAccount: (id: string) => call<{ account: MoneyAccountView }>("DELETE", `/api/money/accounts/${id}`),
-  moneyReconcileAccount: (id: string, data: { actual_balance: number; note?: string }) =>
-    call<{ account: MoneyAccountView; delta_minor: number }>("POST", `/api/money/accounts/${id}/reconcile`, data),
+  moneyReconcileAccount: (id: string, data: Record<string, unknown>) =>
+    call<{ account: MoneyAccountView; delta_minor: number; adjustment: MoneyTransactionView | null }>(
+      "POST",
+      `/api/money/accounts/${id}/reconcile`,
+      data,
+    ),
   moneyTransactions: (params: Record<string, string | boolean | number | undefined>) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
