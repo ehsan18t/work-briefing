@@ -27,6 +27,7 @@ import {
   addMonths,
   advanceDateByCycle,
   allocMoneyIds,
+  cashlessMoneyKey,
   checkText,
   clampDateForMonth,
   diffDays,
@@ -45,12 +46,12 @@ import {
   normalizeTags,
   parseJsonStrings,
   parseMinor,
-  planFinalizationKey,
   resolveAccountFromList,
   SAVINGS_ACCOUNT_TYPES,
   todayInTz,
+  unusedMoneyOperation,
 } from "./money.ts";
-import { commitParentEffect, requireCompletedLink, unverifiedEffect } from "./money_receipts.ts";
+import { requireCompletedLink, unverifiedEffect } from "./money_receipts.ts";
 import {
   addCalendarDays,
   addReminder,
@@ -1206,7 +1207,7 @@ export async function completePlannedExpense(
   const hasAmount =
     (input?.amount_minor !== undefined && input.amount_minor !== null && input.amount_minor !== "") ||
     (input?.amount !== undefined && input.amount !== null && input.amount !== "");
-  const noMoneyKey = opId ? planFinalizationKey(opId) : null;
+  const noMoneyKey = opId ? cashlessMoneyKey(opId) : null;
   async function replay() {
     if (!opId || !noMoneyKey) return null;
     const [posted, finalized] = await ws.many([
@@ -1253,9 +1254,9 @@ export async function completePlannedExpense(
     if (remaining === 0) {
       const at = now();
       if (opId && noMoneyKey) {
-        transition.guard.sql +=
-          " AND NOT EXISTS (SELECT 1 FROM money_meta WHERE key = ?) AND NOT EXISTS (SELECT 1 FROM money_transactions WHERE op_id = ?)";
-        transition.guard.args.push(noMoneyKey, opId);
+        const free = unusedMoneyOperation(opId);
+        transition.guard.sql += ` AND ${free.sql}`;
+        transition.guard.args.push(...(free.args ?? []));
         transition.writes.push({ sql: "INSERT INTO money_meta (key, value) VALUES (?, ?)", args: [noMoneyKey, id] });
       }
       try {
@@ -1567,48 +1568,42 @@ export async function recordIou(
   const isPreexisting = input.is_preexisting === true;
   const note = checkText(input.note, "note", 400);
   const currency = (settings.money?.currency || "BDT").toUpperCase();
-  const at = now();
-  const id = await nextMoneyId(ws, "IOU", "money_ious", 3);
-
-  let sourceTxId: string | null = null;
-  let accountId: string | null = null;
-  if (!isPreexisting) {
-    const accRef = String(input.account_id ?? input.account ?? "").trim();
-    const txRes = await logDomainTransaction(
-      ws,
-      settings,
-      {
-        kind: direction === "owed_to_me" ? "expense" : "income",
-        amount_minor: amountMinor,
-        account: accRef || undefined,
-        category: direction === "owed_to_me" ? "Lending" : "Borrowing",
-        merchant: person,
-        note: note || (direction === "owed_to_me" ? `Lent to ${person}` : `Borrowed from ${person}`),
-        occurred_on: input.occurred_on,
-        op_id: input.op_id,
-      },
-      { operation: "iou_origin", target: id },
-      actor,
-    );
-    // Idempotent op_id replay: return the existing IOU linked to this tx instead of creating a duplicate!
-    if (txRes.deduped) {
-      const existingIou = await ws.one("SELECT * FROM money_ious WHERE id = ? AND source_tx_id = ?", [
-        txRes.transaction.iou_id,
-        txRes.transaction.id,
-      ]);
-      if (existingIou) {
-        return { iou: iouView(existingIou), transaction_id: txRes.transaction.id };
-      }
-      throw unverifiedEffect(txRes.transaction.id);
+  const opId = moneyOpId(input.op_id);
+  const noCashKey = opId ? cashlessMoneyKey(opId) : null;
+  const prefix = "preexisting-iou:";
+  // A key is evidence of this operation only if it points back to the completed IOU.
+  async function recorded(id: string, tx: string | null) {
+    const row = await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]);
+    if (!row || row.source_tx_id !== tx || num(row.is_preexisting) !== (isPreexisting ? 1 : 0)) {
+      throw unverifiedEffect(tx ?? id);
     }
-    sourceTxId = txRes.transaction.id;
-    accountId = txRes.transaction.account_id;
+    return { iou: iouView(row), transaction_id: tx };
   }
-
-  const insert: Stmt = {
+  async function replay() {
+    if (!opId || !noCashKey) return null;
+    const [ledger, cashless] = await ws.many([
+      { sql: "SELECT id, iou_id FROM money_transactions WHERE op_id = ?", args: [opId] },
+      { sql: "SELECT value FROM money_meta WHERE key = ?", args: [noCashKey] },
+    ]);
+    const tx = ledger?.[0];
+    const claim = cashless?.[0];
+    if (claim) {
+      const value = str(claim.value);
+      if (tx || !isPreexisting || !value.startsWith(prefix)) throw unverifiedEffect(value);
+      return recorded(value.slice(prefix.length), null);
+    }
+    if (!tx) return null;
+    if (isPreexisting || !tx.iou_id) throw unverifiedEffect(str(tx.id));
+    await requireCompletedLink(ws, str(tx.id), { operation: "iou_origin", target: str(tx.iou_id) });
+    return recorded(str(tx.iou_id), str(tx.id));
+  }
+  const prior = await replay();
+  if (prior) return prior;
+  const id = await nextMoneyId(ws, "IOU", "money_ious", 3);
+  const insert = (at: string, tx: string | null, account: string | null): Stmt => ({
     sql: `INSERT INTO money_ious
        (id, person, direction, principal_minor, remaining_minor, currency, is_preexisting, account_id, source_tx_id, due_date, status, note, revision, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 1, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 1, ?, ?) RETURNING *`,
     args: [
       id,
       person,
@@ -1617,26 +1612,77 @@ export async function recordIou(
       amountMinor,
       currency,
       isPreexisting ? 1 : 0,
-      accountId,
-      sourceTxId,
+      account,
+      tx,
       dueDate,
       note,
       at,
       at,
     ],
-  };
-  if (sourceTxId) await commitParentEffect(ws, sourceTxId, "iou_origin", id, amountMinor, insert);
-  else await ws.run(insert.sql, insert.args);
-  await logMoneyAudit(
+  });
+  const audit = (at: string) =>
+    moneyAuditStatement(
+      "iou",
+      id,
+      actor,
+      "create",
+      `${direction === "owed_to_me" ? `${person} owes me` : `I owe ${person}`} ${formatMinor(amountMinor, currency)}${isPreexisting ? " (pre-existing)" : ""}`,
+      at,
+    );
+  if (isPreexisting) {
+    const at = now();
+    const writes = [insert(at, null, null), audit(at)];
+    if (noCashKey)
+      writes.push({ sql: "INSERT INTO money_meta (key, value) VALUES (?, ?)", args: [noCashKey, prefix + id] });
+    try {
+      const [result] = await ws.tx(writes, opId ? unusedMoneyOperation(opId) : undefined);
+      if (!result?.[0]) throw new Error("IOU insert did not return its row.");
+      return { iou: iouView(result[0]), transaction_id: null };
+    } catch (err) {
+      if (err instanceof DbError && err.guard) {
+        const winner = await replay();
+        if (winner) return winner;
+      }
+      throw err;
+    }
+  }
+
+  const posted = await logDomainTransaction(
     ws,
-    "iou",
-    id,
+    settings,
+    {
+      kind: direction === "owed_to_me" ? "expense" : "income",
+      amount_minor: amountMinor,
+      account: String(input.account_id ?? input.account ?? "").trim() || undefined,
+      category: direction === "owed_to_me" ? "Lending" : "Borrowing",
+      merchant: person,
+      note: note || (direction === "owed_to_me" ? `Lent to ${person}` : `Borrowed from ${person}`),
+      occurred_on: input.occurred_on,
+      op_id: opId,
+    },
+    {
+      operation: "iou_origin",
+      target: id,
+      guard: { sql: "NOT EXISTS (SELECT 1 FROM money_ious WHERE id = ?)", args: [id] },
+      advance: insert,
+      audit,
+    },
     actor,
-    "create",
-    `${direction === "owed_to_me" ? `${person} owes me` : `I owe ${person}`} ${formatMinor(amountMinor, currency)}${isPreexisting ? " (pre-existing)" : ""}`,
   );
-  const row = await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]);
-  return { iou: iouView(row ?? {}), transaction_id: sourceTxId };
+  if (posted.deduped) return recorded(str(posted.transaction.iou_id), posted.transaction.id);
+  if (!posted.advancedParent) throw new Error("IOU posting did not return its row.");
+  return { iou: iouView(posted.advancedParent), transaction_id: posted.transaction.id };
+}
+
+function iouClaim(row: Row): Stmt {
+  return {
+    sql: "EXISTS (SELECT 1 FROM money_ious WHERE id = ? AND revision = ? AND status = ? AND remaining_minor = ?)",
+    args: [str(row.id), num(row.revision), str(row.status), num(row.remaining_minor)],
+  };
+}
+
+function iouChanged(id: string): HttpError {
+  return new HttpError(409, "iou_changed", `IOU ${id} changed. Review its remaining balance before trying again.`);
 }
 
 export async function settleIou(
@@ -1655,128 +1701,162 @@ export async function settleIou(
   },
   actor = "web",
 ): Promise<{ iou: MoneyIouView; transaction_id: string | null }> {
-  // Idempotent op_id replay MUST run before lookup/status/remaining checks so retries on full or >50% settlements succeed!
-  const opId = typeof input?.op_id === "string" && input.op_id.trim() ? input.op_id.trim().slice(0, 120) : null;
-  if (opId) {
-    const existingTx = await ws.one(
-      "SELECT id, iou_id FROM money_transactions WHERE op_id = ? AND iou_id IS NOT NULL LIMIT 1",
-      [opId],
-    );
-    if (existingTx?.iou_id) {
-      const iouRow = await ws.one("SELECT * FROM money_ious WHERE id = ?", [str(existingTx.iou_id)]);
-      await requireCompletedLink(ws, str(existingTx.id), {
-        operation: "iou_repayment",
-        target: str(existingTx.iou_id),
-      });
-      const ref = idOrPerson.trim().toLowerCase();
-      if (iouRow && [str(iouRow.id).toLowerCase(), str(iouRow.person).toLowerCase()].includes(ref)) {
-        return { iou: iouView(iouRow), transaction_id: str(existingTx.id) };
-      }
-      throw unverifiedEffect(str(existingTx.id));
-    }
-  }
-
   const ref = idOrPerson.trim();
-  let row = await ws.one("SELECT * FROM money_ious WHERE LOWER(id) = LOWER(?)", [ref]);
-  if (!row) {
-    const byPerson = await ws.all(
-      "SELECT * FROM money_ious WHERE LOWER(person) = LOWER(?) AND status IN ('open', 'partial') ORDER BY created_at ASC",
-      [ref],
-    );
-    if (byPerson.length === 0) throw new HttpError(404, "not_found", `No open IOU found for '${idOrPerson}'.`);
-    if (byPerson.length > 1) {
-      const list = byPerson
-        .map(
-          (r) =>
-            `${str(r.id)} (${str(r.direction) === "owed_to_me" ? "owes you" : "you owe"} ${formatMinor(num(r.remaining_minor), str(r.currency) || "BDT")})`,
-        )
-        .join(", ");
-      throw new HttpError(
-        409,
-        "ambiguous",
-        `Multiple open IOUs found for '${idOrPerson}': ${list}. Specify the exact IOU-xxx ID.`,
+  const direct = await ws.one("SELECT * FROM money_ious WHERE LOWER(id) = LOWER(?)", [ref]);
+  const candidates = direct
+    ? [direct]
+    : await ws.all(
+        "SELECT * FROM money_ious WHERE LOWER(person) = LOWER(?) AND status IN ('open', 'partial') ORDER BY created_at ASC",
+        [ref],
       );
+
+  // Check the key after reading candidates but before validating the lookup: a concurrent
+  // same-key full repayment may already have removed the last open IOU for this person.
+  const opId = input?.forgive === true ? null : moneyOpId(input?.op_id);
+  if (opId) {
+    const tx = await ws.one("SELECT id, iou_id FROM money_transactions WHERE op_id = ?", [opId]);
+    if (tx) {
+      const id = str(tx.iou_id);
+      await requireCompletedLink(ws, str(tx.id), { operation: "iou_repayment", target: id });
+      const iou = await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]);
+      if (!iou || ![id, str(iou.person)].some((name) => name.toLowerCase() === ref.toLowerCase())) {
+        throw unverifiedEffect(str(tx.id));
+      }
+      return { iou: iouView(iou), transaction_id: str(tx.id) };
     }
-    row = byPerson[0];
   }
-  if (!row) throw new HttpError(404, "not_found", `IOU ${idOrPerson} was not found.`);
+  if (candidates.length > 1) {
+    const list = candidates
+      .map(
+        (r) =>
+          `${str(r.id)} (${str(r.direction) === "owed_to_me" ? "owes you" : "you owe"} ${formatMinor(num(r.remaining_minor), str(r.currency) || "BDT")})`,
+      )
+      .join(", ");
+    throw new HttpError(
+      409,
+      "ambiguous",
+      `Multiple open IOUs found for '${idOrPerson}': ${list}. Specify the exact IOU-xxx ID.`,
+    );
+  }
+  const first = candidates[0];
+  if (!first) throw new HttpError(404, "not_found", `No open IOU found for '${idOrPerson}'.`);
+  let row: Row = first;
   const id = str(row.id);
-  const remaining = num(row.remaining_minor);
-  if (remaining <= 0 || str(row.status) === "settled" || str(row.status) === "forgiven") {
+  if (num(row.remaining_minor) <= 0 || (row.status !== "open" && row.status !== "partial")) {
     throw new HttpError(409, "already_settled", `IOU ${id} is already closed.`);
   }
-  const at = now();
   const currency = str(row.currency) || "BDT";
-  const direction = str(row.direction) as MoneyIouDirection;
-
+  const person = str(row.person);
+  const owedToMe = row.direction === "owed_to_me";
   if (input?.forgive === true) {
-    await ws.run(
-      "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
-      [at, id],
-    );
-    await logMoneyAudit(
-      ws,
-      "iou",
-      id,
-      actor,
-      "forgive",
-      `Forgave remaining ${formatMinor(remaining, currency)} with ${str(row.person)}`,
-    );
-    const updated = await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]);
-    return { iou: iouView(updated ?? row), transaction_id: null };
+    const at = now();
+    try {
+      const [changed] = await ws.tx(
+        [
+          {
+            sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+            args: [at, id],
+          },
+          moneyAuditStatement(
+            "iou",
+            id,
+            actor,
+            "forgive",
+            `Forgave remaining ${formatMinor(num(row.remaining_minor), currency)} with ${person}`,
+            at,
+          ),
+        ],
+        iouClaim(row),
+      );
+      if (!changed?.[0]) throw new Error("IOU write-off did not return its row.");
+      return { iou: iouView(changed[0]), transaction_id: null };
+    } catch (err) {
+      if (err instanceof DbError && err.guard) throw iouChanged(id);
+      throw err;
+    }
   }
 
   const hasAmount =
     (input?.amount_minor !== undefined && input.amount_minor !== null && input.amount_minor !== "") ||
     (input?.amount !== undefined && input.amount !== null && input.amount !== "");
-  const settleMinor = hasAmount ? parseMinor(input?.amount_minor, input?.amount, "amount") : remaining;
-  if (settleMinor > remaining) {
+  const explicit = hasAmount ? parseMinor(input?.amount_minor, input?.amount, "amount") : null;
+  const settleMinor = explicit ?? num(row.remaining_minor);
+  if (settleMinor > num(row.remaining_minor)) {
     throw new HttpError(
       422,
       "invalid",
-      `Settlement (${formatMinor(settleMinor, currency)}) exceeds remaining IOU balance (${formatMinor(remaining, currency)}).`,
+      `Settlement (${formatMinor(settleMinor, currency)}) exceeds remaining IOU balance (${formatMinor(num(row.remaining_minor), currency)}).`,
     );
   }
-
-  const txRes = await logDomainTransaction(
-    ws,
-    settings,
-    {
-      kind: direction === "owed_to_me" ? "refund" : "expense",
-      amount_minor: settleMinor,
-      account: String(input?.account_id ?? input?.account ?? "").trim() || undefined,
-      category: direction === "owed_to_me" ? "Lending" : "Debt Repayment",
-      merchant: str(row.person),
-      note:
-        checkText(input?.note, "note", 300) ||
-        (direction === "owed_to_me" ? `Repayment from ${str(row.person)}` : `Repaid ${str(row.person)}`),
-      occurred_on: input?.occurred_on,
-      op_id: input?.op_id,
-    },
-    { operation: "iou_repayment", target: id },
-    actor,
-  );
-  // Idempotent op_id replay: do not subtract remaining_minor twice!
-  if (txRes.deduped) {
-    return { iou: iouView(row), transaction_id: txRes.transaction.id };
+  for (let attempt = 0; ; attempt++) {
+    const remaining = num(row.remaining_minor);
+    const nextRemaining = remaining - settleMinor;
+    const nextStatus: MoneyIouStatus = nextRemaining === 0 ? "settled" : "partial";
+    try {
+      const posted = await logDomainTransaction(
+        ws,
+        settings,
+        {
+          kind: owedToMe ? "refund" : "expense",
+          amount_minor: settleMinor,
+          account: String(input?.account_id ?? input?.account ?? "").trim() || undefined,
+          category: owedToMe ? "Lending" : "Debt Repayment",
+          merchant: person,
+          note: checkText(input?.note, "note", 300) || (owedToMe ? `Repayment from ${person}` : `Repaid ${person}`),
+          occurred_on: input?.occurred_on,
+          op_id: opId,
+        },
+        {
+          operation: "iou_repayment",
+          target: id,
+          guard: iouClaim(row),
+          advance: (at) => ({
+            sql: "UPDATE money_ious SET remaining_minor = ?, status = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+            args: [nextRemaining, nextStatus, at, id],
+          }),
+          audit: (at) =>
+            moneyAuditStatement(
+              "iou",
+              id,
+              actor,
+              nextStatus === "settled" ? "settle" : "partial_settle",
+              `Settled ${formatMinor(settleMinor, currency)} with ${person} (${formatMinor(nextRemaining, currency)} left)`,
+              at,
+            ),
+        },
+        actor,
+      );
+      const current = posted.advancedParent ?? (await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]));
+      if (!current) throw unverifiedEffect(posted.transaction.id);
+      return { iou: iouView(current), transaction_id: posted.transaction.id };
+    } catch (err) {
+      if (!(err instanceof DbError && err.guard)) throw err;
+      // Rebase an explicit affordable installment once, only after competing repayment progress.
+      // Never reinterpret a stale full/default amount, write-off, Undo or change of terms.
+      if (attempt || explicit === null || settleMinor === remaining) throw iouChanged(id);
+      const fresh = await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]);
+      if (
+        fresh?.status !== "partial" ||
+        num(fresh.revision) !== num(row.revision) + 1 ||
+        num(fresh.remaining_minor) >= remaining ||
+        num(fresh.remaining_minor) < settleMinor ||
+        [
+          "person",
+          "direction",
+          "principal_minor",
+          "currency",
+          "is_preexisting",
+          "account_id",
+          "source_tx_id",
+          "due_date",
+          "note",
+        ].some((k) => fresh[k] !== row[k])
+      ) {
+        throw iouChanged(id);
+      }
+      row = fresh;
+    }
   }
-
-  const nextRemaining = remaining - settleMinor;
-  const nextStatus: MoneyIouStatus = nextRemaining === 0 ? "settled" : "partial";
-  await commitParentEffect(ws, txRes.transaction.id, "iou_repayment", id, settleMinor, {
-    sql: "UPDATE money_ious SET remaining_minor = ?, status = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-    args: [nextRemaining, nextStatus, at, id],
-  });
-  await logMoneyAudit(
-    ws,
-    "iou",
-    id,
-    actor,
-    nextStatus === "settled" ? "settle" : "partial_settle",
-    `Settled ${formatMinor(settleMinor, currency)} with ${str(row.person)} (${formatMinor(nextRemaining, currency)} left)`,
-  );
-  const updated = await ws.one("SELECT * FROM money_ious WHERE id = ?", [id]);
-  return { iou: iouView(updated ?? row), transaction_id: txRes.transaction.id };
 }
 
 // ---- Cumulative Savings Goals (e.g., 100k) & Monthly Savings Targets ----

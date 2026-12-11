@@ -18,8 +18,8 @@ import { HttpError } from "./http.ts";
 import { projectTransaction } from "./money_input.ts";
 import {
   assignSplitShares,
-  type DomainLink,
   isLedgerReplay,
+  type ParentOperation,
   receipt,
   requireCompletedLink,
   transactionEffects,
@@ -708,14 +708,14 @@ export function autoBudgetMonth(
   return occMonth;
 }
 
-/** Bill and plan payments must supply their guarded parent write, not a second-phase callback. */
+/** A domain posting supplies its parent write, not a second-phase callback. */
 type DomainPosting =
-  | { operation: Exclude<DomainLink["operation"], "bill_payment" | "plan_payment">; target: string }
+  | { operation: "savings_transfer"; target: string }
   | {
-      operation: "bill_payment" | "plan_payment";
+      operation: ParentOperation;
       target: string;
       guard: Stmt;
-      advance: (at: string) => Stmt; // UPDATE ... RETURNING * for the claimed parent
+      advance: (at: string, txId: string, accountId: string | null) => Stmt; // INSERT/UPDATE ... RETURNING *
       audit: (at: string) => Stmt;
       linkedWrites?: Stmt[];
     };
@@ -746,9 +746,17 @@ export function moneyOpId(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
 }
 
-// No-money finalizations reserve their operation key without manufacturing a ledger transaction.
-export function planFinalizationKey(opId: string): string {
+// Keep the original storage prefix so existing covered-plan receipts retain their keys.
+// The value is a plan ID for a covered plan, or a tagged IOU ID for a pre-existing debt.
+export function cashlessMoneyKey(opId: string): string {
   return `plan-finalization:${opId}`;
+}
+
+export function unusedMoneyOperation(opId: string): Stmt {
+  return {
+    sql: "NOT EXISTS (SELECT 1 FROM money_meta WHERE key = ?) AND NOT EXISTS (SELECT 1 FROM money_transactions WHERE op_id = ?)",
+    args: [cashlessMoneyKey(opId), opId],
+  };
 }
 
 /** The public ledger accepts intent only. Domain identities never arrive through this argument. */
@@ -812,21 +820,20 @@ async function writeTransaction(
     }
     return { transaction: txView(row, nameMap), deduped: true };
   };
-  // A key is owned either by a ledger row or by a covered-plan finalization. Both writers
-  // claim the other key space inside BEGIN IMMEDIATE; concurrent callers cannot occupy both.
+  // A key is owned either by a ledger row or by a no-cash operation. All writers
+  // claim both key spaces inside BEGIN IMMEDIATE; concurrent callers cannot occupy both.
   async function commitPosting(stmts: Stmt[], claim?: Stmt) {
     if (!opId) return ws.tx(stmts, claim);
-    const key = planFinalizationKey(opId);
-    const free = "NOT EXISTS (SELECT 1 FROM money_meta WHERE key = ?)";
+    const free = unusedMoneyOperation(opId);
     try {
       return await ws.tx(stmts, {
-        sql: claim ? `(${claim.sql}) AND ${free}` : free,
-        args: [...(claim?.args ?? []), key],
+        sql: claim ? `(${claim.sql}) AND ${free.sql}` : free.sql,
+        args: [...(claim?.args ?? []), ...(free.args ?? [])],
       });
     } catch (err) {
       if (err instanceof DbError && (err.guard || /unique/i.test(err.message))) {
         const [finalized, posted] = await ws.many([
-          { sql: "SELECT value FROM money_meta WHERE key = ?", args: [key] },
+          { sql: "SELECT value FROM money_meta WHERE key = ?", args: [cashlessMoneyKey(opId)] },
           { sql: "SELECT * FROM money_transactions WHERE op_id = ?", args: [opId] },
         ]);
         if (finalized?.[0]) throw unverifiedEffect(str(finalized[0].value));
@@ -1197,7 +1204,7 @@ async function writeTransaction(
   const payment = link && "advance" in link ? link : null;
   if (payment) {
     stmts.push(
-      payment.advance(at),
+      payment.advance(at, id, accountId),
       receipt(id, payment.operation, payment.target, amountMinor),
       ...(payment.linkedWrites ?? []),
       payment.audit(at),

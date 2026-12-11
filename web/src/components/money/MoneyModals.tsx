@@ -24,6 +24,7 @@ import type {
   MoneySavingsGoalView,
 } from "../../../../shared/types";
 import { api } from "../../api";
+import { useIouIntent } from "./useIouIntent";
 
 export function fmtMoney(minor: number, currency = "BDT", hidden = false): string {
   if (hidden) return "••••";
@@ -625,38 +626,72 @@ export function RecordIouModal({
   const [dueDate, setDueDate] = useState("");
   const [note, setNote] = useState("");
 
+  const intent = useIouIntent();
+  const clearFields = () => {
+    setPerson("");
+    setAmount("");
+    setAccount(null);
+    setDueDate("");
+    setNote("");
+    setIsPreexisting(false);
+  };
   const accOptions = accounts.filter((a) => !a.archived).map((a) => ({ value: a.id, label: `${a.name} (${a.type})` }));
   const mut = useMutation({
     mutationFn: () =>
-      api.moneyRecordIou({
-        person,
-        direction,
-        amount: Number(amount),
-        ...(!isPreexisting && account ? { account_id: account } : {}),
-        is_preexisting: isPreexisting,
-        ...(dueDate ? { due_date: dueDate } : {}),
-        note,
-      }),
+      api.moneyRecordIou(
+        intent.withKey("record", {
+          person,
+          direction,
+          amount: Number(amount),
+          ...(!isPreexisting && account ? { account_id: account } : {}),
+          is_preexisting: isPreexisting,
+          ...(dueDate ? { due_date: dueDate } : {}),
+          note,
+        }),
+      ),
     onSuccess: () => {
       invalidate();
       notifications.show({ color: "teal", message: `Recorded IOU with ${person}.` });
-      setPerson("");
-      setAmount("");
-      setAccount(null);
-      setDueDate("");
-      setNote("");
-      setIsPreexisting(false);
+      intent.reset();
+      clearFields();
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Could not record IOU", message: err.message }),
+    onError: (err: Error) => {
+      intent.failed(err);
+      notifications.show({ color: "red", title: "IOU not confirmed", message: err.message });
+    },
   });
+  const locked = mut.isPending || intent.uncertain;
+  const close = () => {
+    if (mut.isPending) return;
+    // Leaving an uncertain submission explicitly starts a new draft next time.
+    if (intent.uncertain) {
+      invalidate(); // Refetch the People ledger before the user starts another IOU.
+      clearFields();
+    }
+    intent.reset();
+    onClose();
+  };
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Record lending / borrowing" size="md">
+    <Modal
+      opened={opened}
+      onClose={close}
+      closeButtonProps={{ disabled: mut.isPending }}
+      title="Record lending / borrowing"
+      size="md"
+    >
       <Stack gap="sm">
+        {intent.uncertain && (
+          <Alert color="orange">
+            This IOU may already be recorded. Retry here with the same details, or close and check the People ledger
+            before recording another.
+          </Alert>
+        )}
         <SegmentedControl
           fullWidth
           value={direction}
+          disabled={locked}
           onChange={(v) => setDirection(v as "owed_to_me" | "i_owe")}
           data={[
             { value: "owed_to_me", label: "I lent (Owed to me)" },
@@ -668,14 +703,23 @@ export function RecordIouModal({
             label="Person"
             placeholder="e.g. Rafi"
             value={person}
+            disabled={locked}
             onChange={(e) => setPerson(e.currentTarget.value)}
             required
           />
-          <NumberInput label={`Amount (${currency})`} min={1} value={amount} onChange={setAmount} required />
+          <NumberInput
+            label={`Amount (${currency})`}
+            min={1}
+            value={amount}
+            disabled={locked}
+            onChange={setAmount}
+            required
+          />
         </Group>
         <Checkbox
           label="Already existed before today (Day-1 balance — don't change current cash)"
           checked={isPreexisting}
+          disabled={locked}
           onChange={(e) => setIsPreexisting(e.currentTarget.checked)}
         />
         {!isPreexisting && (
@@ -684,6 +728,7 @@ export function RecordIouModal({
             clearable
             data={accOptions}
             value={account}
+            disabled={locked}
             onChange={setAccount}
           />
         )}
@@ -691,19 +736,25 @@ export function RecordIouModal({
           label="Expected payback date (optional)"
           type="date"
           value={dueDate}
+          disabled={locked}
           onChange={(e) => setDueDate(e.currentTarget.value)}
         />
-        <TextInput label="Note (optional)" value={note} onChange={(e) => setNote(e.currentTarget.value)} />
+        <TextInput
+          label="Note (optional)"
+          value={note}
+          disabled={locked}
+          onChange={(e) => setNote(e.currentTarget.value)}
+        />
         <Group justify="flex-end" mt="xs">
-          <Button variant="default" onClick={onClose}>
-            Cancel
+          <Button variant="default" disabled={mut.isPending} onClick={close}>
+            {intent.uncertain ? "Close and check ledger" : "Cancel"}
           </Button>
           <Button
             onClick={() => mut.mutate()}
             loading={mut.isPending}
             disabled={!person.trim() || !(Number(amount) > 0)}
           >
-            Record IOU
+            {intent.uncertain ? "Retry recording" : "Record IOU"}
           </Button>
         </Group>
       </Stack>
