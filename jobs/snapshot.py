@@ -89,6 +89,12 @@ def download(remote: Hrana, path: str | Path, *, require_idle: bool = False) -> 
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(max_num + 1),),
             )
+        # Only private snapshot metadata, not a remote migration/write. A
+        # user-editable Jira setting must not opt a hosted workspace into a
+        # representation its other runners cannot safely consume.
+        floor = remote.execute("SELECT value FROM meta WHERE key='min_job_version'")
+        local.execute("CREATE TABLE _jira_format (min_job_version INTEGER NOT NULL)")
+        local.execute("INSERT INTO _jira_format VALUES (?)", (int(floor[0]["value"]) if floor else 1,))
         journal.finish_download(remote, local, fence)
         local.commit()
     return counts

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from core import localtime
+from core import jira_identity, localtime
 from core.about import About, clear_title
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.groups import find_refs
@@ -77,35 +77,37 @@ def pr_flags(p: dict[str, Any]) -> list[str]:
 
 
 def _jira(
-    items: list[dict[str, Any]],
+    issues: jira_identity.Issues,
     prs: list[dict[str, Any]],
     handed_off: set[str],
-    handed_off_by_project: dict[str, set[str]] | None = None,
+    handed_off_by_project: dict[tuple[str, str], set[str]] | None = None,
 ) -> tuple[dict[str, Wanted], dict[str, str]]:
     wanted: dict[str, Wanted] = {}
     closed: dict[str, str] = {}
     by_proj = handed_off_by_project or {}
-    for row in items:
+    prs_by_issue: dict[str, list[dict[str, Any]]] = {}
+    for pr in prs:
+        if pr["payload"].get("mine"):
+            for ref in {issues.resolve(r) for r in jira_identity.mentioned(pr["payload"]["title"])} - {""}:
+                prs_by_issue.setdefault(ref, []).append(pr)
+    for ref, row in issues.rows.items():
         p = row["payload"]
-        source_id = f"jira:{p['key']}"
+        source_id = row["source_key"]
         if p["status_category"] == "Done":
             closed[source_id] = f"now {p['status']}"
         elif not p.get("mine"):
             closed[source_id] = "no longer assigned to me"
         else:
-            own = [
-                pr for pr in prs
-                if pr["payload"].get("mine") and p["key"] in _KEY_RE.findall(pr["payload"]["title"])
-            ]
+            own = prs_by_issue.get(ref, [])
             open_prs = [pr["payload"] for pr in own if pr["payload"]["live_state"] in ("OPEN", "DRAFT")]
             merged = [pr for pr in own if pr["payload"]["live_state"] == "MERGED"]
             flags = sorted({f for pr in open_prs for f in pr_flags(pr)})
             if merged and not open_prs and p["status"].lower() == "code review":
                 flags.append("PRs merged, ticket still in Code Review")
-            proj_handed_off = by_proj.get(str(p.get("project") or "").upper(), handed_off)
+            proj_handed_off = by_proj.get((jira_identity.origin(p["url"]), str(p.get("project") or "").upper()), handed_off)
             wanted[source_id] = Wanted(
                 source_id, "task", p["summary"], p["url"], p["project"], row["modified_token"],
-                row["item_timestamp"], "jira", [p["key"]], p.get("due"),
+                row["item_timestamp"], "jira", [ref], p.get("due"),
                 facts={
                     "priority": p["priority"], "status": p["status"], "category": p["status_category"],
                     "flags": flags,
@@ -153,7 +155,7 @@ def _github(
 
         own = f"github:{ref}"
         flags = pr_flags(p) if not done and p.get("mine") else []
-        on_ticket = my_tickets & set(_KEY_RE.findall(p["title"]))
+        on_ticket = my_tickets & {about.issues.resolve(r) for r in jira_identity.mentioned(p["title"])}
         if flags and not on_ticket:
             wanted[own] = Wanted(
                 own, "task", title, p["url"], p["project"], row["modified_token"],
@@ -210,7 +212,7 @@ def _mail_reviews(
             wanted[source_id] = Wanted(
                 source_id, "review", clear_title(title, title), f"https://github.com/{repo}/pull/{number}",
                 _project(title, config, repo), row["source_key"], row["item_timestamp"], "github",
-                [f"{repo}#{number}".lower(), *_KEY_RE.findall(title)], waiting=author,
+                [f"{repo}#{number}".lower(), *jira_identity.mentioned(title)], waiting=author,
                 facts={"pr": f"{repo.split('/')[-1]} #{number}", "author": author},
             )
             closed.pop(source_id, None)
@@ -274,19 +276,20 @@ def sync_structured(
     closed: dict[str, str] = {}
     statuses = config.get("jira", {}).get("handed_off_statuses", ["QA"])
     handed_off = {str(s).lower() for s in statuses}
-    handed_off_by_project: dict[str, set[str]] = {}
+    handed_off_by_project: dict[tuple[str, str], set[str]] = {}
     for target in (config.get("jira") or {}).get("targets") or []:
         proj = str(target.get("project") or "").upper()
         if proj and target.get("handed_off_statuses"):
-            handed_off_by_project[proj] = {str(s).lower() for s in target["handed_off_statuses"]}
-    jira_w, jira_c = _jira(db.get_raw_items("jira"), prs, handed_off, handed_off_by_project)
+            handed_off_by_project[jira_identity.origin(target.get("base_url") or ""), proj] = {str(s).lower() for s in target["handed_off_statuses"]}
+    about = About(db, config)
+    jira_w, jira_c = _jira(about.issues, prs, handed_off, handed_off_by_project)
     # Without a fresh Jira read the ticket's line cannot show the PR's problems.
     tickets = {w.refs[0] for w in jira_w.values()} if "jira" in fresh else set()
     mail_w, mail_c = _mail_reviews(db.get_raw_items("gmail"), config)
     for name, (w, c) in (
         ("gmail", (mail_w, mail_c)),
         ("jira", (jira_w, jira_c)),
-        ("github", _github(prs, tickets, About(db))),
+        ("github", _github(prs, tickets, about)),
         ("calendar", _rsvp(db.get_raw_items("calendar"), now)),
     ):
         if name in fresh:
@@ -294,10 +297,13 @@ def sync_structured(
             closed |= c
 
     stamp = utc_now_iso()
-    rows = {t["source_id"]: t for t in db.get_tasks("source_id IS NOT NULL")}
     log: list[str] = []
     backup = db.create_backup(tag="pre-sync")
     with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = {t["source_id"]: t for t in db.get_tasks("source_id IS NOT NULL")}
+        if "jira" in fresh:
+            _legacy_tasks(conn, about.issues, rows, log)
         for sid, w in wanted.items():
             facts = {**w.facts, "token": w.token}
             row = rows.get(sid)
@@ -329,6 +335,9 @@ def sync_structured(
             priority = row["priority"] if row.get("user_priority") else (w.priority or row["priority"])
             project = row["project"] if known.get("user_project") else w.project
             seen = max(row["last_activity"], w.seen)
+            if w.origin == "jira" and row["last_activity"]:
+                # A subsecond UTC event may sort before its whole-second form as text.
+                seen = w.seen if _after(w.seen, row["last_activity"]) else row["last_activity"]
             new_title = row["title"] if row["user_title"] else w.title
             changed = reopen or (
                 new_title, w.link, project, priority, due, waiting, w.refs, facts, seen, status,
@@ -358,7 +367,7 @@ def sync_structured(
                 )
                 log.append(f"{row['id']} closed ({reason}): {row['title']}")
         finished = {s.removeprefix("review:").lower() for s in mail_c} if "gmail" in fresh else set()
-        _close_asks(conn, db, log, stamp, fresh, finished)
+        _close_asks(conn, db, log, stamp, fresh, finished, about.issues)
         if log:
             db.log_undo_point(conn, "sync", backup, {"changes": len(log)})
     if not log:
@@ -366,13 +375,46 @@ def sync_structured(
     return log
 
 
-def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: set[str], finished: set[str]) -> None:
+def _jira_semantic(p: dict[str, Any]) -> dict[str, Any]:
+    # Same fields as the connector fingerprint, modulo the browse URL spelling.
+    return {**{k: v for k, v in p.items() if k not in ("url", "updated")}, "url": jira_identity.browse_ref(p["url"])}
+
+
+def _legacy_tasks(conn: Any, issues: jira_identity.Issues, tasks: dict[str, dict[str, Any]], log: list[str]) -> None:
+    """Reuse a T-ID on positive, matching evidence only. Preserve unbound history in place."""
+    for key, old in issues.legacy.items():
+        old_sid = old["source_key"]
+        if not (task := tasks.get(old_sid)):
+            continue
+        link = jira_identity.browse_ref(task["link"])
+        ref = issues.resolve(key)
+        if not link or not ref or jira_identity.browse_ref(old["payload"].get("url") or "") != link:
+            # A legacy raw row must not update a task whose own origin disagrees.
+            continue
+        if ref == key:  # Readable pre-namespace snapshot; no new observation yet.
+            continue
+        new = issues.rows[ref]
+        sid = new["source_key"]
+        if sid in tasks or ref != link:
+            continue
+        token = task["closed_token"]
+        if (task["closed_by"] == "me" and token == old["modified_token"]
+                and _jira_semantic(old["payload"]) == _jira_semantic(new["payload"])):
+            token = new["modified_token"]  # Canonical URL spelling alone is not a source change.
+        conn.execute("UPDATE tasks SET source_id=?, refs_json=?, closed_token=? WHERE id=?",
+                     (sid, json.dumps([ref]), token, task["id"]))
+        task.update(source_id=sid, refs=[ref], closed_token=token)
+        tasks[sid] = tasks.pop(old_sid)
+        log.append(f"{task['id']} bound to Jira issue {ref}")
+
+
+def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: set[str], finished: set[str],
+                issues: jira_identity.Issues) -> None:
     """Reviews and QA asked for in messages, once every PR or issue they name is finished."""
     prs = {
         f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r["payload"]
         for r in db.get_raw_items("github")
     } if "github" in fresh else {}
-    issues = {r["payload"]["key"]: r["payload"] for r in db.get_raw_items("jira")} if "jira" in fresh else {}
     for t in db.get_tasks("source_id IS NULL AND COALESCE(scope, 'work') != 'personal' AND status NOT IN ('completed', 'cancelled')"):
         refs = set(t["refs"]) or find_refs(t["title"])
         if t["kind"] == "review":
@@ -383,7 +425,19 @@ def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: s
             ]
         elif t["kind"] == "qa":
             refs = {r for r in refs if "#" not in r}
-            done = [r in issues and issues[r]["status_category"] == "Done" for r in refs]
+            if refs:
+                # Older extracted tasks stored the bare key even when their own
+                # source explicitly linked a different site. Never discard that origin.
+                refs = jira_identity.bind(refs, [t["title"]])
+                texts = []
+                for source in t["sources"]:
+                    p = db.get_raw_item_payload(source) or {}
+                    texts.extend(str(p.get(k) or "") for k in ("text", "body", "subject"))
+                refs = jira_identity.bind(refs, texts)
+                if (refs & jira_identity.unsupported_keys([t["title"], *texts])
+                        or issues.unbound_meeting_refs(db, t["sources"], refs)):
+                    continue
+            done = ["jira" in fresh and (row := issues.row(r)) is not None and row["payload"]["status_category"] == "Done" for r in refs]
         else:
             continue
         # A ticked-then-reopened ask carries this marker and is mine to close.

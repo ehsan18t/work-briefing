@@ -29,7 +29,7 @@ new_tasks: one entry per distinct ask (merge cross-posted copies of the same ask
 - `due`: `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, ONLY when a real deadline is stated (asked by someone, tied to an event/release/cutoff, or a firm commitment like "by Friday" or "by EOD"). Do NOT turn casual standup self-estimates ("I'll try by tomorrow", "should be done before 5 or 6 p.m.") into hard deadlines, and never attach a casual meeting estimate as `due` on a `tracked_by: code` Jira ticket. With several messages about one ask, the newest deadline counts. `due_quote`: the exact spoken/written words that state it, copied verbatim from the message text or meeting quote (NEVER a YAML field name like `due: '2026-11-24'`). No quote, no due date. Resolve "tomorrow" or "Friday" from that message's own time.
 - `impact`: `production` (users or production affected now), `release` (blocks a release or code freeze), `blocks` (a named person cannot continue), otherwise `none`. Do not inflate: most asks are `none`.
 - `priority`: initial app-level priority (`urgent`, `high`, `medium`, `low`). Use `urgent` only for live production/release blockers or immediate today cutoffs; `high` for time-sensitive direct asks, follow-ups or blockers; `medium` for normal tasks; `low` for optional/low-urgency asks.
-- `refs`: PRs as full URLs or `owner/repo#N`, Jira keys. Never a bare `#N`.
+- `refs`: PRs as full URLs or `owner/repo#N`, full Jira browse URLs when provided (keep the site), otherwise Jira keys. Never a bare `#N`.
 - `project`: a shorthand from `my_projects`, or "General".
 - `evidence`: aliases of the new messages that contain the ask.
 

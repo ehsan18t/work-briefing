@@ -95,9 +95,9 @@ class Titles(Base):
         self.sync()
         text, lines = page.build(self.db, self.config)
         self.assertIn("**Add report recipients**", text)
-        self.assertIn("[ALP-1](https://j/ALP-1) Send the waitlist email · [api #7]", text)
+        self.assertIn("[ALP-1](https://j/browse/ALP-1) Send the waitlist email · [api #7]", text)
         self.assertIn("**Send the waitlist email**", text)
-        self.assertIn("[ALP-1](https://j/ALP-1) · [api #8]", text)
+        self.assertIn("[ALP-1](https://j/browse/ALP-1) · [api #8]", text)
         self.assertEqual(page.read_feedback(text, lines, "2026-01-01"), ([], []))
 
 

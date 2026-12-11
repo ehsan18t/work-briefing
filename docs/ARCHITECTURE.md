@@ -84,7 +84,7 @@ This gives both the deterministic connectors and the AI extraction prompt clear 
 
 ### Deterministic vs. AI-Extracted Items
 * **Tracked directly by code (`core/structured.py`, no AI):**
-  * Jira issues assigned to you (`jira:KEY`)
+  * Jira issues assigned to you (site-qualified browse URL after the [Jira identity cutover](JIRA_IDENTITY.md); `jira:KEY` in compatible legacy workspaces)
   * GitHub PR review requests (`review:owner/repo#N`) and your own open PRs needing work (`github:owner/repo#N`)
   * Unanswered Google Calendar invitations (`rsvp:series`)
   * These open and close automatically based on live API state. If you manually close a review request, it only reopens if a new review request occurs after closure.

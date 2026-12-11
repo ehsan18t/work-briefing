@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from typing import Any, Iterable
 
+from core import jira_identity
 from core.db import WorkspaceDB
 from core.groups import estimate_tokens, find_refs
 
@@ -59,7 +60,7 @@ def save(db: WorkspaceDB, ref: str, text: str, parent: str = "") -> None:
         )
 
 
-def unknown_tickets(db: WorkspaceDB, projects: Iterable[str]) -> list[str]:
+def unknown_tickets(db: WorkspaceDB, projects: Iterable[str], site: str, issues: jira_identity.Issues, *, scoped: bool) -> list[str]:
     """Tickets that PR titles and messages name but no sync has read, newest first."""
     with db.connect() as conn:
         known = {r["ref"] for r in conn.execute("SELECT ref FROM details")}
@@ -68,8 +69,15 @@ def unknown_tickets(db: WorkspaceDB, projects: Iterable[str]) -> list[str]:
     for row in reversed(db.get_raw_items("github", "chat", "gmail")):
         p = row["payload"]
         text = " ".join(str(p.get(k) or "") for k in ("title", "text", "subject", "body"))
-        keys = (k for k in _KEY_RE.findall(text) if k.split("-")[0] in wanted and k not in known)
-        named.update(dict.fromkeys(keys))
+        for ref in jira_identity.mentioned(text):
+            if "://" not in ref and issues.ambiguous_key(ref):
+                continue
+            if "://" in ref and jira_identity.origin(ref) != site:
+                continue
+            key = ref.rsplit("/", 1)[-1]
+            stored = jira_identity.issue_ref(site, key) if scoped else key
+            if _KEY_RE.fullmatch(key) and key.split("-")[0] in wanted and stored not in known:
+                named.setdefault(key, None)
     return list(named)
 
 
@@ -91,15 +99,17 @@ def _same_line(line: str) -> str:
 class About:
     """What PRs and tickets are for, by ref as `find_refs` returns them."""
 
-    def __init__(self, db: WorkspaceDB):
+    def __init__(self, db: WorkspaceDB, config: dict[str, Any] | None = None):
         self.items: dict[str, dict[str, Any]] = {}
         self.numbers: dict[str, list[str]] = {}
-        for row in db.get_raw_items("github", "jira"):
+        self.issues = jira_identity.Issues(db, config or {})
+        for row in db.get_raw_items("github"):
             p = row["payload"]
-            ref = p["key"] if "key" in p else f"{p['repo']}#{p['number']}".lower()
+            ref = f"{p['repo']}#{p['number']}".lower()
             self.items[ref] = p
-            if "key" not in p:
-                self.numbers.setdefault(str(p["number"]), []).append(ref)
+            self.numbers.setdefault(str(p["number"]), []).append(ref)
+        self.items.update((ref, row["payload"]) for ref, row in self.issues.rows.items())
+        self.items.update((alias, self.items[ref]) for alias, ref in self.issues.aliases.items())
         with db.connect() as conn:
             self.details = {r["ref"]: dict(r) for r in conn.execute("SELECT * FROM details")}
         # A line that many PRs of one repository share comes from its template.
@@ -111,11 +121,11 @@ class About:
 
     def ticket(self, ref: str) -> str:
         """The first known ticket a PR's title names."""
-        keys = _KEY_RE.findall(self.items.get(ref, {}).get("title") or "") if "#" in ref else []
-        return next((k for k in keys if k in self.items), "")
+        refs = jira_identity.mentioned(self.items.get(ref, {}).get("title") or "") if "#" in ref else []
+        return next((r for r in refs if r in self.items), "")
 
     def text(self, ref: str) -> str:
-        text = (self.details.get(ref) or {}).get("text", "")
+        text = (self.details.get(ref if "#" in ref else self.issues.resolve(ref)) or {}).get("text", "")
         if "#" not in ref:
             return text
         shared = self.shared.get(ref.split("#")[0], Counter())
@@ -137,8 +147,8 @@ class About:
     def entry(self, ref: str, chars: int) -> dict[str, Any]:
         p = self.items[ref]
         if "key" in p:
-            out = {"ref": ref, "title": p["summary"], "state": p["status"], "assigned_to": p["assignee"],
-                   "parent": (self.details.get(ref) or {}).get("parent", "")}
+            out = {"ref": ref, "title": p["summary"], "state": p["status"], "assigned_to": p["assignee"], "url": p["url"],
+                   "parent": (self.details.get(self.issues.resolve(ref)) or {}).get("parent", "")}
         else:
             out = {"ref": ref, "title": p["title"], "state": p["live_state"], "author": p["author"],
                    "ticket": self.ticket(ref)}

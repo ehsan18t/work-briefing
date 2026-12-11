@@ -1,0 +1,19 @@
+# Jira issue identity and the version 5 cutover
+
+`OPS-12` is unique only **inside a Jira site**. After activation Work Briefing identifies the issue by its canonical HTTPS browse URL, for example `jira:https://alpha.atlassian.net/browse/OPS-12`. Case in the host, the default HTTPS port and a trailing slash do not create additional identities. This normalization is for identity and display; it does not authorize an additional Jira destination or change runner token pins.
+
+### What merging this version does
+
+- It does **not** activate a hosted workspace, raise its minimum job version, migrate a database, or start a refresh.
+- Before activation, compatible, unambiguous sites continue using the old storage format. If configured projects could supply the same key, or existing evidence has uncertain ownership, Jira collection stops before reading or changing issues. Other sources may continue. A missing token, a site returning no issues, or the order of the targets does not resolve a shared key. The current collector remembers which project prefixes were configured at competing sites; removing a target later cannot make their historic bare references unique.
+- After activation, new observations keep separate raw issues, descriptions, links and tasks. Use a full browse URL when two sites share a key. Bare references can supply context or proof only with a unique origin. Site A disappearing from a read does not complete or relabel its tasks.
+- An existing task can retain its T-ID, locks and manual closure on a normal read when its old stored link, old raw issue and the newly observed identity agree. Otherwise its history stays in place. Superseded raw rows stay at their original keys, outside the old reader's active source type. A known-ambiguous old row stays quarantined even if a site is later removed. No missing prior issue, description, or completion is reconstructed. A new site-specific task may coexist with an unresolved historical task.
+
+### Hosted activation is a separate operator decision
+
+1. Take and verify a restorable workspace backup. Inventory every runner/fork, local CLI and private manual snapshot that can write to this workspace. Install the compatible build everywhere. Preserve private replies and local working copies containing unfinished work; finish or reconcile them **before** changing formats.
+2. Pause new dispatches, scheduled pickups and manual pushes. Drain or stop **all** in-flight older runners, including processes that have started but have not yet claimed a run. Confirm none can resume. An idle run table by itself is not enough: older runners read the minimum version **before** they claim.
+3. During that quiet window, use an authorized workspace maintenance transaction to set the existing `meta.min_job_version` to **at least 5** (never lower it) and replace `meta.snapshot_write_token` with a fresh unique token **atomically**. This invalidates private pairs pulled before the cutover, even before another refresh starts. Neither setting is changed by normal collection. Activation requires no schema migration.
+4. Resume only compatible runners. Pull fresh manual copies and rebuild outstanding prompts against current work. A newly started older hosted job reports **needs_update** and does not collect. Fresh older manual readers cannot use scoped raw issues as bare proof; they are not a supported way to process a version-5 workspace.
+
+For a **standalone** SQLite workspace, take the same backup and stop/upgrade all local writers first. Only then set `jira.site_scoped_identity: true` in that workspace's local configuration. Hosted snapshots ignore this setting and use the recorded workspace floor. Do not reopen the activated database with old standalone writers or turn the setting off to downgrade. A rollback needs coordinated restoration from the verified backup and reconciliation of any newer user edits.

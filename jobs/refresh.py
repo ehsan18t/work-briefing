@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterator
 
 from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
-JOB_VERSION = 4
+JOB_VERSION = 5
 MAX_BACKFILL_DAYS = 90
 # Sources with a saved read position; one without gets the first-run window once.
 INITIAL_CURSORS = (("gmail", "last_sync_gmail"), ("chat", "last_sync_chat"), ("drive_transcripts", "last_sync_drive"))
