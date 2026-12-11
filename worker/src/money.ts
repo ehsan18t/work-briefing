@@ -15,7 +15,7 @@ import {
 } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
-import { projectTransaction } from "./money_input.ts";
+import { postingKey, projectTransaction } from "./money_input.ts";
 import {
   assignSplitShares,
   isLedgerReplay,
@@ -847,8 +847,11 @@ export function logTransaction(
   raw: unknown,
   actor = "web",
   preloadedAccounts?: MoneyAccountView[],
+  fixedAccountIds = false,
 ) {
-  return writeTransaction(ws, settings, projectTransaction(raw), null, actor, preloadedAccounts);
+  const input = projectTransaction(raw);
+  input.op_id = postingKey(input.op_id);
+  return writeTransaction(ws, settings, input, null, actor, preloadedAccounts, fixedAccountIds);
 }
 
 /** Separate internal channel for the validated target selected by a dedicated domain operation. */
@@ -877,6 +880,7 @@ async function writeTransaction(
   link: DomainPosting | null,
   actor: string,
   preloadedAccounts?: MoneyAccountView[],
+  fixedAccountIds = false,
 ): Promise<{
   transaction: MoneyTransactionView;
   advancedParent?: Row;
@@ -903,13 +907,26 @@ async function writeTransaction(
   };
   // A key is owned either by a ledger row or by a no-cash operation. All writers
   // claim both key spaces inside BEGIN IMMEDIATE; concurrent callers cannot occupy both.
+  const contextChanged = () =>
+    new HttpError(
+      409,
+      "posting_context_changed",
+      "An original batch account is no longer available. No new posting was made for this item.",
+    );
   async function commitPosting(stmts: Stmt[], claim?: Stmt) {
     if (!opId) return ws.tx(stmts, claim);
     const free = unusedMoneyOperation(opId);
+    // For a staged batch, account IDs are immutable but eligibility may change after
+    // preflight. Check it in the transaction that will actually publish the posting.
+    const fixed = fixedAccountIds
+      ? [input.account_id, input.to_account_id].filter((id): id is string => typeof id === "string" && !!id)
+      : [];
+    const active = fixed.map(() => "EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND archived = 0)");
+
     try {
       return await ws.tx(stmts, {
-        sql: claim ? `(${claim.sql}) AND ${free.sql}` : free.sql,
-        args: [...(claim?.args ?? []), ...(free.args ?? [])],
+        sql: [...(claim ? [`(${claim.sql})`] : []), free.sql, ...active].join(" AND "),
+        args: [...(claim?.args ?? []), ...(free.args ?? []), ...fixed],
       });
     } catch (err) {
       if (err instanceof DbError && (err.guard || /unique/i.test(err.message))) {
@@ -919,6 +936,7 @@ async function writeTransaction(
         ]);
         if (finalized?.[0]) throw unverifiedEffect(str(finalized[0].value));
         if (posted?.[0]) return replay(posted[0]);
+        if (fixed.length && err.guard && !claim) throw contextChanged();
       }
       throw err;
     }
@@ -943,6 +961,12 @@ async function writeTransaction(
     throw new HttpError(422, "invalid", "fee is only supported on transfer/withdrawal transactions.");
   }
 
+  // A staged batch selected account IDs before its first posting. Never
+  // resolve an archived/missing captured ID through a different account's name or alias.
+  const resolve = (ref: string, allowArchived = false) =>
+    fixedAccountIds
+      ? (accounts.find((a) => a.id === ref && (allowArchived || !a.archived)) ?? null)
+      : resolveAccountFromList(accounts, ref, { allowArchived });
   const accRef =
     typeof input.account_id === "string" && input.account_id.trim()
       ? input.account_id.trim()
@@ -952,9 +976,10 @@ async function writeTransaction(
   let accountId: string | null = null;
   let sourceAcc: MoneyAccountView | null = null;
   if (accRef) {
-    const acc = resolveAccountFromList(accounts, accRef);
+    const acc = resolve(accRef);
     if (!acc) {
-      const archived = resolveAccountFromList(accounts, accRef, { allowArchived: true });
+      if (fixedAccountIds) throw contextChanged();
+      const archived = resolve(accRef, true);
       if (archived?.archived) {
         throw new HttpError(
           422,
@@ -983,9 +1008,10 @@ async function writeTransaction(
   if (kind === "transfer") {
     if (!accountId) throw new HttpError(422, "invalid", "Transfers/withdrawals require a source account.");
     if (toRef) {
-      const toAcc = resolveAccountFromList(accounts, toRef);
+      const toAcc = resolve(toRef);
       if (!toAcc) {
-        const archived = resolveAccountFromList(accounts, toRef, { allowArchived: true });
+        if (fixedAccountIds) throw contextChanged();
+        const archived = resolve(toRef, true);
         if (archived?.archived) {
           throw new HttpError(422, "invalid", `Destination account '${archived.name}' is archived.`);
         }

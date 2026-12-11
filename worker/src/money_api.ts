@@ -17,7 +17,7 @@ import {
   searchTransactions,
 } from "./money.ts";
 import { moneyDb, validMoneySettings } from "./money_currency.ts";
-import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "./money_guard.ts";
+import { checkAffordability, getCashflowForecast, getMoneySummary, postLogSummary } from "./money_guard.ts";
 import {
   cancelPlannedExpense,
   completePlannedExpense,
@@ -148,9 +148,8 @@ export async function handleMoneyApi(req: Request, ws: Db, url: URL): Promise<Re
   if (path === "/api/money/transactions" && method === "POST") {
     const b = await body<unknown>(req);
     const res = await logTransaction(ws, settings, b, "web");
-    const pulse =
-      res.transaction.kind === "expense" ? await buildPostLogPulse(ws, settings, res.transaction.category) : undefined;
-    return json({ ...res, ...(pulse ? { pulse: pulse.pulse, budget_alert: pulse.budget_alert } : {}) }, 201);
+    const { transaction: tx } = res;
+    return json({ ...res, ...(await postLogSummary(ws, settings, tx.kind === "expense" ? [tx.category] : [])) }, 201);
   }
   if (path === "/api/money/transactions/assign-accounts" && method === "POST") {
     const b = await body<{ assignments?: unknown }>(req);

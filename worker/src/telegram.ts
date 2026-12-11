@@ -8,14 +8,16 @@ import { same, secret, sha256 } from "./crypto.ts";
 import { type Db, DbError, str } from "./db.ts";
 import { HttpError, json } from "./http.ts";
 import { listAccounts } from "./money.ts";
+import { CAPTURE_TTL_MS, captureKey, readCapture, saveCapture } from "./money_capture.ts";
 import {
+  deliverMoneyCapture,
   executeMoneyIntent,
   formatBillsHtml,
   formatMoneySummaryHtml,
   handleMoneyCallback,
-  handleQuickSpendCommand,
   MONEY_ACTIONS,
   MONEY_TELEGRAM_PROMPT_RULES,
+  quickSpendItem,
 } from "./money_telegram.ts";
 import { addPersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { dueDay } from "./ranking.ts";
@@ -1207,11 +1209,63 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
     }
 
     const { ws } = found;
-    if (!(await claimUpdateDedup(ws, update.update_id))) {
+    const firstDelivery = await claimUpdateDedup(ws, update.update_id);
+    const deliveryKey = await captureKey(found.user.id, chatId, update.update_id, message.message_id);
+    const oldMessage = typeof message.date === "number" && message.date * 1000 <= Date.now() - CAPTURE_TTL_MS;
+    // Normally the existing dedup gate suppresses duplicates. Only a saved Money capture
+    // can resume; never run the model or other actions on a known repeat.
+    let prior: Awaited<ReturnType<typeof readCapture>> = null;
+    try {
+      if (deliveryKey && (!firstDelivery || oldMessage || message.date === undefined))
+        prior = await readCapture(ws, deliveryKey);
+    } catch {
+      await sendTelegram(
+        env,
+        chatId,
+        "Could not verify this delivery. Nothing new was attempted. Check the ledger before sending a new Money message.",
+      ).catch(() => undefined);
       return json({ ok: true });
     }
-
+    if (!firstDelivery && !prior) return json({ ok: true });
+    if (prior && deliveryKey) {
+      if (prior !== "sent") {
+        try {
+          const { settings } = await loadSettings(ws);
+          await deliverMoneyCapture(ws, settings, env, chatId, deliveryKey, prior);
+        } catch {
+          await sendTelegram(
+            env,
+            chatId,
+            "Could not verify this saved Money capture. Check the ledger before sending a new request.",
+          ).catch(() => undefined);
+        }
+      }
+      return json({ ok: true });
+    }
     const { settings } = await loadSettings(ws);
+
+    async function startCapture(items: unknown, smart: boolean) {
+      if (!deliveryKey || oldMessage) {
+        await sendTelegram(
+          env,
+          chatId,
+          "Money couldn't verify a current delivery for this capture. Nothing new was posted. Check the ledger before sending a new request.",
+        );
+        return;
+      }
+      try {
+        const saved = await saveCapture(ws, deliveryKey, items, smart, settings);
+        await deliverMoneyCapture(ws, settings, env, chatId, deliveryKey, saved);
+      } catch (err) {
+        // The pending record may have committed even if storage did not acknowledge it.
+        // A repeat of THIS delivery might resume it; never suggest posting a fresh message.
+        const message =
+          err instanceof HttpError
+            ? err.message
+            : "Could not confirm this Money capture. Check the ledger before sending a new request.";
+        await sendTelegram(env, chatId, escHtml(message)).catch(() => undefined);
+      }
+    }
     const tz = settings.user.timezone;
 
     if (parsed?.cmd === "/start" || parsed?.cmd === "/help") {
@@ -1242,8 +1296,9 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
       return json({ ok: true });
     }
     if (parsed?.cmd === "/spend") {
-      const out = await handleQuickSpendCommand(ws, settings, parsed.arg);
-      await sendTelegram(env, chatId, out.html, out.buttons);
+      const command = await quickSpendItem(ws, settings, parsed.arg);
+      if (command.item) await startCapture([command.item], false);
+      else await sendTelegram(env, chatId, command.html);
       return json({ ok: true });
     }
     if (parsed?.cmd === "/today") {
@@ -1364,6 +1419,10 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
           return;
         }
 
+        if (intent.action === "money_log") {
+          await startCapture(intent.items === undefined ? [intent] : intent.items, useSmart);
+          return;
+        }
         const out = MONEY_ACTIONS.has(intent.action)
           ? await executeMoneyIntent(ws, settings, intent, useSmart)
           : await executeIntent(ws, settings, intent);

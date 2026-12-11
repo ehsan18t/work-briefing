@@ -12,8 +12,9 @@ import {
   saveAccount,
   searchTransactions,
 } from "./money.ts";
+import { MCP_LOG_LIMIT, postLedgerBatch } from "./money_batch.ts";
 import { moneyDb, validMoneySettings } from "./money_currency.ts";
-import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "./money_guard.ts";
+import { checkAffordability, getCashflowForecast, getMoneySummary, postLogSummary } from "./money_guard.ts";
 import {
   cancelPlannedExpense,
   completePlannedExpense,
@@ -130,7 +131,10 @@ export const MONEY_TOOLS = [
       properties: {
         items: {
           type: "array",
-          description: "Optional batch of transactions to log in one call.",
+          minItems: 1,
+          maxItems: MCP_LOG_LIMIT,
+          description:
+            "One result per input position. Inspect every status; rejected or unknown items are not confirmed postings.",
           items: { type: "object" },
         },
         kind: { type: "string", enum: ["expense", "income", "transfer", "refund", "adjustment"] },
@@ -173,7 +177,13 @@ export const MONEY_TOOLS = [
           },
         },
         my_share: { type: "number", description: "Your share on a split expense (optional; computed automatically)." },
-        op_id: { type: "string", description: "Idempotency key for safe retries." },
+        op_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+          description:
+            "Choose a fresh key before sending. Retry the same single or the entire unchanged ordered batch with this key. An explicit item key takes precedence for that item.",
+        },
       },
     },
   },
@@ -536,37 +546,12 @@ export async function callMoneyTool(ws: Db, name: string, args: Record<string, u
       return reconcileAccount(ws, settings, String(args.account ?? ""), args, "mcp");
     case "log_transaction": {
       if (args.items !== undefined) {
-        if (!Array.isArray(args.items) || args.items.length === 0) {
-          throw new HttpError(422, "invalid", "items must be a non-empty array of transaction objects.");
-        }
-        if (args.items.length > 15) {
-          throw new HttpError(422, "invalid", "At most 15 transactions per batch call.");
-        }
-        const preloadedAccounts = await listAccounts(ws, { includeArchived: true });
-        const results = [];
-        const expenseCats: string[] = [];
-        for (const item of args.items) {
-          if (!item || typeof item !== "object" || Array.isArray(item)) {
-            throw new HttpError(422, "invalid", "Each entry in items must be a transaction object.");
-          }
-          const r = await logTransaction(ws, settings, item, "mcp", preloadedAccounts);
-          if (r.transaction.kind === "expense") expenseCats.push(r.transaction.category);
-          results.push(r);
-        }
-        const pulse = expenseCats.length > 0 ? await buildPostLogPulse(ws, settings, expenseCats) : undefined;
-        return {
-          results,
-          ...(pulse
-            ? { pulse: pulse.pulse, budget_alert: pulse.budget_alert, budget_alerts: pulse.budget_alerts }
-            : {}),
-        };
+        const { batch, expenseCategories } = await postLedgerBatch(ws, settings, args.items, "mcp", args.op_id);
+        return { ...batch, ...(await postLogSummary(ws, settings, expenseCategories)) };
       }
       const res = await logTransaction(ws, settings, args, "mcp");
-      const pulse =
-        res.transaction.kind === "expense"
-          ? await buildPostLogPulse(ws, settings, res.transaction.category)
-          : undefined;
-      return { ...res, ...(pulse ? { pulse: pulse.pulse, budget_alert: pulse.budget_alert } : {}) };
+      const tx = res.transaction;
+      return { ...res, ...(await postLogSummary(ws, settings, tx.kind === "expense" ? [tx.category] : [])) };
     }
     case "search_transactions":
       return searchTransactions(ws, {
