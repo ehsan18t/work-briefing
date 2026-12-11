@@ -371,6 +371,14 @@ export const MONEY_TOOLS = [
         account: { type: "string" },
         occurred_on: { type: "string" },
         note: { type: "string" },
+        expected_due_date: {
+          type: "string",
+          description: "The displayed due date (YYYY-MM-DD). Pay or skip only that occurrence.",
+        },
+        op_id: {
+          type: "string",
+          description: "Use the same key to retry one payment. For a skip, supply expected_due_date instead.",
+        },
         skip: { type: "boolean" },
       },
       required: ["id"],
