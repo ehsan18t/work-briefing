@@ -220,7 +220,7 @@ class Review(Base):
         self.mine = self.alias_of(1)
 
     def alias_of(self, n):
-        return next(a for a, s in self.batch_info["proofs"].items() if s == f"chat:spaces/S/messages/{n}")
+        return next(a for a, s in self.batch_info["items"][self.a]["messages"].items() if s[0] == f"chat:spaces/S/messages/{n}")
 
     def apply(self, **v):
         import json
@@ -297,7 +297,7 @@ class Review(Base):
         parts = review.build(self.db, self.config, len, 10)
         self.assertEqual([p["ids"] for _, p in parts], [[self.a], [self.b]])
         for text, info in parts:
-            for alias in info["proofs"]:
+            for alias in info["items"][info["ids"][0]]["messages"]:
                 self.assertIn(f'"{alias}"', text)
 
 

@@ -866,7 +866,7 @@ class PriorityAndReviewUpgrades(Base):
             ),
         )
         tid = self.db.get_active_tasks()[0]["id"]
-        self.issue("ALP-901", summary="Invoice timeout bug in billing", reporter="Sam", reported_by_me=True, mine=False)
+        self.issue("ALP-901", summary="Invoice timeout bug in billing", reporter="Sam", reported_by_me=True, mine=False, created=iso(days=-1))
         batches = review.build(self.db, self.config, groups.estimate_tokens, 20000)
         prompt, batch = batches[0]
         self.assertIn("ALP-901", prompt)

@@ -181,11 +181,24 @@ def _format_message_payload(
         "sender": _resolve_sender(msg, overrides, unknown_ids),
         "text": text,
     }
+    if msg.get("lastUpdateTime"):
+        # Preserve the provider event, not our fetch time: an edit can introduce a new ask.
+        payload["edited_at"] = msg["lastUpdateTime"]
     if project:
         payload["project"] = project
     if attachments:
         payload["attachments"] = attachments
     return payload
+
+
+def _remember_observed_edit(db: WorkspaceDB, key: str, edited_at: str, tokens: tuple[str, ...]) -> None:
+    # A pre-upgrade reader hashed lastUpdateTime but didn't store it. If we actually
+    # read the same version again, enrich just its metadata (not queue/export flags).
+    with db.connect() as conn:
+        marks = ",".join("?" for _ in tokens)
+        conn.execute(f"UPDATE raw_items SET payload_json=json_set(payload_json, '$.edited_at', ?) WHERE source_key=? "
+                     f"AND modified_token IN ({marks}) AND json_extract(payload_json, '$.edited_at') IS NULL",
+                     (edited_at, key, *tokens))
 
 
 def _fetch_and_store_thread_root(
@@ -221,7 +234,7 @@ def _fetch_and_store_thread_root(
     payload = _format_message_payload(root, space_lbl, channel_role, overrides, unknown_ids)
     create_time = root.get("createTime") or utc_now_iso()
     mod_hash = hashlib.sha256(
-        f"{create_time}|{payload['text']}".encode("utf-8")
+        f"{root.get('lastUpdateTime') or create_time}|{payload['text']}".encode("utf-8")
     ).hexdigest()[:16]
     db.insert_context_only_raw_item(
         source_key=f"chat:{root['name']}",
@@ -232,6 +245,9 @@ def _fetch_and_store_thread_root(
         modified_token=mod_hash,
         payload=payload,
     )
+    if payload.get("edited_at"):
+        legacy = hashlib.sha256(f"{create_time}|{payload['text']}".encode("utf-8")).hexdigest()[:16]
+        _remember_observed_edit(db, f"chat:{root['name']}", payload["edited_at"], (mod_hash, legacy))
 
 
 def list_live_spaces(service: Any) -> list[dict[str, Any]]:
@@ -399,6 +415,8 @@ def sync_chat(
                     modified_token=mod_hash,
                     payload=payload,
                 )
+                if res == "unchanged" and payload.get("edited_at"):
+                    _remember_observed_edit(db, f"chat:{msg['name']}", payload["edited_at"], (mod_hash,))
                 stats[res] += 1
 
             msg_token = resp.get("nextPageToken")

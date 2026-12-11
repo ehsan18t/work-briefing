@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 from typing import Any, Callable, Sequence
 
+from core.review_duplicates import PAIR_PREFIX
 from jobs.hrana import DatabaseError, Hrana, Stmt
 
 TOKEN = "COALESCE((SELECT value FROM meta WHERE key = 'snapshot_write_token'), '')"
@@ -64,8 +65,12 @@ class Checkpoint:
         if not state or (manual and state[1] is None):
             raise StaleSnapshot(LEGACY)
         pair = local.execute("SELECT pair FROM _snapshot_fence WHERE id=1").fetchone()
-        if not pair or pair[0] != state[3] or state[4] != _workspace(remote):
+        if not pair or pair[0] not in (state[3], PAIR_PREFIX + state[3]) or state[4] != _workspace(remote):
             raise StaleSnapshot("The base, working copy and destination workspace do not match.")
+        if pair[0].startswith(PAIR_PREFIX) and not local.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_review_waiting_duplicates'"
+        ).fetchone():
+            raise StaleSnapshot("The protected waiting-note review evidence is missing. Pull a fresh copy before retrying.")
         self.remote, self.base, self.apply = remote, base, apply
         self.token, self.history, pending = state[:3]
         self.guard, self.args = guard, args

@@ -93,6 +93,7 @@ def _sync_jira_target(
         "priority",
         "issuetype",
         "updated",
+        "created",
         "duedate",
         "project",
         "description",
@@ -141,6 +142,7 @@ def _sync_jira_target(
             "due": f.get("duedate"),
             "url": f"{base_url}/browse/{key}",
             "updated": localtime.local_stamp(updated),
+            "created": f.get("created") or "",  # Filing proof needs the event time, not the latest update.
         }
 
         fingerprint = json.dumps(

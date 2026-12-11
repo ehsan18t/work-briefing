@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from core import review_duplicates
 from jobs import snapshot_checkpoint as journal
 from jobs.hrana import FAIL_UNLESS, DatabaseError, GuardFailed, Hrana, Stmt
 from jobs.task_merge import merge_task
@@ -116,6 +117,7 @@ class Result:
     deleted: dict[str, int] = field(default_factory=dict)
     kept_remote: dict[str, int] = field(default_factory=dict)
     renumbered: list[tuple[str, str]] = field(default_factory=list)
+    waiting_kept_open: list[str] = field(default_factory=list)
 
     @property
     def changes(self) -> int:
@@ -240,6 +242,29 @@ def _conditional(table: str, pk: str, key: Any, row: dict[str, Any] | None, watc
     return [(sql, args), (FAIL_UNLESS.format(cond="changes() = 1"), [])]
 
 
+def _duplicate_guard(rule: tuple[str, list[Any], list[Any]], base: dict, local: dict, remote: dict) -> Stmt | None:
+    _, subject, survivor = rule
+    sid, tid = subject[0], survivor[0]
+
+    def matches(rows: dict, key: str, expected: list[Any]) -> bool:
+        return key in rows and review_duplicates.identity(rows[key]) == expected
+
+    # A newly inserted survivor will be written ahead of any dependent closure, even
+    # in split checkpoints. A deleted, changed or closed remote survivor is not one.
+    if (not matches(local, sid, subject) or not matches(local, tid, survivor) or local[tid]["closed_at"] is not None
+        or (sid in remote and not matches(remote, sid, subject))
+        or (tid not in remote and tid in base)
+        or (tid in remote and (not matches(remote, tid, survivor) or remote[tid]["closed_at"] is not None))):
+        return None
+    same = " AND ".join(f'"{c}" IS ?' for c in review_duplicates.IDENTITY)
+    condition = f"EXISTS (SELECT 1 FROM notes WHERE closed_at IS NULL AND {same})"
+    args = list(survivor)
+    if sid in remote:
+        condition += f" AND EXISTS (SELECT 1 FROM notes WHERE closed_at IS NULL AND {same})"
+        args.extend(subject)
+    return FAIL_UNLESS.format(cond=condition), args
+
+
 def _size(stmt: Stmt) -> int:
     return len(stmt[0]) + sum(len(str(a)) for a in stmt[1] if a is not None) + 16
 
@@ -253,6 +278,17 @@ def _is_conflict(exc: DatabaseError) -> bool:
         return True
     text = str(exc)
     return not isinstance(exc, GuardFailed) and ("integer overflow" in text or "UNIQUE constraint failed" in text)
+
+
+@contextmanager
+def write_lock(base_path: str | Path) -> Iterator[None]:
+    """Serialize writes to a private snapshot pair, also with an already-running older push."""
+    with closing(sqlite3.connect(str(base_path) + ".push-lock", timeout=0)) as lock:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise DatabaseError("Could not lock the snapshot; another push may still be running.") from exc
+        yield
 
 
 def write_back(
@@ -270,11 +306,7 @@ def write_back(
     The private base is also the recovery journal. Only one caller may push the same
     pair of files at a time; SQLite releases the sidecar lock even on process death.
     """
-    with closing(sqlite3.connect(str(base_path) + ".push-lock", timeout=0)) as lock:
-        try:
-            lock.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            raise DatabaseError("Could not lock the snapshot; another push may still be running.") from exc
+    with write_lock(base_path):
         result = Result()
         for attempt in range(MERGE_ATTEMPTS):
             try:
@@ -347,6 +379,8 @@ def _write_back(
                 if e["action"]:
                     counts = result.written if e["action"] == "written" else result.deleted
                     counts[e["table"]] = counts.get(e["table"], 0) + 1
+                if e.get("waiting_kept_open"):
+                    result.waiting_kept_open.append(e["key"])
                 if e["kept"]:
                     result.kept_remote[e["table"]] = result.kept_remote.get(e["table"], 0) + 1
 
@@ -362,12 +396,36 @@ def _write_back(
             removed = [k for k in old if k not in new]
             if not changed and not removed:
                 continue
-            current = _fetch_remote(remote, table, pk, changed + removed, cols)
+            rules = {}
+            targets = []
+            if table == "notes":
+                rules = {k: r for k, r in review_duplicates.dependencies(local).items()
+                         if k in new and new[k]["closed_at"] == r[0]}
+                changed.sort(key=lambda k: k in rules)  # Open inserts precede guarded duplicate closures.
+                targets = [rules[k][2][0] for k in changed if k in rules]
+            current = _fetch_remote(remote, table, pk, list(dict.fromkeys(changed + removed + targets)), cols)
 
             def record(key: Any, row: dict[str, Any] | None, stmts: list[Stmt] | None = None,
                        *, kept: bool = False, counter: bool = False) -> None:
+                held = False
+                if stmts and key in rules and row is not None and row["closed_at"] == rules[key][0]:
+                    check = _duplicate_guard(rules[key], old, new, current)
+                    if check:
+                        stmts = [check, *stmts]  # Indivisible with the subject write, including across split checkpoints.
+                    elif key in current:
+                        theirs = current[key]
+                        row = ({**row, "closed_at": theirs["closed_at"]}
+                               if review_duplicates.identity(theirs) == rules[key][1] else theirs)
+                        stmts = _conditional(table, pk, key, row, "closed_at", theirs["closed_at"]) if row != theirs else None
+                        kept = True
+                    else:
+                        row = {**row, "closed_at": None}  # Keep a newly extracted subject, but open.
+                        stmts, kept = [_insert(table, row)], True
+                    held = check is None and row["closed_at"] is None
                 action = ("deleted" if row is None else "written") if stmts else None
                 e = {"table": table, "pk": pk, "key": key, "row": row, "action": action, "kept": kept}
+                if held:
+                    e["waiting_kept_open"] = True
                 if new.get(key) != row:
                     e["fix_from"] = new.get(key)
                 if stmts:
@@ -375,6 +433,11 @@ def _write_back(
                 else:
                     adopted.append(e)
 
+            # Carry the updated survivor into the local copy too, so another manual review
+            # doesn't promise the same stale survivor. Other remote notes are outside this delta.
+            for target in set(targets).difference(changed, removed):
+                if old.get(target) != current.get(target):
+                    record(target, current.get(target), kept=True)
             for key in changed:
                 mine, was, theirs = new[key], old.get(key), current.get(key)
                 if table == "sync_state" and str(key).startswith("next_"):

@@ -921,6 +921,60 @@ class JobRun(unittest.TestCase):
         self.assertEqual((seen, self.remote.execute("SELECT status FROM transcripts")[0]["status"]),
                          (["Start", "One", "Two", "Three", "Four"], "bundled"))
 
+    def test_hosted_review_scopes_each_verdict_and_rechecks_duplicate_survivor_at_checkpoint(self):
+        from core import extract
+        from core.groups import estimate_tokens
+        from core.llm import LLMResult
+        from test_review_evidence import message, stamp, wait
+
+        a, b = "chat:spaces/A/messages/ask", "chat:spaces/B/messages/ask"
+        add_task(self.remote, "T-001", "Share blueprint", sources_json=json.dumps([a]))
+        add_task(self.remote, "T-002", "Measure gasket", sources_json=json.dumps([b]))
+        wait(self.remote, "W-001", "Await plan")
+        wait(self.remote, "W-002", "Await project plan")
+        stages = []
+        class Model:
+            def __init__(self, spec, counter):
+                self.spec = spec
+
+            count_tokens = staticmethod(estimate_tokens)
+
+            def generate(self, history, **_):
+                data = json.loads(history[0][1].split("\nDATA\n", 1)[1])
+                if "groups" in data:
+                    stages.append("extract")
+                    ms = [m["a"] for g in data["groups"] for m in g["messages"]]
+                    reply = {"batch_id": data["batch_id"], **{s: [] for s in extract.SECTIONS}, "ignored": {"handled": ms}}
+                else:
+                    stages.append("review")
+                    items = {i["id"]: i for i in data["items"]}
+                    alias = items["T-001"]["later"][0]["a"]
+                    reply = {"verdicts": [{"id": i, "verdict": "done", "proof": alias} for i in ("T-001", "T-002")]
+                             + [{"id": "W-001", "verdict": "duplicate", "duplicate_of": "W-002"}]}
+                return LLMResult(json.dumps(reply))
+
+        def sync(db, config, **_):
+            message(db, a, "Share blueprint", stamp("08:00"), "Ana")
+            message(db, "chat:spaces/A/messages/answer", "Uploaded", stamp("09:00"), "Test User")
+            message(db, b, "Measure gasket", stamp("10:00"), "Ana")
+            db.upsert_raw_item(source_key="chat:spaces/Z/messages/trigger", source_type="chat", thread_id="tZ", container="Other",
+                               item_timestamp=stamp("07:00"), modified_token="1", payload={"text": "Morning", "sender": "Ana"})
+            return set()
+
+        send = self.remote.transaction
+        def interleave(stmts, guard=None, guard_args=()):
+            if "edit" not in stages and any("FROM notes WHERE closed_at IS NULL" in sql for sql, _ in stmts):
+                self.remote.execute("UPDATE notes SET closed_at='website' WHERE id='W-002'")
+                stages.append("edit")
+            return send(stmts, guard, guard_args)
+
+        self.env["GEMINI_API_KEY"] = "offline-fixture"
+        with mock.patch("core.llm.LLMClient", Model), mock.patch.object(self.remote, "transaction", interleave):
+            code, _ = self.run_job(sync)
+        self.assertEqual((code, json.loads(self.run_row()["sources_json"])["ai"]["state"], stages), (0, "ok", ["extract", "review", "edit"]))
+        self.assertEqual(self.remote.execute("SELECT status FROM tasks ORDER BY id"), [{"status": "completed"}, {"status": "open"}])
+        self.assertEqual(self.remote.execute("SELECT closed_at FROM notes ORDER BY id"), [{"closed_at": None}, {"closed_at": "website"}])
+
     def test_a_backlog_bigger_than_the_allowance_makes_progress(self):
         from core.models import DailyLimitReached
 

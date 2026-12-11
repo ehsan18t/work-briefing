@@ -25,6 +25,7 @@ from typing import Any
 
 from jobs import snapshot
 from jobs.admin import Platform, control
+from jobs.hrana import DatabaseError
 from jobs.snapshot_checkpoint import StaleSnapshot
 
 WORK = Path("manual")
@@ -179,8 +180,11 @@ def cmd_review_apply(args: argparse.Namespace) -> None:
     batch = json.loads(REVIEW_BATCH.read_text(encoding="utf-8"))
     text = Path(args.file).read_text(encoding="utf-8")
     try:
-        log = review.apply(db, config, text, batch)
-    except PatchError as exc:
+        # An older push may already have checked this pair before an item-scoped duplicate
+        # changes its compatibility fence. Don't let that push see a new, unguarded close.
+        with snapshot.write_lock(BASE):
+            log = review.apply(db, config, text, batch)
+    except (PatchError, DatabaseError) as exc:
         print(f"Rejected, nothing saved:\n{exc}")
         sys.exit(1)
     for line in log:
@@ -201,6 +205,8 @@ def cmd_push(_args: argparse.Namespace) -> None:
     except StaleSnapshot as exc:
         sys.exit(f"Push stopped: {exc} {RECOVER}")
     print(f"Pushed: {result.changes} change(s), {sum(result.kept_remote.values())} website edit(s) kept.")
+    if result.waiting_kept_open:
+        print("Duplicate survivor changed; kept open for review: " + ", ".join(result.waiting_kept_open))
     if result.renumbered:
         print(f"Renumbered to avoid clashes: {result.renumbered}")
     print("Done. Delete manual/ when you no longer need it: it holds private work data.")
