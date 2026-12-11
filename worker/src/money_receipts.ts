@@ -1,16 +1,16 @@
 // Server-owned proof of completed bookkeeping. Ledger link columns are display metadata,
 // not authority to update another record. There is intentionally no legacy backfill.
-import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
+import { type Db, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 
-const PARENT = {
-  bill_payment: ["money_bills", "bill_id"],
-  plan_payment: ["money_planned_expenses", "planned_expense_id"],
-  iou_origin: ["money_ious", "iou_id"],
-  iou_repayment: ["money_ious", "iou_id"],
+const PARENT_COLUMN = {
+  bill_payment: "bill_id",
+  plan_payment: "planned_expense_id",
+  iou_origin: "iou_id",
+  iou_repayment: "iou_id",
 } as const;
 
-export type ParentOperation = keyof typeof PARENT;
+export type ParentOperation = keyof typeof PARENT_COLUMN;
 export type DomainLink = { operation: ParentOperation | "savings_transfer"; target: string };
 type Operation = DomainLink["operation"] | "split_root" | "split_share";
 
@@ -35,30 +35,6 @@ export function receipt(
   };
 }
 
-/** The existing second phase: commit the parent mutation and its certificate together, or neither. */
-export async function commitParentEffect(
-  ws: Db,
-  tx: string,
-  operation: Exclude<ParentOperation, "bill_payment" | "plan_payment">,
-  target: string,
-  amount: number,
-  change: Stmt,
-): Promise<void> {
-  const [table, column] = PARENT[operation];
-  // Each change writes exactly this PK (origin inserts; the other operations update).
-  const matches = `EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND ${column} = ? AND posting_scope = ? AND deleted_at IS NULL)`;
-  const guard =
-    operation === "iou_origin"
-      ? { sql: matches, args: [tx, target, operation] }
-      : { sql: `${matches} AND EXISTS (SELECT 1 FROM ${table} WHERE id = ?)`, args: [tx, target, operation, target] };
-  try {
-    await ws.tx([change, receipt(tx, operation, target, amount)], guard);
-  } catch (err) {
-    if (err instanceof DbError && err.guard) throw unverifiedEffect(tx);
-    throw err;
-  }
-}
-
 /** A key locates a ledger row. It cannot turn a domain-specific posting into a public log entry. */
 export function isLedgerReplay(row: Row): boolean {
   if (row.bill_id || row.planned_expense_id || row.iou_id) return false;
@@ -68,7 +44,7 @@ export function isLedgerReplay(row: Row): boolean {
 }
 
 export async function requireCompletedLink(ws: Db, tx: string, link: DomainLink): Promise<void> {
-  const column = link.operation === "savings_transfer" ? "goal_id" : PARENT[link.operation][1];
+  const column = link.operation === "savings_transfer" ? "goal_id" : PARENT_COLUMN[link.operation];
   const match = await ws.one(
     `SELECT 1 FROM money_domain_receipts r JOIN money_transactions t ON t.id = r.tx_id
      WHERE r.tx_id = ? AND r.operation = ? AND r.target_id = ? AND t.posting_scope = r.operation

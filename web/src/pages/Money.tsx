@@ -67,6 +67,7 @@ import {
   SaveBillModal,
   SavePlannedModal,
 } from "../components/money/MoneyModals";
+import { useIouIntent } from "../components/money/useIouIntent";
 import { PageHeader } from "../components/ui";
 import { newOpId } from "../format";
 
@@ -169,6 +170,7 @@ export function MoneyPage() {
   const [settleIouItem, setSettleIouItem] = useState<MoneyIouView | null>(null);
   const [settleIouAmt, setSettleIouAmt] = useState<number | string>("");
   const [settleIouAcc, setSettleIouAcc] = useState<string | null>(null);
+  const settlementIntent = useIouIntent();
   const [forgiveIouItem, setForgiveIouItem] = useState<MoneyIouView | null>(null);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [goalName, setGoalName] = useState("Save 100k");
@@ -373,18 +375,31 @@ export function MoneyPage() {
   const settleIouMut = useMutation({
     mutationFn: () => {
       if (!settleIouItem) throw new Error("No IOU selected");
-      return api.moneySettleIou(settleIouItem.id, {
-        ...(settleIouAmt !== "" ? { amount: Number(settleIouAmt) } : {}),
-        ...(settleIouAcc ? { account_id: settleIouAcc } : {}),
-      });
+      return api.moneySettleIou(
+        settleIouItem.id,
+        settlementIntent.withKey(settleIouItem.id, {
+          ...(settleIouAmt !== "" ? { amount: Number(settleIouAmt) } : {}),
+          ...(settleIouAcc ? { account_id: settleIouAcc } : {}),
+        }),
+      );
     },
     onSuccess: (res) => {
       invalidate();
       notifications.show({ color: "teal", message: `Updated IOU with ${res.iou.person} (${res.iou.status}).` });
+      settlementIntent.reset();
       setSettleIouItem(null);
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => {
+      settlementIntent.failed(e);
+      notifications.show({ color: "red", title: "Repayment not confirmed", message: errText(e) });
+    },
   });
+  const closeSettlement = () => {
+    if (settleIouMut.isPending) return;
+    if (settlementIntent.uncertain) invalidate(); // Check the current debt, not the pre-repayment cache.
+    settlementIntent.reset();
+    setSettleIouItem(null);
+  };
 
   const forgiveIouMut = useMutation({
     mutationFn: (id: string) => api.moneyForgiveIou(id),
@@ -1893,11 +1908,18 @@ export function MoneyPage() {
       {/* Settle IOU Modal (Full or Partial + Account selector) */}
       <Modal
         opened={Boolean(settleIouItem)}
-        onClose={() => setSettleIouItem(null)}
+        onClose={closeSettlement}
+        closeButtonProps={{ disabled: settleIouMut.isPending }}
         title={`Settle IOU with ${settleIouItem?.person ?? ""}`}
         size="sm"
       >
         <Stack gap="sm">
+          {settlementIntent.uncertain && (
+            <Alert color="orange">
+              This repayment may already be recorded. Retry here with the same details, or close and check the People
+              ledger before making another payment.
+            </Alert>
+          )}
           <Text size="xs" c="dimmed">
             Remaining: {settleIouItem ? fmtMoney(settleIouItem.remaining_minor, cur, hidden) : ""}
           </Text>
@@ -1905,6 +1927,7 @@ export function MoneyPage() {
             label={`Repayment amount (${cur})`}
             placeholder="Leave full or enter partial amount"
             min={1}
+            disabled={settleIouMut.isPending || settlementIntent.uncertain}
             value={settleIouAmt}
             onChange={setSettleIouAmt}
           />
@@ -1913,15 +1936,16 @@ export function MoneyPage() {
             placeholder="Leave empty for Unassigned"
             clearable
             data={accSelectData}
+            disabled={settleIouMut.isPending || settlementIntent.uncertain}
             value={settleIouAcc}
             onChange={setSettleIouAcc}
           />
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setSettleIouItem(null)}>
-              Cancel
+            <Button variant="default" disabled={settleIouMut.isPending} onClick={closeSettlement}>
+              {settlementIntent.uncertain ? "Close and check ledger" : "Cancel"}
             </Button>
             <Button color="teal" onClick={() => settleIouMut.mutate()} loading={settleIouMut.isPending}>
-              Record repayment
+              {settlementIntent.uncertain ? "Retry repayment" : "Record repayment"}
             </Button>
           </Group>
         </Stack>
