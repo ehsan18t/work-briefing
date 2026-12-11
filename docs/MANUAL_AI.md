@@ -69,3 +69,28 @@ participate in the write fence; finish or set aside old manual sessions before u
 Recovery requires the original local.db and base.db together. A new hosted job after
 a runner's temporary directory was lost starts from the current workspace; it cannot
 resume the old private journal. Review partial results before starting another backfill.
+
+### Meeting batches and retries
+
+A meeting can span several prompts. Each applied reply records only the statements
+it accounted for; unfinished statements stay pending even after pushing and
+pulling a fresh workspace. A task or note still links to the original document.
+A changed extraction starts a new version. If a reply predates statement
+tracking, refers to a changed meeting, or overlaps work already applied,
+export a fresh prompt instead of reusing that reply.
+
+A single statement that cannot fit is not submitted for generation or silently
+truncated. Other work can proceed. To handle it, raise the relevant model chunk limit (and
+`next --tokens` if applicable) or shorten and re-save the extraction.
+Already-bundled historical meetings are not reopened. After the first partial
+apply, older automatic runners and manual export tools skip that meeting. Only
+an updated runner can report its remaining work and finish it. Older tools
+cannot apply a new meeting prompt, or an unapplied legacy prompt superseded by
+accepted work on the same file. They can still process unrelated, ordinary
+batches. A local SQLite trigger also refuses an older CLI’s late registration
+if that CLI was already counting tokens when the upgraded engine claimed the
+file. There is no hosted workspace migration: snapshot write-back sends rows,
+not this trigger or any DDL, to Turso.
+
+Use the updated engine for a deliberate re-import or task rebuild;
+restore a matching pre-upgrade backup before an intentional rollback.

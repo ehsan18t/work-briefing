@@ -76,7 +76,8 @@ class Extraction(Base):
         self.meeting()
         bid, _ = self.batch()
         self.db.upsert_transcript("F", "Sync", "2026-12-02T10:00:00Z", "new")
-        self.apply(bid, ignored={"handled": ["m1"]})
+        with self.assertRaisesRegex(extract.PatchError, "Re-export"):
+            self.apply(bid, ignored={"handled": ["m1"]})
         self.assertEqual(len(self.db.get_pending_transcripts()), 1)
 
     def test_two_people_can_promise_the_same_thing(self):

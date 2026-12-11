@@ -594,9 +594,11 @@ class Job:
         return "partial" if failed or not self.ai_done else "succeeded"
 
     def pending(self, wdb: Any) -> int:
+        from core.meeting_progress import pending_count
+
         summary = wdb.get_status_summary()
         raw = sum(summary["unprocessed_raw"].values())
-        extracted = summary["transcripts_by_status"].get("extracted", 0)
+        extracted = pending_count(summary["transcripts_by_status"])
         transcripts = len(wdb.get_pending_transcripts())
         self.counts["pending_ai"] = raw + extracted
         self.counts["pending_transcripts"] = transcripts
@@ -609,8 +611,9 @@ class Job:
         the run takes a prefix, and the next runs continue from the saved progress.
         """
         import app
-        from core.extract import PatchError, fit_chunk, get_batch
-        from core.groups import build_groups, next_chunk
+        from core.extract import PatchError, next_batch
+        from core.groups import build_groups
+        from core.meeting_progress import WorkKey
         from core.llm import LLMClient
         from core.models import DailyLimitReached, load_profile
         from core.structured import sync_structured
@@ -623,7 +626,13 @@ class Job:
             self.pending(wdb)
             self.sources["ai"] = {"state": "quota", "detail": "Today's model allowance is used up; the work waits for the next run."}
             return
-        chunks_done = rejected = 0
+        chunks_done = rejected = too_large = 0
+
+        def oversized(message: str) -> None:
+            nonlocal too_large
+            too_large += 1
+            print(message)  # Private engine log; only a count/remedy reaches run status.
+
         try:
             with self.log.engine():
                 pending = wdb.get_pending_transcripts()
@@ -642,7 +651,7 @@ class Job:
                 }
                 return
             client = clients[spec.name]
-            tried: set[str] = set()
+            tried: set[WorkKey] = set()
             while True:
                 budget_error: ValueError | None = None
                 with self.log.engine():
@@ -652,11 +661,12 @@ class Job:
                     except ValueError as exc:
                         budget_error = exc
                     else:
-                        chunk = next_chunk(groups, budget, spec.chunk_output)
-                        if chunk is None:
+                        batch = next_batch(wdb, config, groups, budget, spec.chunk_output,
+                                           limit=spec.chunk_input, count_tokens=client.count_tokens,
+                                           attempted=tried, oversized=oversized)
+                        if batch is None:
                             break
-                        batch_id, prompt = fit_chunk(wdb, config, chunk, limit=spec.chunk_input, count_tokens=client.count_tokens)
-                        tried |= set(get_batch(wdb, batch_id).values())
+                        _, prompt = batch
                         try:
                             app.process_chunk(prompt, config, wdb, client, retries)
                         except PatchError:
@@ -677,7 +687,7 @@ class Job:
                 self.checkpoint("chunk")
             with self.log.engine():
                 sync_structured(wdb, config, fresh)
-                if tried:
+                if chunks_done:
                     app.review_open(config, wdb, client)
             self.checkpoint("review")
         except DailyLimitReached:
@@ -700,6 +710,8 @@ class Job:
             return
         self.pending(wdb)
         problems = []
+        if too_large:
+            problems.append(f"{too_large} meeting statement(s) exceed the chunk budget; raise the token limit or shorten the extraction")
         if rejected:
             problems.append(f"{rejected} chunk(s) had no usable reply")
         if self.counts["pending_ai"]:

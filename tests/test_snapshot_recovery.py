@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from jobs import manual, refresh, snapshot
-from jobs.hrana import GuardFailed
+from jobs.hrana import DatabaseError, GuardFailed
 from test_hosted import add_task, workspace
 
 
@@ -100,6 +100,62 @@ class Recovery(unittest.TestCase):
         with patch.object(self.remote, "execute", read), self.assertRaisesRegex(SystemExit, "intervened"):
             self.cli("a", "pull", "owner@example.invalid", "--force")
         self.assertEqual(local_sql(local, "SELECT text FROM details"), [("Old private work",)])
+
+    def test_manual_meeting_fit_and_partial_receipt_survive_lost_push_ack(self):
+        from core import extract, groups
+        from core.db import WorkspaceDB
+        from jobs.settings import build_config
+
+        statements = [f"Decision {i} " + "more detail " * 70 + "ends here" for i in range(8)]
+        self.remote.execute(
+            "INSERT INTO transcripts(file_id,title,modified_time,raw_markdown,extracted_yaml,status,updated_at) "
+            "VALUES ('F','Planning','2026-12-01T10:00:00Z','raw',?,'extracted','now')",
+            (json.dumps({"summary": "Start", "decisions": statements}),),
+        )
+        local = self.pull()
+        wdb, cfg = WorkspaceDB(local, self.root / "backups"), build_config({}, local.parent)
+        group, = groups.build_groups(wdb)
+        full = extract.build_prompt(wdb, cfg, "B-test", [group])[0]
+        bare = extract.build_prompt(wdb, cfg, "B-test", [])[0]
+        limit = (groups.estimate_tokens(bare) + groups.estimate_tokens(full)) // 2
+
+        def prompt(room):
+            self.cli(room, "next", "--tokens", str(limit))
+            raw = (self.root / room / "manual" / "prompt.txt").read_text(encoding="utf-8")
+            self.assertLessEqual(groups.estimate_tokens(raw), limit)
+            return json.loads(raw.split("\nDATA\n", 1)[1])
+
+        def items(data):
+            return [m for g in data["groups"] for m in g["messages"]]
+
+        first = prompt("a")
+        sent = items(first)
+        self.assertLess(len(sent), 1 + len(statements))
+        reply = self.root / "reply.json"
+        reply.write_text(json.dumps({"batch_id": first["batch_id"], **{s: [] for s in extract.SECTIONS},
+                                     "ignored": {"handled": [m["a"] for m in sent]}}), encoding="utf-8")
+        self.cli("a", "apply", str(reply))
+        commit = self.remote.transaction
+        lost = False
+
+        def no_ack(stmts, *args):
+            nonlocal lost
+            result = commit(stmts, *args)
+            if not lost and any('INTO "transcripts"' in sql for sql, _ in stmts):
+                lost = True
+                raise DatabaseError("Synthetic acknowledgement loss after commit")
+            return result
+
+        with patch.object(self.remote, "transaction", no_ack):
+            self.cli("a", "push")
+        self.assertTrue(lost)
+        self.assertIn("Pushed: 0 change(s)", self.cli("a", "push"))
+        self.pull("b")
+        first_texts = [m["text"] for m in sent]
+        self.assertEqual(first_texts, ["Start", *statements][:len(sent)])
+        self.assertEqual(items(prompt("b"))[0]["text"], ["Start", *statements][len(sent)])
+        self.assertEqual(self.rows("SELECT status FROM transcripts"), [("partially_bundled",)])
+        self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE name='guard_legacy_meeting_export'"), [])
 
     def test_manual_push_checks_active_run_inside_transaction(self):
         local = self.pull()

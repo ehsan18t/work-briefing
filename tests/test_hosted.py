@@ -852,10 +852,6 @@ class JobRun(unittest.TestCase):
         from core.extract import PatchError  # noqa: F401  (outcomes may hold one)
 
         calls: list[str] = []
-        chunks = iter(range(len(outcomes)))
-
-        def next_chunk(*_: Any, **__: Any) -> Any:
-            return next(chunks, None)
 
         def process(*_: Any, **__: Any) -> None:
             outcome = outcomes[len(calls)]
@@ -867,9 +863,63 @@ class JobRun(unittest.TestCase):
             raise AssertionError("the hosted job must not refuse a backlog up front")
 
         self.env["GEMINI_API_KEY"] = "test-key"
-        with mock.patch("core.llm.LLMClient"),                 mock.patch("core.groups.build_groups", lambda *a, **k: []),                 mock.patch("core.groups.next_chunk", next_chunk),                 mock.patch("core.extract.fit_chunk", lambda *a, **k: ("B-1", "prompt")),                 mock.patch("core.extract.get_batch", lambda *a, **k: {}),                 mock.patch("app.chunk_budget", lambda *a, **k: 1000),                 mock.patch("app.process_chunk", process),                 mock.patch("app.review_open", lambda *a, **k: None),                 mock.patch("app.preflight", preflight):
+        batches = [("B-1", "prompt")] * len(outcomes)
+        with mock.patch("core.llm.LLMClient"), mock.patch("core.extract.next_batch", side_effect=[*batches, None]), \
+                mock.patch("app.chunk_budget", return_value=1000), mock.patch("app.process_chunk", process), \
+                mock.patch("app.review_open"), mock.patch("app.preflight", preflight):
             self.run_job(lambda db, config, **_: set())
         return self.run_row(), calls
+
+    def test_meeting_checkpoints_resume_on_a_new_runner_after_quota(self):
+        from core import extract
+        from core.groups import estimate_tokens
+        from core.llm import LLMResult
+        from core.models import DailyLimitReached
+
+        settings = json.loads(self.remote.execute("SELECT data_json FROM settings WHERE id=1")[0]["data_json"])
+        for spec in settings["llm"]["models"].values():
+            spec["chunk"]["output_tokens"] = 60
+        self.remote.execute("UPDATE settings SET data_json=? WHERE id=1", (json.dumps(settings),))
+        self.remote.execute(
+            "INSERT INTO transcripts(file_id,title,modified_time,raw_markdown,extracted_yaml,status,updated_at) "
+            "VALUES ('F','Planning','2026-12-01T10:00:00Z','raw',?,'extracted','now')",
+            ("summary: Start\ndecisions: [One, Two, Three, Four]\n",),
+        )
+        seen = []
+        first_run = True
+
+        class Model:
+            def __init__(self, spec, counter):
+                self.spec = spec
+
+            count_tokens = staticmethod(estimate_tokens)
+
+            def generate(self, history, **_):
+                data = json.loads(history[0][1].split("\nDATA\n", 1)[1])
+                if "groups" not in data:
+                    return LLMResult('{"verdicts":[]}')
+                if first_run and seen:
+                    raise DailyLimitReached("Synthetic daily cap")
+                ms = [m for g in data["groups"] for m in g["messages"]]
+                seen.extend(m["text"] for m in ms)
+                reply = {"batch_id": data["batch_id"], **{s: [] for s in extract.SECTIONS},
+                         "ignored": {"handled": [m["a"] for m in ms]}}
+                return LLMResult(json.dumps(reply))
+
+        self.env["GEMINI_API_KEY"] = "offline-fixture"
+        with mock.patch("core.llm.LLMClient", Model):
+            code, _ = self.run_job(lambda *a, **kw: set())
+            self.assertEqual(code, 0)
+            self.assertEqual((json.loads(self.run_row()["sources_json"])["ai"]["state"], seen), ("quota", ["Start", "One"]))
+            self.assertEqual(self.remote.execute("SELECT status FROM transcripts")[0]["status"], "partially_bundled")
+            first_run = False
+            self.run_id = self.env["BRIEFING_RUN_ID"] = str(uuid.uuid4())
+            self.remote.execute("INSERT INTO runs(id,trigger,state,created_at) VALUES (?,'web','dispatched','now')", (self.run_id,))
+            code, _ = self.run_job(lambda *a, **kw: set())
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(self.run_row()["sources_json"])["ai"]["state"], "ok")
+        self.assertEqual((seen, self.remote.execute("SELECT status FROM transcripts")[0]["status"]),
+                         (["Start", "One", "Two", "Three", "Four"], "bundled"))
 
     def test_a_backlog_bigger_than_the_allowance_makes_progress(self):
         from core.models import DailyLimitReached
