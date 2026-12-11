@@ -18,8 +18,9 @@ from connectors.drive import (
 )
 from core import about, localtime, review
 from core.db import WorkspaceDB, utc_now_iso
-from core.extract import PatchError, Report, apply, build_prompt, fit_chunk, get_batch
-from core.groups import build_groups, estimate_tokens, next_chunk, plan_chunks
+from core.extract import PatchError, Report, apply, build_prompt, get_batch, next_batch
+from core.groups import build_groups, estimate_tokens, plan_chunks
+from core.meeting_progress import WorkKey
 from core.models import DailyCounter, DailyLimitReached, ModelSpec, load_profile
 from core.page import apply_feedback, render
 from core.prompts import BRIEFING_SCHEMA, REVIEW_SCHEMA
@@ -220,7 +221,7 @@ def print_report(report: Report) -> None:
     for sign, items in (("+", report.added), ("~", report.updated), ("x", report.closed), ("o", report.reopened)):
         for item in items:
             print(f"  {sign} {item}")
-    print(f"  {report.notes} note(s), {report.ignored} ignored, {report.unprocessed} left for the next run")
+    print(f"  {report.notes} note(s), {report.ignored} ignored, {report.unprocessed} item(s) from this batch still pending")
     for problem in report.skipped:
         print(f"  [!] Skipped: {problem}")
 
@@ -262,12 +263,14 @@ def export_next_chunk(
     args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB, spec: ModelSpec
 ) -> tuple[str, str] | None:
     groups = build_groups(db, **window(args))
-    chunk = next_chunk(groups, chunk_budget(db, config, spec), spec.chunk_output)
-    if chunk is None:
+    attempted: set[WorkKey] = set()
+    batch = next_batch(db, config, groups, chunk_budget(db, config, spec), spec.chunk_output,
+                       limit=spec.chunk_input, count_tokens=estimate_tokens, attempted=attempted)
+    if batch is None:
+        if attempted:
+            raise ValueError("No remaining statement fits the current budget. No prompt was exported.")
         return None
-    batch_id, prompt = fit_chunk(
-        db, config, chunk, limit=spec.chunk_input, count_tokens=estimate_tokens
-    )
+    batch_id, prompt = batch
     out_dir = Path(config["storage"].get("export_dir", "exports"))
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / f"{batch_id}.txt"
@@ -404,18 +407,17 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
         clients = {s.name: LLMClient(s, counter) for s in specs.values()}
         extract_pending_transcripts(pending, config, db, clients[specs["transcript"].name], retries)
         client = clients[spec.name]
-        tried: set[str] = set()
+        tried: set[WorkKey] = set()
+        sent_any = False
         while True:
             groups = build_groups(db, **window(args), exclude=tried)
-            chunk = next_chunk(groups, chunk_budget(db, config, spec), spec.chunk_output)
-            if chunk is None:
+            batch = next_batch(db, config, groups, chunk_budget(db, config, spec), spec.chunk_output,
+                               limit=spec.chunk_input, count_tokens=client.count_tokens, attempted=tried)
+            if batch is None:
                 break
-            batch_id, prompt = fit_chunk(
-                db, config, chunk, limit=spec.chunk_input, count_tokens=client.count_tokens
-            )
-            sent = set(get_batch(db, batch_id).values())
-            print(f"[auto] {batch_id}: {len(sent)} item(s), {len(groups)} group(s) pending")
-            tried |= sent
+            batch_id, prompt = batch
+            sent_any = True
+            print(f"[auto] {batch_id}: {len(get_batch(db, batch_id))} item(s) shown, {len(groups)} group(s) pending")
             try:
                 print_report(process_chunk(prompt, config, db, client, retries))
             except PatchError as exc:
@@ -423,7 +425,7 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
         # New asks may name PRs and tickets that are already finished.
         for line in sync_structured(db, config, fresh):
             print(f"[sync] {line}")
-        if tried:
+        if sent_any:
             review_open(config, db, client)
     except DailyLimitReached as exc:
         print(f"[auto] Stopped: {exc}")

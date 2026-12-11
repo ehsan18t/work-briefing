@@ -65,8 +65,10 @@ def _open() -> tuple[Any, dict[str, Any], Any]:
 
 
 def _pending(db: Any) -> int:
+    from core.meeting_progress import pending_count
+
     summary = db.get_status_summary()
-    return sum(summary["unprocessed_raw"].values()) + summary["transcripts_by_status"].get("extracted", 0)
+    return sum(summary["unprocessed_raw"].values()) + pending_count(summary["transcripts_by_status"])
 
 
 def cmd_pull(args: argparse.Namespace) -> None:
@@ -102,16 +104,21 @@ def cmd_pull(args: argparse.Namespace) -> None:
 
 def cmd_next(args: argparse.Namespace) -> None:
     from app import chunk_budget
-    from core.extract import fit_chunk, get_batch
-    from core.groups import build_groups, estimate_tokens, next_chunk
+    from core.extract import get_batch, next_batch
+    from core.groups import build_groups, estimate_tokens
+    from core.meeting_progress import WorkKey
 
     db, config, spec = _open()
     limit = min(args.tokens, spec.chunk_input)
-    chunk = next_chunk(build_groups(db), chunk_budget(db, config, spec), spec.chunk_output)
-    if chunk is None:
+    attempted: set[WorkKey] = set()
+    batch = next_batch(db, config, build_groups(db), chunk_budget(db, config, spec), spec.chunk_output,
+                       limit=limit, count_tokens=estimate_tokens, attempted=attempted)
+    if batch is None:
+        if attempted:
+            sys.exit("No remaining statement fits; no new prompt was written. Check --tokens and the model's chunk limits.")
         print("Nothing left to process. Next: python -m jobs.manual push")
         return
-    batch_id, prompt = fit_chunk(db, config, chunk, limit=limit, count_tokens=estimate_tokens)
+    batch_id, prompt = batch
     PROMPT.write_text(prompt, encoding="utf-8")
     items = len(get_batch(db, batch_id))
     print(f"Wrote {PROMPT} ({batch_id}: {items} item(s), about {estimate_tokens(prompt):,} tokens).")

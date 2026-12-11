@@ -7,7 +7,8 @@ from typing import Any, Iterable
 
 import yaml
 
-from core import localtime
+from core import localtime, meeting_progress
+from core.meeting_progress import WorkKey
 from core.db import WorkspaceDB
 
 OUTPUT_TOKENS_PER_ITEM = 30
@@ -35,6 +36,14 @@ class Item:
     sender: str
     text: str
     extra: dict[str, Any] = field(default_factory=dict)
+
+    # Positions are internal; the model and saved tasks still see canonical source identities.
+    revision: str = ""
+    ordinal: int | None = None
+
+    @property
+    def work_key(self) -> WorkKey:
+        return self.source_key if self.ordinal is None else (self.source_key, self.revision, self.ordinal)
 
     @property
     def tokens(self) -> int:
@@ -70,8 +79,8 @@ class Chunk:
         return [g for c in self.clusters for g in c]
 
     @property
-    def keys(self) -> set[str]:
-        return {i.source_key for g in self.groups for i in g.items}
+    def keys(self) -> set[WorkKey]:
+        return {i.work_key for g in self.groups for i in g.items}
 
 
 def is_unthreaded(container: str) -> bool:
@@ -95,13 +104,15 @@ def _chat_item(row: dict[str, Any]) -> Item:
 def meeting_items(source: str, when: str, text: str) -> list[Item]:
     """One item per statement, so that no action item hides behind another."""
     data = yaml.safe_load(text)
+    revision = meeting_progress.version(when, text)
     if not isinstance(data, dict):
-        return [Item(source, when, "", text)]
-    items = [Item(source, when, "", str(data.get("summary") or ""), {"section": "summary"})]
+        return [Item(source, when, "", text, revision=revision, ordinal=0)]
+    items = [Item(source, when, "", str(data.get("summary") or ""), {"section": "summary"}, revision, 0)]
     for section in ("my_action_items", "waiting_on_others", "decisions", "open_questions"):
         for entry in data.get(section) or []:
             body = yaml.safe_dump(entry, allow_unicode=True, sort_keys=False, width=1000)
-            items.append(Item(source, when, "", body.removesuffix("...\n").strip(), {"section": section}))
+            items.append(Item(source, when, "", body.removesuffix("...\n").strip(), {"section": section},
+                              revision, len(items)))
     return items
 
 
@@ -110,7 +121,7 @@ def build_groups(
     *,
     from_iso: str | None = None,
     to_iso: str | None = None,
-    exclude: Iterable[str] = (),
+    exclude: Iterable[WorkKey] = (),
 ) -> list[Group]:
     excluded = set(exclude)
     groups: dict[tuple[str, str], Group] = {}
@@ -148,18 +159,18 @@ def build_groups(
         group.items.append(item)
 
     with db.connect() as conn:
-        meetings = conn.execute(
-            "SELECT file_id, title, modified_time, extracted_yaml FROM transcripts "
-            "WHERE status = 'extracted'"
-        ).fetchall()
-    for m in meetings:
-        source = f"transcript:{m['file_id']}"
-        if source in excluded or not _in_window(m["modified_time"], from_iso, to_iso):
-            continue
-        groups[("meeting", m["file_id"])] = Group(
-            "meeting", m["file_id"], {"title": m["title"]},
-            meeting_items(source, m["modified_time"], m["extracted_yaml"] or ""),
-        )
+        for m in conn.execute(
+            "SELECT file_id, title, modified_time, extracted_yaml, status, exported_batch_id FROM transcripts "
+            "WHERE status IN ('extracted', ?)", (meeting_progress.PARTIAL,),
+        ):
+            source = f"transcript:{m['file_id']}"
+            if source in excluded or not _in_window(m["modified_time"], from_iso, to_iso):
+                continue
+            items = meeting_items(source, m["modified_time"], m["extracted_yaml"] or "")
+            done = meeting_progress.accepted(conn, m, source, items[0].revision)
+            pending = [i for i in items if i.ordinal not in done and i.work_key not in excluded]
+            if pending:
+                groups[("meeting", m["file_id"])] = Group("meeting", m["file_id"], {"title": m["title"]}, pending)
     return list(groups.values())
 
 
@@ -238,14 +249,17 @@ def plan_chunks(groups: list[Group], max_in: int, max_out: int) -> list[Chunk]:
     chunks: list[Chunk] = []
     while (chunk := next_chunk(remaining, max_in, max_out)) is not None:
         chunks.append(chunk)
-        done = chunk.keys
-        left: list[Group] = []
-        for g in remaining:
-            items = [i for i in g.items if i.source_key not in done]
-            if items:
-                left.append(Group(g.kind, g.key, g.header, items))
-        remaining = left
+        remaining = without_keys(remaining, chunk.keys)
     return chunks
+
+
+def without_keys(groups: list[Group], keys: set[WorkKey]) -> list[Group]:
+    out = []
+    for g in groups:
+        items = [i for i in g.items if i.work_key not in keys]
+        if items:
+            out.append(Group(g.kind, g.key, g.header, items))
+    return out
 
 
 def context_before(db: WorkspaceDB, group: Group, limit: int) -> list[dict[str, Any]]:

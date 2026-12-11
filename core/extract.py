@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from connectors.chat import load_chat_users, resolve_chat_project
-from core import about, localtime
+from core import about, localtime, meeting_progress
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
-from core.groups import Chunk, Group, context_before, find_refs, meeting_items
+from core.groups import (OUTPUT_TOKENS_PER_ITEM, Chunk, Group, Item, context_before, find_refs,
+                         meeting_items, next_chunk, without_keys)
+from core.meeting_progress import WorkKey
 from core.prompts import BRIEFING_RULES, IGNORE_REASONS
 
 KINDS = ("reply", "review", "qa", "task")
@@ -138,10 +141,11 @@ def calendar_lines(db: WorkspaceDB) -> list[str]:
 
 def build_prompt(
     db: WorkspaceDB, config: dict[str, Any], batch_id: str, groups: list[Group], about_tokens: int = 0
-) -> tuple[str, dict[str, str], list[str]]:
+) -> tuple[str, dict[str, str], list[str], dict[str, Any]]:
     names = Names(db, config)
     limit = int(config.get("chat", {}).get("thread_context_messages", 3))
     aliases: dict[str, str] = {}
+    meetings: dict[str, Any] = {}
     counts = dict.fromkeys(PREFIX.values(), 0)
     blocks = []
     needs: list[str] = []
@@ -173,6 +177,9 @@ def build_prompt(
             counts[prefix] += 1
             alias = f"{prefix}{counts[prefix]}"
             aliases[alias] = item.source_key
+            if item.ordinal is not None:
+                manifest = meetings.setdefault(item.source_key, {"version": item.revision, "ordinals": {}})
+                manifest["ordinals"][alias] = item.ordinal
             message = {"a": alias, "time": localtime.local_weekday_minute(item.timestamp)}
             if item.sender:
                 message["from"] = names.sender(item.sender)
@@ -225,7 +232,16 @@ def build_prompt(
         **({"about": known} if known else {}),
         "groups": blocks,
     }
-    return BRIEFING_RULES + json.dumps(data, ensure_ascii=False, separators=(",", ":")), aliases, needs
+    return BRIEFING_RULES + json.dumps(data, ensure_ascii=False, separators=(",", ":")), aliases, needs, meetings
+
+
+class MeetingTooLarge(ValueError):
+    def __init__(self, item: Item, budget: str):
+        self.key = item.work_key
+        super().__init__(
+            f"Meeting statement {(item.ordinal or 0) + 1} ({item.source_key}) exceeds the {budget} budget. "
+            f"It remains pending; raise the {budget} token limit or shorten the extracted statement."
+        )
 
 
 def fit_chunk(
@@ -235,14 +251,17 @@ def fit_chunk(
     *,
     limit: int,
     count_tokens: Callable[[str], int],
+    attempted: set[WorkKey] | None = None,
 ) -> tuple[str, str]:
     """Drops whole clusters from the end until the finished prompt fits, then stores the batch."""
-    base = "B-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")[:-3]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     clusters = list(chunk.clusters)
     about_tokens = int(limit * about.SHARE)
     while True:
         groups = [g for c in clusters for g in c]
-        prompt, aliases, needs = build_prompt(db, config, base, groups, about_tokens)
+        base = (meeting_progress.WIRE_PREFIX + stamp if any(g.kind == "meeting" for g in groups)
+                else "B-" + stamp[:-3])
+        prompt, aliases, needs, meetings = build_prompt(db, config, base, groups, about_tokens)
         if count_tokens(prompt) <= limit:
             break
         if len(clusters) > 1:
@@ -257,6 +276,8 @@ def fit_chunk(
             about_tokens = 0
         else:
             g = clusters[0][0]
+            if g.kind == "meeting":
+                raise MeetingTooLarge(g.items[0], "input")
             item_day = g.items[0].timestamp[:10] if g.items else ""
             desc = f"[{item_day}] {g.header}" if item_day else g.header
             print(f"       [chunk] Warning: one item alone exceeds the input budget, sending it anyway: {desc}")
@@ -265,32 +286,60 @@ def fit_chunk(
         conn.execute(
             "INSERT INTO batches(id, aliases_json, versions_json, needs_json, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (base, json.dumps(aliases), json.dumps(_versions(conn, aliases.values())),
+            (meeting_progress.manifest_key(base), json.dumps(aliases),
+             json.dumps(meetings | _raw_versions(conn, set(aliases.values()) - meetings.keys())),
              json.dumps(needs), utc_now_iso()),
         )
+    if attempted is not None:
+        attempted.update(i.work_key for g in groups for i in g.items)
     return base, prompt
 
 
-def _versions(conn: Any, sources: Iterable[str]) -> dict[str, str]:
+def next_batch(
+    db: WorkspaceDB, config: dict[str, Any], groups: list[Group], max_in: int, max_out: int, *,
+    limit: int, count_tokens: Callable[[str], int], attempted: set[WorkKey],
+    oversized: Callable[[str], None] = print,
+) -> tuple[str, str] | None:
+    """Skip individual oversized statements for this run, without starving the remaining work."""
+    while chunk := next_chunk(groups, max_in, max_out):
+        try:
+            first = chunk.groups[0]
+            if first.kind == "meeting" and max_out < OUTPUT_TOKENS_PER_ITEM:
+                raise MeetingTooLarge(first.items[0], "output")
+            return fit_chunk(db, config, chunk, limit=limit, count_tokens=count_tokens, attempted=attempted)
+        except MeetingTooLarge as exc:
+            oversized(str(exc))
+            attempted.add(exc.key)
+            groups = without_keys(groups, {exc.key})
+    return None
+
+
+def _raw_versions(conn: Any, sources: Iterable[str]) -> dict[str, str]:
     out = {}
     for source in sources:
-        if source.startswith("transcript:"):
-            sql, key = "SELECT modified_time FROM transcripts WHERE file_id = ?", source.split(":", 1)[1]
-        else:
-            sql, key = "SELECT modified_token FROM raw_items WHERE source_key = ?", source
-        row = conn.execute(sql, (key,)).fetchone()
+        row = conn.execute("SELECT modified_token FROM raw_items WHERE source_key = ?", (source,)).fetchone()
         out[source] = row[0] if row else ""
     return out
 
 
-def get_batch(db: WorkspaceDB, batch_id: str) -> dict[str, str]:
+def _batch(db: WorkspaceDB, batch_id: str) -> sqlite3.Row:
     with db.connect() as conn:
-        row = conn.execute("SELECT aliases_json FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        row = conn.execute(
+            "SELECT aliases_json, versions_json, needs_json FROM batches WHERE id = ?",
+            (meeting_progress.manifest_key(batch_id),),
+        ).fetchone()
+        if not row and conn.execute("SELECT 1 FROM batches WHERE id = ?",
+                                    (meeting_progress.archived_key(batch_id),)).fetchone():
+            raise PatchError("This legacy meeting export was superseded. Re-export the pending work.")
     if not row:
         raise PatchError(f"Unknown batch_id '{batch_id}'. Copy it exactly from the prompt.")
     if db.is_batch_applied(batch_id):
         raise PatchError(f"Batch '{batch_id}' was already applied.")
-    return json.loads(row["aliases_json"])
+    return row
+
+
+def get_batch(db: WorkspaceDB, batch_id: str) -> dict[str, str]:
+    return json.loads(_batch(db, batch_id)["aliases_json"])
 
 
 def parse_reply(text: str) -> dict[str, Any]:
@@ -603,21 +652,46 @@ def _check_dismissed(
     return out, proofs
 
 
-def _statement_texts(db: WorkspaceDB, aliases: dict[str, str]) -> dict[str, str]:
-    """Text behind each meeting alias, in the order the aliases were given."""
-    out: dict[str, str] = {}
-    by_source: dict[str, list[str]] = {}
-    for alias, source in aliases.items():
-        if source.startswith("transcript:"):
-            by_source.setdefault(source, []).append(alias)
-    for source, listed in by_source.items():
-        row = db.get_transcript_by_id(source.split(":", 1)[1]) or {}
-        items = sorted(
-            meeting_items(source, row.get("modified_time") or "", row.get("extracted_yaml") or ""),
-            key=lambda i: (i.timestamp, i.source_key),
-        )
-        out |= {a: i.text for a, i in zip(sorted(listed, key=lambda a: int(a[1:])), items)}
-    return out
+@dataclass
+class _MeetingChanges:
+    texts: dict[str, str] = field(default_factory=dict)
+    receipts: dict[str, Any] = field(default_factory=dict)
+    finished: set[str] = field(default_factory=set)
+    claimed: set[str] = field(default_factory=set)
+
+
+def _meeting_receipts(
+    conn: sqlite3.Connection, aliases: dict[str, str], versions: dict[str, Any], used: set[str],
+) -> _MeetingChanges:
+    """Validate every submitted occurrence before writing any effects, including in salvage."""
+    changes = _MeetingChanges()
+    for source in {s for s in aliases.values() if s.startswith("transcript:")}:
+        manifest = versions.get(source)
+        if not isinstance(manifest, dict):
+            raise PatchError("This meeting batch predates statement tracking. Re-export the pending work.")
+        file_id = source.split(":", 1)[1]
+        row = conn.execute("SELECT status, modified_time, extracted_yaml, exported_batch_id "
+                           "FROM transcripts WHERE file_id = ?", (file_id,)).fetchone()
+        if not row or row["status"] not in ("extracted", meeting_progress.PARTIAL):
+            raise PatchError("This meeting is no longer pending in the exported version. Re-export the pending work.")
+        items = meeting_items(source, row["modified_time"], row["extracted_yaml"] or "")
+        revision = items[0].revision
+        if manifest["version"] != revision:
+            raise PatchError("This meeting's extraction has changed. Re-export the pending work.")
+        done = meeting_progress.accepted(conn, row, source, revision)
+        ordinals = manifest["ordinals"]
+        if done.intersection(ordinals.values()):
+            raise PatchError("Another batch already handled part of this meeting slice. Re-export the pending work.")
+        changes.texts.update((a, items[i].text) for a, i in ordinals.items())
+        newly_done = {i for a, i in ordinals.items() if a in used}
+        if newly_done:
+            done.update(newly_done)
+            changes.receipts[source] = {"version": revision, "accepted": meeting_progress.ranges(done)}
+            if row["status"] == "extracted":
+                changes.claimed.add(source)
+            if done == set(range(len(items))):
+                changes.finished.add(source)
+    return changes
 
 
 def source_link(db: WorkspaceDB, source: str) -> str:
@@ -690,9 +764,9 @@ def apply(
     """Strict unless `salvage`: then invalid entries are left out and their items stay pending."""
     data = parse_reply(text)
     batch_id = str(data.get("batch_id") or "")
-    aliases = get_batch(db, batch_id)
-    with db.connect() as conn:
-        row = conn.execute("SELECT needs_json FROM batches WHERE id = ?", (batch_id,)).fetchone()
+    row = _batch(db, batch_id)
+    aliases = json.loads(row["aliases_json"])
+    versions = json.loads(row["versions_json"])
     good, errors = check(db, config, data, aliases, set(json.loads(row["needs_json"])))
     if errors and not salvage:
         raise PatchError("\n".join(errors))
@@ -700,8 +774,12 @@ def apply(
     report = Report(skipped=errors)
     used: set[str] = good.pop("_used")[0]["aliases"]
     report.unprocessed = len(aliases) - len(used)
-    listed = {a for v in (data.get("ignored") or {}).values() if isinstance(v, list) for a in v if isinstance(a, str) and a in aliases} if isinstance(data.get("ignored"), dict) else set()
-    report.ignored = len(listed)
+    ignored = data.get("ignored")
+    if isinstance(ignored, dict):
+        report.ignored = len({
+            a for reason, entries in ignored.items() if reason in IGNORE_REASONS and isinstance(entries, list)
+            for a in entries if isinstance(a, str) and a in used
+        })
 
     tasks = db.get_tasks()
     by_id = {t["id"]: t for t in tasks}
@@ -727,7 +805,6 @@ def apply(
         first = entry["sources"][0]
         prepared.append((entry, target, source_link(db, first), _origin(db, first)))
     names = Names(db, config)
-    texts = _statement_texts(db, aliases)
     # Who waits is visible in the chat, so it does not depend on the model noticing.
     for entry in [e for e, *_ in prepared] + good["updates"]:
         who, due, quote = unanswered(db, names, entry["sources"])
@@ -737,15 +814,23 @@ def apply(
     note_links = {s: source_link(db, s) for s in aliases.values()}
 
     if dry_run:
+        with db.connect() as conn:
+            _meeting_receipts(conn, aliases, versions, used)
         report.added = [e["title"] for e, t, *_ in prepared if t is None]
         report.updated = [t["id"] for _, t, *_ in prepared if t] + [e["id"] for e in good["updates"]]
         report.closed = [e["id"] for e in good["resolved"]]
         report.reopened = [e["id"] for e in good["reopened"]]
         return report
 
-    backup = db.create_backup(tag=batch_id)
     now = utc_now_iso()
     with db.connect() as conn:
+        # Serialize receipt validation with the effects/marker, even for two outstanding exports.
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM patch_logs WHERE batch_id = ?", (batch_id,)).fetchone():
+            raise PatchError(f"Batch '{batch_id}' was already applied.")
+        meetings = _meeting_receipts(conn, aliases, versions, used)
+        texts = meetings.texts
+        backup = db.create_backup(tag=batch_id)
 
         def touch(tid: str, entry: dict[str, Any]) -> None:
             t = by_id[tid]
@@ -859,31 +944,28 @@ def apply(
             note("W", "waiting", str(entry["what"]).strip(), entry, str(entry["who"]),
                  note_links[entry["sources"][0]])
 
-        # Content that changed after the export has not been seen by the AI.
-        versions = json.loads(
-            conn.execute("SELECT versions_json FROM batches WHERE id = ?", (batch_id,)).fetchone()[0]
-        )
-        # A meeting has one alias per statement and is finished only with all of them.
-        open_sources = {aliases[a] for a in aliases if a not in used}
-        for source in {aliases[a] for a in used} - open_sources:
-            if source.startswith("transcript:"):
-                conn.execute(
-                    "UPDATE transcripts SET status = 'bundled', exported_batch_id = ? "
-                    "WHERE file_id = ? AND status = 'extracted' AND modified_time = ?",
-                    (batch_id, source.split(":", 1)[1], versions[source]),
-                )
-            else:
-                conn.execute(
-                    "UPDATE raw_items SET processed = 1, exported_batch_id = ? "
-                    "WHERE source_key = ? AND modified_token = ?",
-                    (batch_id, source, versions[source]),
-                )
+        # Older outstanding exports had no occurrence manifest, so we cannot
+        # prove any of their aliases disjoint. Unrelated exports remain usable.
+        meeting_progress.supersede_legacy(conn, meetings.claimed)
+        for source in meetings.receipts:
+            conn.execute(
+                "UPDATE transcripts SET status = ?, exported_batch_id = ? WHERE file_id = ?",
+                ("bundled" if source in meetings.finished else meeting_progress.PARTIAL, batch_id, source.split(":", 1)[1]),
+            )
+        open_raw = {s for a, s in aliases.items() if a not in used}
+        for source in {aliases[a] for a in used if not aliases[a].startswith("transcript:")} - open_raw:
+            conn.execute(
+                "UPDATE raw_items SET processed = 1, exported_batch_id = ? "
+                "WHERE source_key = ? AND modified_token = ?",
+                (batch_id, source, versions[source]),
+            )
         conn.execute(
             "INSERT INTO patch_logs (batch_id, applied_at, backup_path, patch_yaml, summary_json) "
             "VALUES (?, ?, ?, ?, ?)",
             (batch_id, now, str(backup), json.dumps(data, ensure_ascii=False),
              json.dumps({"added": len(report.added), "updated": len(report.updated),
                          "closed": len(report.closed), "ignored": report.ignored,
-                         "unprocessed": report.unprocessed, "skipped": errors})),
+                         "unprocessed": report.unprocessed, "skipped": errors,
+                         **({"meetings": meetings.receipts} if meetings.receipts else {})})),
         )
     return report

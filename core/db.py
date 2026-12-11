@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from core import localtime
+from core import localtime, meeting_progress
 
 VALID_STATUSES = {
     "open",
@@ -179,6 +179,7 @@ class WorkspaceDB:
                 );
                 """
             )
+            meeting_progress.install_local_guard(conn)
             conn.execute(
                 "INSERT OR IGNORE INTO sync_state(key, value) VALUES ('next_task_seq', '1')"
             )
@@ -647,11 +648,12 @@ class WorkspaceDB:
                 UPDATE transcripts
                 SET extracted_yaml = ?, status = 'extracted', skip_reason = '',
                     exported_batch_id = NULL, updated_at = ?
-                WHERE file_id = ?
+                WHERE file_id = ? AND (extracted_yaml IS NOT ? OR status NOT IN ('extracted', 'bundled', ?))
                 """,
-                (extracted_yaml, now, file_id),
+                (extracted_yaml, now, file_id, extracted_yaml, meeting_progress.PARTIAL),
             )
-            if cur.rowcount == 0:
+            # Saving identical extracted bytes is not a new version or an explicit rebuild.
+            if not cur.rowcount and not conn.execute("SELECT 1 FROM transcripts WHERE file_id = ?", (file_id,)).fetchone():
                 raise KeyError(f"Transcript file_id not found: {file_id}")
 
     def get_active_tasks(self) -> list[dict[str, Any]]:
@@ -820,7 +822,7 @@ class WorkspaceDB:
             )
             tr_cur = conn.execute(
                 "UPDATE transcripts SET status = 'extracted', exported_batch_id = NULL "
-                "WHERE status = 'bundled'"
+                "WHERE status IN ('bundled', ?)", (meeting_progress.PARTIAL,),
             )
             non_chat_cur = conn.execute(
                 "UPDATE raw_items SET processed = 0, exported_batch_id = NULL "
