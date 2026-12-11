@@ -67,7 +67,7 @@ import {
   SaveBillModal,
   SavePlannedModal,
 } from "../components/money/MoneyModals";
-import { useIouIntent } from "../components/money/useIouIntent";
+import { useMoneyIntent } from "../components/money/useMoneyIntent";
 import { PageHeader } from "../components/ui";
 import { newOpId } from "../format";
 
@@ -170,7 +170,7 @@ export function MoneyPage() {
   const [settleIouItem, setSettleIouItem] = useState<MoneyIouView | null>(null);
   const [settleIouAmt, setSettleIouAmt] = useState<number | string>("");
   const [settleIouAcc, setSettleIouAcc] = useState<string | null>(null);
-  const settlementIntent = useIouIntent();
+  const settlementIntent = useMoneyIntent();
   const [forgiveIouItem, setForgiveIouItem] = useState<MoneyIouView | null>(null);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [goalName, setGoalName] = useState("Save 100k");
@@ -1771,6 +1771,7 @@ export function MoneyPage() {
       <RecordIouModal opened={iouOpen} onClose={() => setIouOpen(false)} accounts={d.accounts} currency={cur} />
       <SaveAccountModal opened={accOpen} onClose={() => setAccOpen(false)} currency={cur} />
       <ContributeGoalModal
+        key={contribGoal?.id ?? "closed"}
         goal={contribGoal}
         onClose={() => setContribGoal(null)}
         accounts={d.accounts}

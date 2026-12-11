@@ -8,6 +8,7 @@ import {
   MONEY_BILL_CYCLES,
   MONEY_BILL_STATUSES,
   MONEY_IOU_DIRECTIONS,
+  type MoneyAccountView,
   type MoneyBillCycle,
   type MoneyBillStatus,
   type MoneyBillUrgency,
@@ -2098,6 +2099,121 @@ export async function saveSavingsGoal(
   return all.find((g) => g.id === id) as MoneySavingsGoalView;
 }
 
+// Existing covered plans and pre-existing IOUs share this workspace-wide operation-key registry.
+// Never infer an earlier earmark from its amount, note or other similar-looking history.
+const EARMARK_RECEIPT = "earmark:";
+
+async function priorEarmark(ws: Db, opId: string | null) {
+  if (!opId) return null;
+  const [cashless, ledger] = await ws.many([
+    { sql: "SELECT value FROM money_meta WHERE key = ?", args: [cashlessMoneyKey(opId)] },
+    { sql: "SELECT id FROM money_transactions WHERE op_id = ?", args: [opId] },
+  ]);
+  if (ledger?.[0]) throw unverifiedEffect(str(ledger[0].id));
+  if (!cashless?.[0]) return null;
+  const value = str(cashless[0].value);
+  if (!value.startsWith(EARMARK_RECEIPT)) throw unverifiedEffect(value);
+  const id = value.slice(EARMARK_RECEIPT.length);
+  const row = await ws.one(
+    "SELECT goal_id FROM money_savings_contributions WHERE id = ? AND kind = 'earmark' AND tx_id IS NULL AND deleted_at IS NULL",
+    [id],
+  );
+  if (!row) throw unverifiedEffect(id);
+  return { id, goalId: str(row.goal_id) };
+}
+
+async function postEarmark(
+  ws: Db,
+  goal: MoneySavingsGoalView,
+  account: MoneyAccountView | null,
+  amount: number,
+  month: string,
+  note: string,
+  opId: string | null,
+  actor: string,
+): Promise<string> {
+  const target: Stmt = {
+    sql: "EXISTS (SELECT 1 FROM money_savings_goals WHERE id = ? AND status != 'archived')",
+    args: [goal.id],
+  };
+  const liquidTypes = [...LIQUID_ACCOUNT_TYPES];
+  const location: Stmt = account
+    ? {
+        sql: `EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND archived = 0 AND type IN (${liquidTypes.map(() => "?").join(",")}))`,
+        args: [account.id, ...liquidTypes],
+      }
+    : { sql: "1" };
+  // Only live earmarks count toward either floor. IS compares the selected bucket including NULL
+  // (the general pool); opening balances, transfers and other goals cannot fund a withdrawal.
+  const room: Stmt = {
+    sql: `SELECT MIN(COALESCE(SUM(amount_minor), 0),
+                     COALESCE(SUM(CASE WHEN account_id IS ? THEN amount_minor ELSE 0 END), 0)) AS available
+          FROM money_savings_contributions WHERE goal_id = ? AND kind = 'earmark' AND deleted_at IS NULL`,
+    args: [account?.id ?? null, goal.id],
+  };
+  const guards = [target, location];
+  if (amount < 0) guards.push({ sql: `(${room.sql}) >= ?`, args: [...(room.args ?? []), -amount] });
+  if (opId) guards.push(unusedMoneyOperation(opId));
+
+  const id = await nextMoneyId(ws, "SC", "money_savings_contributions", 4);
+  const at = now();
+  const writes: Stmt[] = [
+    {
+      sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
+            VALUES (?, ?, ?, ?, 'earmark', NULL, ?, ?, ?)`,
+      args: [id, goal.id, month, amount, account?.id ?? null, note || `Earmarked for ${goal.name}`, at],
+    },
+    moneyAuditStatement(
+      "savings_goal",
+      goal.id,
+      actor,
+      "earmark",
+      `Earmarked ${formatMinor(amount, goal.currency)} toward ${goal.name}${account ? ` (${account.name})` : ""}`,
+      at,
+    ),
+  ];
+  if (opId)
+    writes.push({
+      sql: "INSERT INTO money_meta (key, value) VALUES (?, ?)",
+      args: [cashlessMoneyKey(opId), EARMARK_RECEIPT + id],
+    });
+  try {
+    // BEGIN IMMEDIATE serializes the eligibility, both balances and key claim with the row and audit.
+    await ws.tx(writes, {
+      sql: guards.map((g) => `(${g.sql})`).join(" AND "),
+      args: guards.flatMap((g) => g.args ?? []),
+    });
+    return id;
+  } catch (err) {
+    if (!(err instanceof DbError && err.guard)) throw err;
+    const winner = await priorEarmark(ws, opId);
+    if (winner) {
+      if (winner.goalId !== goal.id) throw unverifiedEffect(winner.id);
+      return winner.id;
+    }
+    // Diagnose a rejected claim without using this later read to authorize any write.
+    const state = await ws.one(
+      `SELECT ${target.sql} AS goal_ok, ${location.sql} AS location_ok${amount < 0 ? `, (${room.sql}) AS available` : ""}`,
+      [...(target.args ?? []), ...(location.args ?? []), ...(amount < 0 ? (room.args ?? []) : [])],
+    );
+    if (state && (!num(state.goal_ok) || !num(state.location_ok))) {
+      throw new HttpError(
+        409,
+        "earmark_changed",
+        "The savings goal or its account is no longer available for earmarks.",
+      );
+    }
+    if (state && amount < 0 && -amount > num(state.available)) {
+      throw new HttpError(
+        422,
+        "insufficient_earmark",
+        `Cannot withdraw ${formatMinor(-amount, goal.currency)}: only ${formatMinor(Math.max(0, num(state.available)), goal.currency)} is earmarked for '${goal.name}'${account ? ` in ${account.name}` : " in the general pool"}.`,
+      );
+    }
+    throw err;
+  }
+}
+
 /**
  * Contributes toward a savings goal either by:
  *   - kind = 'transfer': moves money from a liquid account -> savings/DPS account, OR
@@ -2122,12 +2238,16 @@ export async function contributeToSavingsGoal(
 ): Promise<{ goal: MoneySavingsGoalView; contribution_id: string; transaction_id: string | null }> {
   const q = goalRef.trim().toLowerCase();
   if (!q) throw new HttpError(422, "invalid", "Specify a savings goal ID or name.");
+  const kind = input.kind === "transfer" ? "transfer" : "earmark";
+  const opId = kind === "earmark" ? moneyOpId(input.op_id) : null;
+  const prior = await priorEarmark(ws, opId);
   const goals = await listSavingsGoals(ws, settings, { includeArchived: true });
-  let goal =
-    goals.find((g) => g.id.toLowerCase() === q) ??
-    goals.find((g) => g.status === "active" && g.name.toLowerCase() === q);
+  // A retry is a read, even after exact depletion, an archived account or a now-inactive goal.
+  // Fresh name lookups still select only active goals; completed goals are writable by ID as before.
+  const named = goals.filter((g) => g.status === "active" || g.id === prior?.goalId);
+  let goal = goals.find((g) => g.id.toLowerCase() === q) ?? named.find((g) => g.name.toLowerCase() === q);
   if (!goal) {
-    const partial = goals.filter((g) => g.status === "active" && g.name.toLowerCase().includes(q));
+    const partial = named.filter((g) => g.name.toLowerCase().includes(q));
     if (partial.length > 1) {
       throw new HttpError(
         409,
@@ -2138,10 +2258,13 @@ export async function contributeToSavingsGoal(
     goal = partial[0];
   }
   if (!goal) throw new HttpError(404, "not_found", `Savings goal '${goalRef}' was not found.`);
+  if (prior) {
+    if (prior.goalId !== goal.id) throw unverifiedEffect(prior.id);
+    return { goal, contribution_id: prior.id, transaction_id: null };
+  }
   if (goal.status === "archived") throw new HttpError(409, "archived", `Savings goal '${goal.name}' is archived.`);
 
   const amountMinor = parseMinor(input.amount_minor, input.amount, "amount", { allowNegative: true });
-  const kind = input.kind === "transfer" ? "transfer" : "earmark";
   const today = todayInTz(settings.user.timezone || "UTC");
   const month = typeof input.month === "string" && input.month.trim() ? input.month.trim() : monthOf(today);
   if (!isValidYearMonth(month)) throw new HttpError(422, "invalid", "month must be YYYY-MM.");
@@ -2219,48 +2342,7 @@ export async function contributeToSavingsGoal(
     );
   }
 
-  // Floor check on negative earmark withdrawals so one goal can never erase another goal's earmarks!
-  if (amountMinor < 0) {
-    const [goalEarmarkRow, accEarmarkRow] = await ws.many([
-      {
-        sql: "SELECT COALESCE(SUM(amount_minor), 0) AS total FROM money_savings_contributions WHERE deleted_at IS NULL AND kind = 'earmark' AND goal_id = ?",
-        args: [goal.id],
-      },
-      acc
-        ? {
-            sql: "SELECT COALESCE(SUM(amount_minor), 0) AS total FROM money_savings_contributions WHERE deleted_at IS NULL AND kind = 'earmark' AND goal_id = ? AND account_id = ?",
-            args: [goal.id, acc.id],
-          }
-        : {
-            sql: "SELECT COALESCE(SUM(amount_minor), 0) AS total FROM money_savings_contributions WHERE deleted_at IS NULL AND kind = 'earmark' AND goal_id = ? AND account_id IS NULL",
-            args: [goal.id],
-          },
-    ]);
-    const availGoal = num(goalEarmarkRow?.[0]?.total);
-    const availBucket = num(accEarmarkRow?.[0]?.total);
-    if (-amountMinor > availGoal || -amountMinor > availBucket) {
-      throw new HttpError(
-        422,
-        "insufficient_earmark",
-        `Cannot withdraw ${formatMinor(-amountMinor, goal.currency)}: only ${formatMinor(Math.min(availGoal, availBucket), goal.currency)} is earmarked for '${goal.name}'${acc ? ` in ${acc.name}` : ""}.`,
-      );
-    }
-  }
-
-  const scId = await nextMoneyId(ws, "SC", "money_savings_contributions", 4);
-  await ws.run(
-    `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
-     VALUES (?, ?, ?, ?, 'earmark', NULL, ?, ?, ?)`,
-    [scId, goal.id, month, amountMinor, acc?.id ?? null, note || `Earmarked for ${goal.name}`, now()],
-  );
-  await logMoneyAudit(
-    ws,
-    "savings_goal",
-    goal.id,
-    actor,
-    "earmark",
-    `Earmarked ${formatMinor(amountMinor, goal.currency)} toward ${goal.name}${acc ? ` (${acc.name})` : ""}`,
-  );
+  const scId = await postEarmark(ws, goal, acc, amountMinor, month, note, opId, actor);
   const refreshed =
     (await listSavingsGoals(ws, settings, { includeArchived: true })).find((g) => g.id === goal.id) ?? goal;
   return { goal: refreshed, contribution_id: scId, transaction_id: null };

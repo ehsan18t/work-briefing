@@ -3,7 +3,7 @@ import { ApiError } from "../../api";
 import { newOpId } from "../../format";
 
 // Only this open draft owns the key. Do not write private financial details to browser storage.
-export function useIouIntent() {
+export function useMoneyIntent() {
   const last = useRef<{ signature: string; key: string } | null>(null);
   const [uncertain, setUncertain] = useState(false);
   return {

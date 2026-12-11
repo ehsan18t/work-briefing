@@ -24,7 +24,7 @@ import type {
   MoneySavingsGoalView,
 } from "../../../../shared/types";
 import { api } from "../../api";
-import { useIouIntent } from "./useIouIntent";
+import { useMoneyIntent } from "./useMoneyIntent";
 
 export function fmtMoney(minor: number, currency = "BDT", hidden = false): string {
   if (hidden) return "••••";
@@ -626,7 +626,7 @@ export function RecordIouModal({
   const [dueDate, setDueDate] = useState("");
   const [note, setNote] = useState("");
 
-  const intent = useIouIntent();
+  const intent = useMoneyIntent();
   const clearFields = () => {
     setPerson("");
     setAmount("");
@@ -882,23 +882,14 @@ export function ContributeGoalModal({
   hidden: boolean;
 }) {
   const invalidate = useInvalidateMoney();
+  const intent = useMoneyIntent();
   const [kind, setKind] = useState<"earmark" | "transfer">("earmark");
   const [amount, setAmount] = useState<number | string>("");
   const [account, setAccount] = useState<string | null>(null);
-  const [toAccount, setToAccount] = useState<string | null>(null);
+  // The parent keys this draft by goal ID: a separate opening starts fresh, and an open
+  // draft keeps its own destination even if the linked account changes after submission.
+  const [toAccount, setToAccount] = useState<string | null>(goal?.linked_account_id ?? null);
   const [note, setNote] = useState("");
-
-  // Reset all fields whenever the active goal changes so Goal A's destination never leaks into Goal B!
-  const goalId = goal?.id ?? null;
-  const linkedAccountId = goal?.linked_account_id ?? null;
-  useEffect(() => {
-    if (!goalId) return;
-    setKind("earmark");
-    setAmount("");
-    setAccount(null);
-    setToAccount(linkedAccountId);
-    setNote("");
-  }, [goalId, linkedAccountId]);
 
   const liquidOptions = accounts
     .filter((a) => !a.archived && ["bank", "mfs", "cash"].includes(a.type))
@@ -910,14 +901,16 @@ export function ContributeGoalModal({
   const mut = useMutation({
     mutationFn: () => {
       if (!goal) throw new Error("No goal selected");
-      const dest = toAccount ?? goal.linked_account_id;
-      return api.moneyContributeGoal(goal.id, {
-        amount: Number(amount),
-        kind,
-        ...(account ? { account } : {}),
-        ...(kind === "transfer" && dest ? { to_account: dest } : {}),
-        note,
-      });
+      return api.moneyContributeGoal(
+        goal.id,
+        intent.withKey(goal.id, {
+          amount: Number(amount),
+          kind,
+          ...(account ? { account } : {}),
+          ...(kind === "transfer" && toAccount ? { to_account: toAccount } : {}),
+          note,
+        }),
+      );
     },
     onSuccess: () => {
       invalidate();
@@ -925,34 +918,66 @@ export function ContributeGoalModal({
         color: "teal",
         message: `Saved ${hidden ? "••••" : `${amount} ${currency}`} toward "${goal?.name}".`,
       });
+      intent.reset();
       onClose();
     },
-    onError: (err: Error) =>
+    onError: (err: Error) => {
+      // A later refusal (e.g. the account was archived) cannot settle an earlier lost response.
+      if (!intent.uncertain) intent.failed(err);
       notifications.show({
         color: "red",
-        title: "Could not contribute",
+        title: "Contribution not confirmed",
         message: maskMoneyText(err.message, currency, hidden),
-      }),
+      });
+    },
   });
+  const locked = mut.isPending || intent.uncertain;
+  const close = () => {
+    if (mut.isPending) return;
+    if (intent.uncertain) invalidate();
+    intent.reset();
+    onClose();
+  };
 
   return (
-    <Modal opened={Boolean(goal)} onClose={onClose} title={`Contribute to ${goal?.name ?? "Goal"}`} size="md">
+    <Modal
+      opened={Boolean(goal)}
+      onClose={close}
+      closeButtonProps={{ disabled: mut.isPending }}
+      title={`Contribute to ${goal?.name ?? "Goal"}`}
+      size="md"
+    >
       <Stack gap="sm">
+        {intent.uncertain && (
+          <Alert color="orange">
+            This contribution may already be recorded. Retry here with the same details, or close and check the goal
+            before contributing again.
+          </Alert>
+        )}
         <SegmentedControl
           fullWidth
           value={kind}
+          disabled={locked}
           onChange={(v) => setKind(v as "earmark" | "transfer")}
           data={[
             { value: "earmark", label: "Earmark (keep in Bank/bKash)" },
             { value: "transfer", label: "Transfer to Savings account" },
           ]}
         />
-        <NumberInput label={`Amount (${currency})`} min={1} value={amount} onChange={setAmount} required />
+        <NumberInput
+          label={`Amount (${currency})`}
+          min={1}
+          value={amount}
+          disabled={locked}
+          onChange={setAmount}
+          required
+        />
         <Select
           label={kind === "transfer" ? "From liquid account" : "Held in account (optional)"}
           clearable
           data={liquidOptions}
           value={account}
+          disabled={locked}
           onChange={setAccount}
         />
         {kind === "transfer" && (
@@ -960,16 +985,22 @@ export function ContributeGoalModal({
             label="Destination savings/DPS account"
             data={savingsOptions}
             value={toAccount}
+            disabled={locked}
             onChange={setToAccount}
           />
         )}
-        <TextInput label="Note (optional)" value={note} onChange={(e) => setNote(e.currentTarget.value)} />
+        <TextInput
+          label="Note (optional)"
+          value={note}
+          disabled={locked}
+          onChange={(e) => setNote(e.currentTarget.value)}
+        />
         <Group justify="flex-end" mt="xs">
-          <Button variant="default" onClick={onClose}>
-            Cancel
+          <Button variant="default" disabled={mut.isPending} onClick={close}>
+            {intent.uncertain ? "Close and check goal" : "Cancel"}
           </Button>
           <Button onClick={() => mut.mutate()} loading={mut.isPending} disabled={!(Number(amount) > 0)}>
-            Save contribution
+            {intent.uncertain ? "Retry contribution" : "Save contribution"}
           </Button>
         </Group>
       </Stack>
