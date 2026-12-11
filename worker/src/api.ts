@@ -5,6 +5,7 @@ import { num, str } from "./db.ts";
 import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
 import { handleMoneyApi } from "./money_api.ts";
+import { currencyError } from "./money_currency.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
 import { addReminder, completeReminder, deleteReminder, listReminders, snoozeReminder } from "./reminders.ts";
 import { cancelRun, connectRunner, getRun, latestRuns, removeRunner, requestRun, runner } from "./runs.ts";
@@ -264,13 +265,15 @@ export async function handleApi(req: Request, env: Env, url: URL, ctx?: Executio
     }
     const version = typeof b.version === "number" ? b.version : -1;
     const at = now();
-    const res = await ws.all(
-      `INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)
+    const res = await ws
+      .all(
+        `INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)
        ON CONFLICT(id) DO UPDATE SET version = version + 1, data_json = excluded.data_json, updated_at = excluded.updated_at
        WHERE settings.version = ?
-       RETURNING version`,
-      [JSON.stringify(clean), at, version],
-    );
+       RETURNING version, money_unit`,
+        [JSON.stringify(clean), at, version],
+      )
+      .catch(currencyError);
     if (!res.length) {
       const s = await loadSettings(ws);
       throw new HttpError(409, "conflict", "Settings changed in another tab. Here are the saved values.", {

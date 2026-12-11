@@ -9,11 +9,31 @@ import worker from "../src/index.ts";
 import { migrations } from "../src/migrations.gen.ts";
 import { DEFAULTS } from "../src/settings.ts";
 
-export function workspace(seedV12?: (db: DatabaseSync) => void): { db: Db; sql: DatabaseSync; settings: Settings } {
+export function workspace(
+  seedV12?: (db: DatabaseSync) => void,
+  currency?: { seedV13?: ((db: DatabaseSync) => void) | undefined; throughVersion?: number },
+): { db: Db; sql: DatabaseSync; settings: Settings } {
   const sql = new DatabaseSync(":memory:");
+  const settings: Settings = {
+    ...structuredClone(DEFAULTS),
+    user: { ...DEFAULTS.user, timezone: "Asia/Dhaka" },
+    money: {
+      currency: "BDT",
+      default_monthly_savings_minor: 1_000_000, // 10,000 BDT
+      early_salary_day: 18,
+      cycle_start_day: 1,
+    },
+  };
   for (const m of migrations.workspace) {
+    if (currency?.throughVersion !== undefined && m.version > currency.throughVersion) continue;
     if (m.version === 13) seedV12?.(sql);
+    if (m.version === 14) currency?.seedV13?.(sql);
     for (const s of m.statements) sql.exec(s);
+    if (m.version === 2) {
+      sql
+        .prepare("INSERT INTO settings (id, version, data_json, updated_at) VALUES (1, 1, ?, '2026-12-01T00:00:00Z')")
+        .run(JSON.stringify(settings));
+    }
   }
   const runStmt = (q: string, args: readonly unknown[] = []): Row[] => {
     const stmt = sql.prepare(q);
@@ -38,9 +58,9 @@ export function workspace(seedV12?: (db: DatabaseSync) => void): { db: Db; sql: 
       await Promise.resolve();
       return stmts.map((s) => runStmt(s.sql, s.args));
     },
-    tx: async (stmts: readonly Stmt[], guard?: Stmt) => {
+    tx: async (stmts: readonly Stmt[], guard?: Stmt, mode?: "write" | "read") => {
       await Promise.resolve();
-      sql.exec("BEGIN IMMEDIATE");
+      sql.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
       try {
         if (guard) {
           const check = runStmt(`SELECT CASE WHEN (${guard.sql}) THEN 1 ELSE 0 END AS ok`, guard.args);
@@ -56,19 +76,6 @@ export function workspace(seedV12?: (db: DatabaseSync) => void): { db: Db; sql: 
     },
   } as unknown as Db;
 
-  const settings: Settings = {
-    ...structuredClone(DEFAULTS),
-    user: { ...DEFAULTS.user, timezone: "Asia/Dhaka" },
-    money: {
-      currency: "BDT",
-      default_monthly_savings_minor: 1_000_000, // 10,000 BDT
-      early_salary_day: 18,
-      cycle_start_day: 1,
-    },
-  };
-  sql
-    .prepare("INSERT INTO settings (id, version, data_json, updated_at) VALUES (1, 1, ?, '2026-12-01T00:00:00Z')")
-    .run(JSON.stringify(settings));
   return { db, sql, settings };
 }
 
@@ -77,7 +84,9 @@ export async function moneyWorker(t: Pick<TestContext, "mock">, db: Db, sql: Dat
   // The two disjoint schemas share one local SQLite fixture; no outbound fetch is allowed.
   for (const m of migrations.control) for (const statement of m.statements) sql.exec(statement);
   t.mock.method(Db.prototype, "many", db.many);
-  t.mock.method(Db.prototype, "tx", (stmts: readonly Stmt[], guard?: Stmt) => db.tx(stmts, guard));
+  t.mock.method(Db.prototype, "tx", (stmts: readonly Stmt[], guard?: Stmt, mode?: "write" | "read") =>
+    db.tx(stmts, guard, mode),
+  );
   t.mock.method(globalThis, "fetch", () => {
     throw Error("Unexpected outbound request");
   });

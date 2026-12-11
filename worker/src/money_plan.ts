@@ -52,6 +52,7 @@ import {
   todayInTz,
   unusedMoneyOperation,
 } from "./money.ts";
+import { checkTargetUnits, linkedPlanUnit } from "./money_currency.ts";
 import { requireCompletedLink, unverifiedEffect } from "./money_receipts.ts";
 import {
   addCalendarDays,
@@ -1042,16 +1043,22 @@ export async function savePlannedExpense(
         notes: notes || `Planned expense${targetMonth ? ` for ${targetMonth}` : ""}`,
       },
       taskActor,
+      linkedPlanUnit(currency),
     );
     linkedTaskId = createdTask.id;
   }
   let linkedReminderId: string | null = null;
   if (reminderAt) {
-    const rem = await addReminder(ws, settings.user.timezone || "UTC", {
-      title: `Planned spend: ${title} (~${formatMinor(estimatedMinor, currency)})`,
-      remind_at: reminderAt,
-      task_id: linkedTaskId ?? undefined,
-    });
+    const rem = await addReminder(
+      ws,
+      settings.user.timezone || "UTC",
+      {
+        title: `Planned spend: ${title} (~${formatMinor(estimatedMinor, currency)})`,
+        remind_at: reminderAt,
+        task_id: linkedTaskId ?? undefined,
+      },
+      linkedPlanUnit(currency),
+    );
     linkedReminderId = rem.id;
   }
 
@@ -1869,6 +1876,7 @@ export async function getMonthlySavingsTarget(
 ): Promise<{ target_minor: number; is_override: boolean; closed_at: string | null }> {
   const row = await ws.one("SELECT * FROM money_monthly_targets WHERE month = ?", [month]);
   if (row) {
+    checkTargetUnits([row], settings);
     return {
       target_minor: num(row.savings_target_minor),
       is_override: true,
@@ -1894,10 +1902,10 @@ export async function setMonthlySavingsTarget(
   const targetMinor = parseMinor(input.target_minor, input.target, "target", { allowZero: true });
   const notes = checkText(input.notes, "notes", 300);
   await ws.run(
-    `INSERT INTO money_monthly_targets (month, savings_target_minor, notes, updated_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO money_monthly_targets (month, savings_target_minor, notes, updated_at, currency)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(month) DO UPDATE SET savings_target_minor = excluded.savings_target_minor, notes = excluded.notes, updated_at = excluded.updated_at`,
-    [month, targetMinor, notes, now()],
+    [month, targetMinor, notes, now(), settings.money.currency],
   );
   await logMoneyAudit(
     ws,
@@ -1978,7 +1986,7 @@ export async function listSavingsGoals(
   const curMonth = opts?.month && isValidYearMonth(opts.month) ? opts.month : monthOf(today);
   const [accRows = [], targetRows = [], goalRows = [], contribRows = []] = await ws.many([
     { sql: "SELECT id, name FROM money_accounts" },
-    { sql: "SELECT savings_target_minor FROM money_monthly_targets WHERE month = ?", args: [curMonth] },
+    { sql: "SELECT savings_target_minor, currency FROM money_monthly_targets WHERE month = ?", args: [curMonth] },
     {
       sql: `SELECT * FROM money_savings_goals ${opts?.includeArchived ? "" : "WHERE status != 'archived'"}
             ORDER BY CASE status WHEN 'active' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END, created_at ASC`,
@@ -1991,6 +1999,7 @@ export async function listSavingsGoals(
     },
   ]);
   const names = new Map(accRows.map((a) => [str(a.id), str(a.name)]));
+  checkTargetUnits(targetRows, settings);
   const currentMonthlyTarget = targetRows[0]
     ? num(targetRows[0].savings_target_minor)
     : (settings.money?.default_monthly_savings_minor ?? 0);

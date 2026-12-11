@@ -16,6 +16,7 @@ import {
   reconcileAccount,
   searchTransactions,
 } from "./money.ts";
+import { moneyDb } from "./money_currency.ts";
 import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "./money_guard.ts";
 import {
   cancelPlannedExpense,
@@ -140,7 +141,7 @@ export async function formatBillsHtml(
   ws: Db,
   settings: Settings,
 ): Promise<{ html: string; buttons?: InlineButton[][] }> {
-  const bills = await listBills(ws, settings);
+  const bills = await listBills(moneyDb(ws, settings), settings);
   if (bills.length === 0) return { html: "No recurring bills configured yet." };
   const cur = settings.money?.currency || "BDT";
   const lines = ["<b>Recurring Bills</b>"];
@@ -207,6 +208,7 @@ export async function handleQuickSpendCommand(
   settings: Settings,
   arg: string,
 ): Promise<{ html: string; buttons?: InlineButton[][] }> {
+  ws = moneyDb(ws, settings, true);
   const parts = arg.trim().split(/\s+/).filter(Boolean);
   const amt = Number((parts[0] ?? "").replace(/,/g, ""));
   if (!Number.isFinite(amt) || amt <= 0) {
@@ -276,6 +278,8 @@ export async function executeMoneyIntent(
   usedSmart: boolean,
 ): Promise<{ html: string; buttons?: InlineButton[][] }> {
   const action = String(intent.action ?? "");
+  const readOnly = ["money_summary", "money_afford", "money_unassigned", "money_forecast"].includes(action);
+  ws = moneyDb(ws, settings, !readOnly);
   const cur = settings.money?.currency || "BDT";
   const tierTag = usedSmart ? " <i>[3.8 Flash]</i>" : "";
 
@@ -488,6 +492,7 @@ export async function executeMoneyIntent(
 
 /** Handles money-specific Telegram inline button callbacks (`tx:undo:`, `bill:*:`, `pe:*:`) with cycle replay protection. */
 export async function handleMoneyCallback(ws: Db, settings: Settings, data: string): Promise<string | null> {
+  ws = moneyDb(ws, settings, true);
   if (data.startsWith("tx:undo:")) {
     const id = data.slice("tx:undo:".length);
     const res = await deleteTransaction(ws, id, "telegram");
@@ -551,6 +556,7 @@ export async function processMoneyCronAlerts(
   existingDedupKeys: Set<string>,
   budget?: SubrequestBudget,
 ): Promise<void> {
+  ws = moneyDb(ws, settings);
   const cfg = settings.notifications;
   const cur = settings.money?.currency || "BDT";
 

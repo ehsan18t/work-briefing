@@ -12,6 +12,7 @@ import {
   saveAccount,
   searchTransactions,
 } from "./money.ts";
+import { moneyDb, validMoneySettings } from "./money_currency.ts";
 import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "./money_guard.ts";
 import {
   cancelPlannedExpense,
@@ -510,7 +511,11 @@ export const MONEY_TOOLS = [
 export const MONEY_TOOL_NAMES = new Set<string>(MONEY_TOOLS.map((t) => t.name));
 
 export async function callMoneyTool(ws: Db, name: string, args: Record<string, unknown>): Promise<unknown> {
-  const { settings } = await loadSettings(ws);
+  const loaded = await loadSettings(ws);
+  validMoneySettings(loaded);
+  const settings = loaded.settings;
+  const readOnly = /^(get_|list_|search_)/.test(name) || name === "check_affordability";
+  ws = moneyDb(ws, settings, !readOnly);
   switch (name) {
     case "get_money_summary":
       return getMoneySummary(ws, settings, { month: typeof args.month === "string" ? args.month : undefined });

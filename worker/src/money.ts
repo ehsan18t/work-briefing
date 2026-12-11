@@ -751,7 +751,7 @@ export function txView(r: Row, accountNames: Map<string, string>): MoneyTransact
     id: str(r.id),
     kind: str(r.kind) as MoneyTxKind,
     amount_minor: num(r.amount_minor),
-    currency: str(r.currency) || "BDT",
+    currency: str(r.currency),
     fee_minor: num(r.fee_minor),
     account_id: accountId,
     account_name: accountId ? (accountNames.get(accountId) ?? accountId) : "Unassigned",

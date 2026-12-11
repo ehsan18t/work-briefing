@@ -30,6 +30,7 @@ import {
   todayInTz,
   txView,
 } from "./money.ts";
+import { checkTargetUnits, moneyDb } from "./money_currency.ts";
 import { billView, buildGoalsFromRows, buildIousFromRows, plannedView } from "./money_plan.ts";
 import { addCalendarDays } from "./reminders.ts";
 
@@ -51,6 +52,7 @@ export async function getMoneySummary(
   settings: Settings,
   opts?: { month?: string | undefined },
 ): Promise<MoneySummary> {
+  ws = moneyDb(ws, settings);
   const tz = settings.user.timezone || "UTC";
   const today = todayInTz(tz);
   const month = opts?.month && isValidYearMonth(opts.month) ? opts.month : monthOf(today);
@@ -146,6 +148,7 @@ export async function getMoneySummary(
     },
   ]);
 
+  checkTargetUnits(monthlyTargetRows, settings);
   const categories = catRows.length > 0 ? catRows.map(categoryView) : await ensureDefaultCategories(ws);
   const allAccounts = accRows.map(accountView);
   const accounts = allAccounts.filter((a) => !a.archived);
@@ -648,6 +651,7 @@ export async function checkAffordability(
 
 /** Multi-month cashflow forecast in ONE Turso subrequest, expanding weekly/monthly/quarterly/yearly bills accurately. */
 export async function getCashflowForecast(ws: Db, settings: Settings, months = 3): Promise<MoneyForecastMonth[]> {
+  ws = moneyDb(ws, settings);
   const count = Math.min(Math.max(Math.trunc(months) || 3, 1), 12);
   const tz = settings.user.timezone || "UTC";
   const today = todayInTz(tz);
@@ -671,7 +675,7 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
         args: nonConsArgs,
       },
       {
-        sql: "SELECT month, savings_target_minor FROM money_monthly_targets WHERE month >= ? AND month <= ?",
+        sql: "SELECT month, savings_target_minor, currency FROM money_monthly_targets WHERE month >= ? AND month <= ?",
         args: [startMonth, endMonth],
       },
       {
@@ -683,6 +687,7 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
       },
     ]);
 
+  checkTargetUnits(targetRows, settings);
   const names = new Map(accRows.map((a) => [str(a.id), str(a.name)]));
   const savingsAccIds = new Set(
     accRows.filter((a) => SAVINGS_ACCOUNT_TYPES.has(str(a.type) as never)).map((a) => str(a.id)),

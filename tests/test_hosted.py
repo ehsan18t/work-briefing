@@ -1141,7 +1141,7 @@ class AdminImport(unittest.TestCase):
             )
             conn.execute("UPDATE sync_state SET value = '2' WHERE key = 'next_task_seq'")
 
-    def run_import(self) -> None:
+    def run_import(self, config: str = "") -> None:
         import argparse
         from jobs import admin
 
@@ -1150,11 +1150,28 @@ class AdminImport(unittest.TestCase):
         args = argparse.Namespace(
             email="test@example.com",
             db=str(self.source),
-            config="",
+            config=config,
             usage=str(self.tmp / "missing-usage.json"),
         )
         with mock.patch.object(admin, "control", return_value=self.ctl), redirect_stdout(io.StringIO()):
             admin.cmd_import(platform, args)
+
+    def test_import_refuses_currency_change_before_importing_engine_rows(self):
+        self.ws.execute(
+            "INSERT INTO money_accounts(id,name,type,currency,opening_balance_minor,created_at,updated_at) "
+            "VALUES ('ACC-001','Cash','cash','BDT',975,'old','old')"
+        )
+        config = self.tmp / "import.yaml"
+        config.write_text("money:\n  currency: USD\n", encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "base currency"):
+            self.run_import(str(config))
+        self.assertEqual(self.ws.execute("SELECT * FROM tasks"), [])
+        self.assertEqual(self.ws.execute("SELECT * FROM settings"), [])
+        self.assertEqual(self.ws.execute("SELECT currency, opening_balance_minor FROM money_accounts"),
+                         [{"currency": "BDT", "opening_balance_minor": 975}])
+        config.write_text("money:\n  currency: BDT\n", encoding="utf-8")
+        self.run_import(str(config))
+        self.assertEqual(self.ws.execute("SELECT id FROM tasks"), [{"id": "T-001"}])
 
     def test_import_stops_without_writing_when_unrelated_task_id_clashes(self):
         add_task(self.ws, "T-001", "Unrelated hosted task", planned_date="2026-12-12")

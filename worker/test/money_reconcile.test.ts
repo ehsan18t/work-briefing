@@ -51,6 +51,21 @@ async function overlap<A, B>(t: TestContext, db: Db, first: () => Promise<A>, se
 test("REST/MCP account lists and summary liquid totals see both transfer legs and count the fee only once", async (t) => {
   const { db, sql } = workspace();
   let writeAfterLedgerRead: (() => Promise<void>) | undefined;
+  const afterLedgerRead = async (stmts: readonly Stmt[]) => {
+    if (!writeAfterLedgerRead || !stmts.some((s) => /SUM\(/i.test(s.sql) && s.sql.includes("money_transactions")))
+      return;
+    const commit = writeAfterLedgerRead;
+    writeAfterLedgerRead = undefined;
+    await commit();
+  };
+  // A snapshot is indivisible; let the transfer commit before its captured result reaches
+  // the client. Keep the inter-statement probe below for paths using independent SELECTs.
+  const tx = db.tx.bind(db);
+  t.mock.method(db, "tx", async (stmts: readonly Stmt[], guard?: Stmt, mode?: "read" | "write") => {
+    const rows = await tx(stmts, guard, mode);
+    if (mode === "read") await afterLedgerRead(stmts);
+    return rows;
+  });
   const many = db.many.bind(db);
   t.mock.method(db, "many", async (stmts: readonly Stmt[]) => {
     const rows: Row[][] = [];
@@ -58,11 +73,7 @@ test("REST/MCP account lists and summary liquid totals see both transfer legs an
       rows.push(...(await many([stmt])));
       // Model ordinary independent execute steps in an HTTP pipeline: a different
       // client may commit after this statement, but never partway through its SELECT.
-      if (writeAfterLedgerRead && /SUM\(/i.test(stmt.sql) && stmt.sql.includes("money_transactions")) {
-        const commit = writeAfterLedgerRead;
-        writeAfterLedgerRead = undefined;
-        await commit();
-      }
+      await afterLedgerRead([stmt]);
     }
     return rows;
   });
