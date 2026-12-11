@@ -178,3 +178,9 @@ Example generic MCP JSON config (works in Cursor, Windsurf, Antigravity, Claude 
 | | `update_notification_settings` | Updates meeting reminder offsets, `calendar_change_alerts`, digest times, weekday-only flags, or quiet hours. |
 | **Refreshes** | `request_refresh` | Queues and dispatches a GitHub Actions workspace refresh immediately. |
 | | `get_refresh_status` | Checks the state and per-source outcomes of the latest refresh run. |
+
+### Paying one bill occurrence
+
+For MCP `pay_bill` or REST `POST /api/money/bills/{id}/pay`, send the bill’s displayed `next_due_date` as `expected_due_date`. For a payment, also send a new `op_id` and retain it with the instruction. If the response is lost, retry with **the same date and key**: a completed payment returns its original `transaction_id` without paying the next cycle.
+
+For `skip: true`, use the displayed date; a skip has no payment receipt or payment-key replay. A request for an already advanced date without a matching payment receipt returns `already_handled: true`, not a new payment. On `bill_changed`, reread the bill and its payment details before acting. Without a date or key, two successive calls can legitimately pay two different cycles.

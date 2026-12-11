@@ -234,6 +234,20 @@ export function newGroupId(prefix: "SPL" | "EMI"): string {
   return `${prefix}-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
 }
 
+export function moneyAuditStatement(
+  entityType: string,
+  entityId: string,
+  actor: string,
+  action: string,
+  summary: string,
+  at = now(),
+): Stmt {
+  return {
+    sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    args: [entityType, entityId, actor, action, summary.slice(0, 300), at],
+  };
+}
+
 export async function logMoneyAudit(
   ws: Db,
   entityType: string,
@@ -242,12 +256,8 @@ export async function logMoneyAudit(
   action: string,
   summary: string,
 ): Promise<void> {
-  await ws
-    .run(
-      "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-      [entityType, entityId, actor, action, summary.slice(0, 300), now()],
-    )
-    .catch(() => undefined);
+  const entry = moneyAuditStatement(entityType, entityId, actor, action, summary);
+  await ws.run(entry.sql, entry.args).catch(() => undefined);
 }
 
 /** Seeds default expense & income categories once per workspace (idempotent). */
@@ -698,6 +708,43 @@ export function autoBudgetMonth(
   return occMonth;
 }
 
+/** A dedicated bill posting must supply the guarded schedule write, not a second-phase callback. */
+type DomainPosting =
+  | { operation: Exclude<DomainLink["operation"], "bill_payment">; target: string }
+  | {
+      operation: "bill_payment";
+      target: string;
+      guard: Stmt;
+      advance: (at: string) => Stmt; // UPDATE ... RETURNING * for the claimed bill
+      audit: (at: string) => Stmt;
+    };
+
+const ACTIVE_GOAL_FOR_ACCOUNT =
+  "SELECT id FROM money_savings_goals WHERE status = 'active' AND linked_account_id = ? LIMIT 1";
+
+function billPostingGuard(
+  occurrence: Stmt,
+  source: MoneyAccountView | null,
+  dest: MoneyAccountView | null,
+  savingsAccount: string | null,
+  goal: string | null,
+): Stmt {
+  if (!source || !dest) return occurrence; // ordinary bill expense
+  const activeEndpoint = "EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND type = ? AND archived = 0)";
+  const conditions = [occurrence.sql, activeEndpoint, activeEndpoint];
+  const args = [...(occurrence.args ?? []), source.id, source.type, dest.id, dest.type];
+  if (savingsAccount) {
+    // The same selection as posting preflight, including NULL (no applicable active goal).
+    conditions.push(`(${ACTIVE_GOAL_FOR_ACCOUNT}) IS ?`);
+    args.push(savingsAccount, goal);
+  }
+  return { sql: conditions.join(" AND "), args };
+}
+
+export function moneyOpId(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
+}
+
 /** The public ledger accepts intent only. Domain identities never arrive through this argument. */
 export function logTransaction(
   ws: Db,
@@ -714,7 +761,7 @@ export async function logDomainTransaction(
   ws: Db,
   settings: Settings,
   input: ReturnType<typeof projectTransaction>,
-  link: DomainLink,
+  link: DomainPosting,
   actor: string,
   preloadedAccounts?: MoneyAccountView[],
 ) {
@@ -732,11 +779,12 @@ async function writeTransaction(
   ws: Db,
   settings: Settings,
   input: ReturnType<typeof projectTransaction>,
-  link: DomainLink | null,
+  link: DomainPosting | null,
   actor: string,
   preloadedAccounts?: MoneyAccountView[],
 ): Promise<{
   transaction: MoneyTransactionView;
+  advancedBill?: Row;
   duplicate_warning?: string;
   created_ious?: string[];
   deduped?: boolean;
@@ -748,7 +796,7 @@ async function writeTransaction(
     throw new HttpError(422, "invalid", `kind must be one of: ${MONEY_TX_KINDS.join(", ")}.`);
   }
 
-  const opId = typeof input.op_id === "string" && input.op_id.trim() ? input.op_id.trim().slice(0, 120) : null;
+  const opId = moneyOpId(input.op_id);
   const accounts = preloadedAccounts ?? (await listAccounts(ws, { includeArchived: true }));
   const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
   const replay = async (row: Row) => {
@@ -758,7 +806,8 @@ async function writeTransaction(
     }
     return { transaction: txView(row, nameMap), deduped: true };
   };
-  if (opId) {
+  // payBill checks the key before validating mutable bill defaults or a dated button.
+  if (opId && link?.operation !== "bill_payment") {
     const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
     if (existing) {
       return replay(existing);
@@ -1043,31 +1092,25 @@ async function writeTransaction(
   let contribNote = "";
   if (kind === "transfer" && toAccountId && destAcc && sourceAcc) {
     if (LIQUID_ACCOUNT_TYPES.has(sourceAcc.type) && SAVINGS_ACCOUNT_TYPES.has(destAcc.type)) {
+      contribAccountId = toAccountId;
       linkedGoalId = goalId;
       if (!linkedGoalId) {
-        const linked = await ws.one(
-          "SELECT id FROM money_savings_goals WHERE status = 'active' AND linked_account_id = ? LIMIT 1",
-          [toAccountId],
-        );
+        const linked = await ws.one(ACTIVE_GOAL_FOR_ACCOUNT, [toAccountId]);
         if (linked) linkedGoalId = str(linked.id);
       }
       if (linkedGoalId) {
         contribSignedMinor = amountMinor;
-        contribAccountId = toAccountId;
         contribNote = note || "Transfer to savings";
       }
     } else if (SAVINGS_ACCOUNT_TYPES.has(sourceAcc.type) && LIQUID_ACCOUNT_TYPES.has(destAcc.type)) {
+      contribAccountId = accountId;
       linkedGoalId = goalId;
       if (!linkedGoalId && accountId) {
-        const linked = await ws.one(
-          "SELECT id FROM money_savings_goals WHERE status = 'active' AND linked_account_id = ? LIMIT 1",
-          [accountId],
-        );
+        const linked = await ws.one(ACTIVE_GOAL_FOR_ACCOUNT, [accountId]);
         if (linked) linkedGoalId = str(linked.id);
       }
       if (linkedGoalId) {
         contribSignedMinor = -amountMinor;
-        contribAccountId = accountId;
         contribNote = note || "Withdrawal from savings";
       }
     }
@@ -1119,26 +1162,31 @@ async function writeTransaction(
     );
   }
 
-  stmts.push({
-    sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    args: [
+  stmts.push(
+    moneyAuditStatement(
       "transaction",
       id,
       actor,
       "create",
-      `${kind} ${formatMinor(amountMinor, currency)} (${category})${accountId ? ` [${nameMap.get(accountId) ?? accountId}]` : " [Unassigned]"}`.slice(
-        0,
-        300,
-      ),
+      `${kind} ${formatMinor(amountMinor, currency)} (${category})${accountId ? ` [${nameMap.get(accountId) ?? accountId}]` : " [Unassigned]"}`,
       at,
-    ],
-  });
+    ),
+  );
+  const billIndex = stmts.length;
+  if (link?.operation === "bill_payment") {
+    stmts.push(link.advance(at), receipt(id, link.operation, link.target, amountMinor), link.audit(at));
+  }
 
   let txResults: Row[][];
   try {
-    txResults = await ws.tx(stmts);
+    const guard =
+      link?.operation === "bill_payment"
+        ? billPostingGuard(link.guard, sourceAcc, destAcc, contribAccountId, linkedGoalId)
+        : undefined;
+    txResults = await ws.tx(stmts, guard);
   } catch (err) {
-    if (opId && err instanceof DbError && /unique/i.test(err.message)) {
+    // With two copies of one payment, the losing occurrence guard can fire before the op_id index.
+    if (opId && err instanceof DbError && (err.guard || /unique/i.test(err.message))) {
       const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
       if (existing) return replay(existing);
     }
@@ -1148,6 +1196,7 @@ async function writeTransaction(
   const row = txResults[0]?.[0];
   return {
     transaction: txView(row ?? {}, nameMap),
+    ...(txResults[billIndex]?.[0] ? { advancedBill: txResults[billIndex][0] } : {}),
     ...(duplicateWarning ? { duplicate_warning: duplicateWarning } : {}),
   };
 }

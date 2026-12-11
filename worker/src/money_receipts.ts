@@ -39,7 +39,7 @@ export function receipt(
 export async function commitParentEffect(
   ws: Db,
   tx: string,
-  operation: ParentOperation,
+  operation: Exclude<ParentOperation, "bill_payment">,
   target: string,
   amount: number,
   change: Stmt,

@@ -21,7 +21,7 @@ import {
   type MoneySavingsGoalView,
   type Settings,
 } from "../../shared/types.ts";
-import { type Db, num, type Row, type Stmt, str } from "./db.ts";
+import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import {
   addMonths,
@@ -37,6 +37,8 @@ import {
   listAccounts,
   logDomainTransaction,
   logMoneyAudit,
+  moneyAuditStatement,
+  moneyOpId,
   monthOf,
   newGroupId,
   nextMoneyId,
@@ -153,6 +155,41 @@ export async function listBills(
   const names = new Map(accRows.map((a) => [str(a.id), str(a.name)]));
   const today = todayInTz(settings.user.timezone || "UTC");
   return billRows.map((r) => billView(r, names, today));
+}
+
+// Pay, skip, snooze and edit must claim the same observed version of the bill schedule.
+// Otherwise an edit, snooze or skip that read the previous cycle could undo a committed advance.
+function billOccurrence(row: Row): Stmt {
+  return {
+    sql: "EXISTS (SELECT 1 FROM money_bills WHERE id = ? AND next_due_date = ? AND revision = ?)",
+    args: [str(row.id), str(row.next_due_date), num(row.revision)],
+  };
+}
+
+async function readBill(ws: Db, id: string): Promise<Row> {
+  const row = await ws.one("SELECT * FROM money_bills WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "not_found", `Bill ${id} was not found.`);
+  return row;
+}
+
+async function lostBillClaim(ws: Db, id: string, err: unknown, expectedDue?: string): Promise<Row> {
+  if (!(err instanceof DbError && err.guard)) throw err;
+  // Only a request bound to an old displayed date can truthfully be acknowledged as stale.
+  if (expectedDue) {
+    const current = await readBill(ws, id);
+    if (str(current.next_due_date) !== expectedDue) return current;
+  }
+  throw new HttpError(409, "bill_changed", `Bill ${id} or its payment details changed. Review it before trying again.`);
+}
+
+async function changeBill(ws: Db, row: Row, update: Stmt, audit: Stmt, expectedDue?: string) {
+  try {
+    const [updated] = await ws.tx([update, audit], billOccurrence(row));
+    if (!updated?.[0]) throw new Error("Bill update did not return the claimed row.");
+    return { row: updated[0], already_handled: false };
+  } catch (err) {
+    return { row: await lostBillClaim(ws, str(row.id), err, expectedDue), already_handled: true };
+  }
 }
 
 export async function saveBill(
@@ -379,36 +416,39 @@ export async function saveBill(
   const at = now();
 
   if (idStr && existing) {
-    await ws.run(
-      `UPDATE money_bills
+    const result = await changeBill(
+      ws,
+      existing,
+      {
+        sql: `UPDATE money_bills
        SET name = ?, category = ?, amount_kind = ?, expected_amount_minor = ?, account_id = ?, pay_to_account_id = ?,
            cycle = ?, due_day = ?, soft_due_day = ?, soft_days_before = ?, next_due_date = ?, next_soft_due_date = ?,
            auto_pay = ?, status = ?, remind_days_before = ?, notes = ?, revision = revision + 1, updated_at = ?
-       WHERE id = ?`,
-      [
-        name,
-        category,
-        amountKind,
-        expectedMinor,
-        accountId,
-        payToAccountId,
-        cycle,
-        dueDay,
-        softDueDay,
-        softDaysBefore,
-        nextDueDate,
-        nextSoftDueDate,
-        autoPay,
-        status,
-        remindDays,
-        notes,
-        at,
-        idStr,
-      ],
+       WHERE id = ? RETURNING *`,
+        args: [
+          name,
+          category,
+          amountKind,
+          expectedMinor,
+          accountId,
+          payToAccountId,
+          cycle,
+          dueDay,
+          softDueDay,
+          softDaysBefore,
+          nextDueDate,
+          nextSoftDueDate,
+          autoPay,
+          status,
+          remindDays,
+          notes,
+          at,
+          idStr,
+        ],
+      },
+      moneyAuditStatement("bill", idStr, actor, "update", `Updated bill ${name}`, at),
     );
-    await logMoneyAudit(ws, "bill", idStr, actor, "update", `Updated bill ${name}`);
-    const row = await ws.one("SELECT * FROM money_bills WHERE id = ?", [idStr]);
-    return billView(row ?? {}, names, today);
+    return billView(result.row, names, today);
   }
 
   const id = await nextMoneyId(ws, "BL", "money_bills", 3);
@@ -483,19 +523,37 @@ export async function payBill(
   price_jump_pct: number | null;
   already_handled?: boolean;
 }> {
-  const row = await ws.one("SELECT * FROM money_bills WHERE id = ?", [id]);
-  if (!row) throw new HttpError(404, "not_found", `Bill ${id} was not found.`);
-  if (str(row.status) === "cancelled") {
-    throw new HttpError(409, "cancelled", `Bill ${id} (${str(row.name)}) is cancelled.`);
+  if (
+    input?.expected_due_date !== undefined &&
+    (typeof input.expected_due_date !== "string" || !isValidIsoDate(input.expected_due_date))
+  ) {
+    throw new HttpError(422, "invalid", "expected_due_date must be YYYY-MM-DD.");
   }
+  const row = await readBill(ws, id);
   const accounts = await listAccounts(ws, { includeArchived: true });
   const names = new Map(accounts.map((a) => [a.id, a.name]));
   const today = todayInTz(settings.user.timezone || "UTC");
-
-  // Replay guard for Telegram buttons: if this cycle was already advanced, return cleanly!
-  if (input?.expected_due_date && str(row.next_due_date) !== input.expected_due_date) {
-    return { bill: billView(row, names, today), transaction_id: null, price_jump_pct: null, already_handled: true };
+  const view = (r: Row) => billView(r, names, today);
+  const stale = (r: Row) => ({
+    bill: view(r),
+    transaction_id: null,
+    price_jump_pct: null,
+    already_handled: true,
+  });
+  // Keys name completed payments, not the bill's present defaults or its next occurrence.
+  const opId = input?.skip === true ? null : moneyOpId(input?.op_id);
+  if (opId) {
+    const prior = await ws.one("SELECT id FROM money_transactions WHERE op_id = ?", [opId]);
+    if (prior) {
+      const tx = str(prior.id);
+      await requireCompletedLink(ws, tx, { operation: "bill_payment", target: id });
+      return { bill: view(await readBill(ws, id)), transaction_id: tx, price_jump_pct: null };
+    }
   }
+  if (str(row.status) === "cancelled") {
+    throw new HttpError(409, "cancelled", `Bill ${id} (${str(row.name)}) is cancelled.`);
+  }
+  if (input?.expected_due_date && str(row.next_due_date) !== input.expected_due_date) return stale(row);
 
   const cycle = str(row.cycle) || "monthly";
   const dueDay = num(row.due_day) || 1;
@@ -505,16 +563,20 @@ export async function payBill(
 
   const nextDue = advanceDateByCycle(str(row.next_due_date), cycle, dueDay);
   const nextSoft = computeSoftDueDate(nextDue, softDueDay, softDaysBefore);
-  const at = now();
-
   if (input?.skip === true) {
-    await ws.run(
-      "UPDATE money_bills SET next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-      [nextDue, nextSoft, at, id],
+    const at = now();
+    const result = await changeBill(
+      ws,
+      row,
+      {
+        sql: "UPDATE money_bills SET next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+        args: [nextDue, nextSoft, at, id],
+      },
+      moneyAuditStatement("bill", id, actor, "skip", `Skipped ${str(row.name)} cycle -> next due ${nextDue}`, at),
+      input.expected_due_date,
     );
-    await logMoneyAudit(ws, "bill", id, actor, "skip", `Skipped ${str(row.name)} cycle -> next due ${nextDue}`);
-    const updated = await ws.one("SELECT * FROM money_bills WHERE id = ?", [id]);
-    return { bill: billView(updated ?? row, names, today), transaction_id: null, price_jump_pct: null };
+    if (result.already_handled) return stale(result.row);
+    return { bill: view(result.row), transaction_id: null, price_jump_pct: null };
   }
 
   const hasAmount =
@@ -542,28 +604,6 @@ export async function payBill(
     );
   }
 
-  const txRes = await logDomainTransaction(
-    ws,
-    settings,
-    {
-      kind: payToId ? "transfer" : "expense",
-      amount_minor: amountMinor,
-      account: accountRef || undefined,
-      to_account_id: payToId ?? undefined,
-      category: payToId ? "Credit Card Payment" : str(row.category) || "Utilities & Bills",
-      merchant: str(row.name),
-      note: checkText(input?.note, "note", 300) || `Bill payment: ${str(row.name)}`,
-      occurred_on: input?.occurred_on,
-      op_id: input?.op_id,
-    },
-    { operation: "bill_payment", target: id },
-    actor,
-  );
-  // Idempotent op_id replay: do not advance next_due_date a second time!
-  if (txRes.deduped) {
-    return { bill: billView(row, names, today), transaction_id: txRes.transaction.id, price_jump_pct: null };
-  }
-
   const prevPaidRow =
     row.last_paid_amount_minor !== null && row.last_paid_amount_minor !== undefined
       ? num(row.last_paid_amount_minor)
@@ -575,26 +615,53 @@ export async function payBill(
       : null;
 
   const nextExpected = str(row.amount_kind) === "variable" ? amountMinor : num(row.expected_amount_minor);
-  await commitParentEffect(ws, txRes.transaction.id, "bill_payment", id, amountMinor, {
-    sql: `UPDATE money_bills
-     SET prev_paid_amount_minor = ?, last_paid_amount_minor = ?, expected_amount_minor = ?,
-         next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ?
-     WHERE id = ?`,
-    args: [prevPaidRow, amountMinor, nextExpected, nextDue, nextSoft, at, id],
-  });
-  await logMoneyAudit(
-    ws,
-    "bill",
-    id,
-    actor,
-    "pay",
-    `Paid ${str(row.name)} ${formatMinor(amountMinor, str(row.currency) || "BDT")} -> next due ${nextDue}`,
-  );
-  const updated = await ws.one("SELECT * FROM money_bills WHERE id = ?", [id]);
+  let txRes: Awaited<ReturnType<typeof logDomainTransaction>>;
+  try {
+    txRes = await logDomainTransaction(
+      ws,
+      settings,
+      {
+        kind: payToId ? "transfer" : "expense",
+        amount_minor: amountMinor,
+        account: accountRef || undefined,
+        to_account_id: payToId ?? undefined,
+        category: payToId ? "Credit Card Payment" : str(row.category) || "Utilities & Bills",
+        merchant: str(row.name),
+        note: checkText(input?.note, "note", 300) || `Bill payment: ${str(row.name)}`,
+        occurred_on: input?.occurred_on,
+        op_id: opId,
+      },
+      {
+        operation: "bill_payment",
+        target: id,
+        guard: billOccurrence(row),
+        advance: (at) => ({
+          sql: `UPDATE money_bills
+                SET prev_paid_amount_minor = ?, last_paid_amount_minor = ?, expected_amount_minor = ?,
+                    next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ? RETURNING *`,
+          args: [prevPaidRow, amountMinor, nextExpected, nextDue, nextSoft, at, id],
+        }),
+        audit: (at) =>
+          moneyAuditStatement(
+            "bill",
+            id,
+            actor,
+            "pay",
+            `Paid ${str(row.name)} ${formatMinor(amountMinor, str(row.currency) || "BDT")} -> next due ${nextDue}`,
+            at,
+          ),
+      },
+      actor,
+      accounts,
+    );
+  } catch (err) {
+    return stale(await lostBillClaim(ws, id, err, input?.expected_due_date));
+  }
   return {
-    bill: billView(updated ?? row, names, today),
+    bill: view(txRes.advancedBill ?? (await readBill(ws, id))),
     transaction_id: txRes.transaction.id,
-    price_jump_pct: priceJumpPct,
+    price_jump_pct: txRes.deduped ? null : priceJumpPct,
   };
 }
 
@@ -647,13 +714,18 @@ export async function snoozeBill(
     if (nextSoft) nextSoft = nextDue;
   }
 
-  await ws.run(
-    "UPDATE money_bills SET next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-    [nextDue, nextSoft, now(), id],
+  const at = now();
+  const result = await changeBill(
+    ws,
+    row,
+    {
+      sql: "UPDATE money_bills SET next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+      args: [nextDue, nextSoft, at, id],
+    },
+    moneyAuditStatement("bill", id, actor, "snooze", `Snoozed ${str(row.name)} by ${days}d`, at),
+    expectedDueDate,
   );
-  await logMoneyAudit(ws, "bill", id, actor, "snooze", `Snoozed ${str(row.name)} by ${days}d`);
-  const updated = await ws.one("SELECT * FROM money_bills WHERE id = ?", [id]);
-  return { bill: billView(updated ?? row, names, today) };
+  return { bill: billView(result.row, names, today), ...(result.already_handled ? { already_handled: true } : {}) };
 }
 
 // ---- Flexible Planned Expenses (Date TBD, EMIs, Optional Personal Task/Reminder Link) ----

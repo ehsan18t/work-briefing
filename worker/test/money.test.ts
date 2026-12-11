@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { Settings } from "../../shared/types.ts";
-import { sha256 } from "../src/crypto.ts";
-import { Db, DbError, type Row, type Stmt } from "../src/db.ts";
-import worker from "../src/index.ts";
-import { migrations } from "../src/migrations.gen.ts";
+import type { Row } from "../src/db.ts";
 import {
   archiveAccount,
   assignTransactionAccounts,
@@ -42,7 +37,6 @@ import {
 } from "../src/money_plan.ts";
 import { isLedgerReplay } from "../src/money_receipts.ts";
 import { executeMoneyIntent, handleMoneyCallback, handleQuickSpendCommand } from "../src/money_telegram.ts";
-import { DEFAULTS } from "../src/settings.ts";
 import {
   armAiCapture,
   armSmartCapture,
@@ -53,68 +47,7 @@ import {
   pickTelegramPhotoFileId,
 } from "../src/telegram.ts";
 
-function workspace(seedV12?: (db: DatabaseSync) => void): { db: Db; sql: DatabaseSync; settings: Settings } {
-  const sql = new DatabaseSync(":memory:");
-  for (const m of migrations.workspace) {
-    if (m.version === 13) seedV12?.(sql);
-    for (const s of m.statements) sql.exec(s);
-  }
-  const runStmt = (q: string, args: readonly unknown[] = []): Row[] => {
-    const stmt = sql.prepare(q);
-    if (stmt.columns().length) return stmt.all(...(args as (string | number | null)[])) as Row[];
-    stmt.run(...(args as (string | number | null)[]));
-    return [];
-  };
-  const db = {
-    all: async (q: string, args?: readonly unknown[]) => {
-      await Promise.resolve();
-      return runStmt(q, args);
-    },
-    one: async (q: string, args?: readonly unknown[]) => {
-      await Promise.resolve();
-      return runStmt(q, args)[0];
-    },
-    run: async (q: string, args?: readonly unknown[]) => {
-      await Promise.resolve();
-      runStmt(q, args);
-    },
-    many: async (stmts: readonly Stmt[]) => {
-      await Promise.resolve();
-      return stmts.map((s) => runStmt(s.sql, s.args));
-    },
-    tx: async (stmts: readonly Stmt[], guard?: Stmt) => {
-      await Promise.resolve();
-      sql.exec("BEGIN IMMEDIATE");
-      try {
-        if (guard) {
-          const check = runStmt(`SELECT CASE WHEN (${guard.sql}) THEN 1 ELSE 0 END AS ok`, guard.args);
-          if (!check[0]?.ok) throw new DbError("guard failed", true);
-        }
-        const out = stmts.map((s) => runStmt(s.sql, s.args));
-        sql.exec("COMMIT");
-        return out;
-      } catch (err) {
-        sql.exec("ROLLBACK");
-        throw err;
-      }
-    },
-  } as unknown as Db;
-
-  const settings: Settings = {
-    ...structuredClone(DEFAULTS),
-    user: { ...DEFAULTS.user, timezone: "Asia/Dhaka" },
-    money: {
-      currency: "BDT",
-      default_monthly_savings_minor: 1_000_000, // 10,000 BDT
-      early_salary_day: 18,
-      cycle_start_day: 1,
-    },
-  };
-  sql
-    .prepare("INSERT INTO settings (id, version, data_json, updated_at) VALUES (1, 1, ?, '2026-12-01T00:00:00Z')")
-    .run(JSON.stringify(settings));
-  return { db, sql, settings };
-}
+import { moneyWorker, workspace } from "./money_fixture.ts";
 
 test("Day-1 opening balances, locations, unassigned queue, and batch account assignment", async () => {
   const { db, settings } = workspace();
@@ -842,47 +775,7 @@ test("public logging policy exposes spending intent and participant shares only"
 
 test("signed-in Worker REST and MCP log/undo ordinary entries; MCP and Telegram post each ordinary batch item", async (t) => {
   const { db, sql, settings } = workspace();
-  // Exercise the real HTTP routing, session/key lookup, CSRF and tools/call dispatch.
-  // The two disjoint schemas share one local SQLite fixture; no outbound fetch is allowed.
-  for (const m of migrations.control) for (const statement of m.statements) sql.exec(statement);
-  t.mock.method(Db.prototype, "many", db.many);
-  t.mock.method(Db.prototype, "tx", db.tx);
-  t.mock.method(globalThis, "fetch", () => {
-    throw Error("Unexpected outbound request");
-  });
-  const session = crypto.randomUUID();
-  const key = `wbb_${crypto.randomUUID()}`;
-  sql
-    .prepare(
-      "INSERT INTO users(id,email,name,db_name,db_url,created_at,bot_key_hash) VALUES('owner','owner@example.invalid','Fixture','local','https://workspace.invalid','now',?)",
-    )
-    .run(await sha256(key));
-  sql
-    .prepare("INSERT INTO sessions(hash,user_id,created_at,expires_at) VALUES(?,'owner','now','9999-01-01')")
-    .run(await sha256(session));
-  const env = { CONTROL_DB_URL: "https://control.invalid", TURSO_GROUP_TOKEN: "fixture" } as Env;
-  async function api(method: string, path: string, data?: object) {
-    const req = new Request(`https://app.invalid/api/money/${path}`, {
-      method,
-      headers: { Cookie: `wb_session=${session}`, "Content-Type": "application/json", "X-Requested-With": "briefing" },
-      ...(data ? { body: JSON.stringify(data) } : {}),
-    });
-    const res = await worker.fetch(req, env, {} as ExecutionContext);
-    assert.ok(res.ok, await res.clone().text());
-    return res.json();
-  }
-  async function rpc(name: string, args: object) {
-    const req = new Request("https://app.invalid/mcp", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-    });
-    const res = await worker.fetch(req, env, {} as ExecutionContext);
-    assert.equal(res.status, 200);
-    const { result } = await res.json();
-    assert.equal(result.isError, false, JSON.stringify(result.content));
-    return result.structuredContent;
-  }
+  const { api, rpc } = await moneyWorker(t, db, sql);
   const { account } = await api("POST", "accounts", { name: "Test wallet", type: "cash", opening_balance: 500 });
   const expense = { kind: "expense", account: account.name, amount: 25, merchant: "Lunch" };
   const rest = await api("POST", "transactions", expense);
@@ -1016,7 +909,7 @@ test("forward migration does not certify historical bill payments, even when the
       .run(bill);
     old
       .prepare(
-        "INSERT INTO money_transactions (id,kind,amount_minor,bill_id,occurred_on,budget_month,created_at,updated_at) VALUES (?,'expense',5000,?,'2026-11-12','2026-11','2026-11-12','2026-11-12')",
+        "INSERT INTO money_transactions (id,kind,amount_minor,bill_id,op_id,occurred_on,budget_month,created_at,updated_at) VALUES (?,'expense',5000,?,'membership-nov','2026-11-12','2026-11','2026-11-12','2026-11-12')",
       )
       .run(id, bill);
   });
@@ -1026,6 +919,10 @@ test("forward migration does not certify historical bill payments, even when the
     );
   const before = snapshot();
   assert.equal(before[2]?.length, 0);
+  await assert.rejects(payBill(db, settings, bill, { op_id: "membership-nov", expected_due_date: "2026-11-12" }), {
+    status: 409,
+    code: "unverified_money_effect",
+  });
   await assert.rejects(deleteTransaction(db, id), { status: 409, code: "unverified_money_effect" });
   assert.deepEqual(snapshot(), before);
   // An uncertified previous payment is not evidence for rewriting the parent's prior amounts.
