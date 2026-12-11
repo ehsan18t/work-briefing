@@ -213,11 +213,12 @@ export const api = {
       : call<{ bill: MoneyBillView }>("POST", "/api/money/bills", data),
   moneyDeleteBill: (id: string) => call<{ ok: true }>("DELETE", `/api/money/bills/${id}`),
   moneyPayBill: (id: string, data: Record<string, unknown> = {}) =>
-    call<{ bill: MoneyBillView; transaction_id: string | null; price_jump_pct: number | null }>(
-      "POST",
-      `/api/money/bills/${id}/pay`,
-      data,
-    ),
+    call<{
+      bill: MoneyBillView;
+      transaction_id: string | null;
+      price_jump_pct: number | null;
+      already_handled?: boolean;
+    }>("POST", `/api/money/bills/${id}/pay`, data),
   moneySnoozeBill: (id: string, days = 2) =>
     call<{ bill: MoneyBillView }>("POST", `/api/money/bills/${id}/snooze`, { days }),
   moneySavePlanned: (data: Record<string, unknown>, id?: string) =>

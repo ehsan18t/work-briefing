@@ -1,0 +1,66 @@
+# A credential-free local browser check. Never run this on pull_request_target, with secrets, or against a deployed app.
+name: Money web QA
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/money-web-qa.yml"
+      - "tests/browser/**"
+      - "web/**"
+      - "shared/**"
+      - "worker/src/money*.ts"
+      - "worker/test/money_fixture.ts"
+      - "migrations/workspace/*money*.sql"
+      - "package*.json"
+
+permissions:
+  contents: read
+
+jobs:
+  money-dialogs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the exact reviewed website
+        run: |
+          npm ci --strict-peer-deps --ignore-scripts
+          npm run gen
+          ./node_modules/.bin/vite build --config web/vite.config.ts
+      - name: Exercise Money dialogs in the runner's preinstalled Chrome
+        run: |
+          python -m venv "$RUNNER_TEMP/money-web-driver"
+          driver="$RUNNER_TEMP/money-web-driver/bin/python"
+          "$driver" -m pip install --only-binary=:all: playwright==1.62.0
+          "$driver" tests/browser/money_retry_browser.py \
+            --fixture tests/browser/money_server.ts \
+            --chrome "$(command -v google-chrome)" --out "$RUNNER_TEMP/money-web-evidence"
+      - name: Retain only synthetic test results and screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: money-web-qa-${{ github.event.pull_request.head.sha }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/money-web-evidence/evidence.json
+            ${{ runner.temp }}/money-web-evidence/failure.json
+            ${{ runner.temp }}/money-web-evidence/failure-last-visible-state.png
+            ${{ runner.temp }}/money-web-evidence/bill-before-stale-submit.png
+            ${{ runner.temp }}/money-web-evidence/bill-after-stale-receipt.png
+            ${{ runner.temp }}/money-web-evidence/bill-uncertain.png
+            ${{ runner.temp }}/money-web-evidence/bill-confirmed-retry.png
+            ${{ runner.temp }}/money-web-evidence/quick-before-first-submit.png
+            ${{ runner.temp }}/money-web-evidence/quick-uncertain.png
+            ${{ runner.temp }}/money-web-evidence/quick-after-confirmed-retry.png
+            ${{ runner.temp }}/money-web-evidence/old-log-hold-left-new-log-open.png
+            ${{ runner.temp }}/money-web-evidence/old-bill-holdlose-left-new-pay-open.png
