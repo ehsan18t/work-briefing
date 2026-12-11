@@ -46,7 +46,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname.startsWith("/api/")) {
       const target =
         req.method === "POST" &&
-        (url.pathname === "/api/money/transactions" || url.pathname === `/api/money/bills/${bill.id}/pay`);
+        (url.pathname === "/api/money/transactions" || url.pathname === `/api/money/bills/${bill.id}/pay` ||
+          url.pathname === `/api/money/accounts/${account.id}/reconcile`);
       const wire = target ? next : "pass";
       if (target) next = "pass";
       const chunks: Buffer[] = [];
@@ -130,6 +131,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           expected_due_date: cmd.date,
           op_id: crypto.randomUUID(),
         });
+        break;
+      case "receiveIncome":
+        result = await rpc("log_transaction", {kind: "income", account: account.id, amount_minor: 75, merchant: "Local refund share"});
         break;
       case "state":
         result = {

@@ -65,6 +65,95 @@ function useInvalidateMoney() {
   };
 }
 
+export function ReconcileAccountModal({
+  account,
+  onClose,
+  currency,
+  hidden,
+}: {
+  account: MoneyAccountView;
+  onClose: (checkLedger: boolean) => void;
+  currency: string;
+  hidden: boolean;
+}) {
+  const [actual, setActual] = useState<number | string>(hidden ? "" : account.balance_minor / 100);
+  const invalidate = useInvalidateMoney();
+  const posting = useMoneyPosting({
+    post: async (body) => {
+      const res = await api.moneyReconcileAccount(account.id, body);
+      const adjustment = res?.adjustment;
+      const verified =
+        res?.delta_minor === 0
+          ? adjustment === null
+          : Boolean(
+              adjustment?.id &&
+                adjustment.kind === "adjustment" &&
+                adjustment.account_id === account.id &&
+                adjustment.amount_minor === res?.delta_minor,
+            );
+      if (res?.account?.id !== account.id || !Number.isInteger(res.delta_minor) || !verified) {
+        throw new Error("The server did not return a reconciliation receipt.");
+      }
+      return res;
+    },
+    invalidate,
+    onClose,
+    onReceipt: (res) =>
+      notifications.show({
+        color: "teal",
+        message: res.adjustment
+          ? `Reconciled ${res.account.name} (adjustment ${fmtMoney(res.delta_minor, res.account.currency, hidden)}).`
+          : `Reconciliation confirmed for ${res.account.name}. No adjustment was needed.`,
+      }),
+    onError: (err) =>
+      notifications.show({
+        color: "red",
+        title: "Reconciliation not confirmed",
+        message: maskMoneyText(err.message, currency, hidden),
+      }),
+  });
+  return (
+    <Modal
+      opened
+      onClose={posting.close}
+      closeButtonProps={{ disabled: posting.pending }}
+      title={`Reconcile ${account.name}`}
+      size="sm"
+    >
+      <Stack gap="sm">
+        {posting.uncertain && (
+          <Alert color="orange">
+            This reconciliation may already be recorded. Retry it here with the same balance, or close and check the
+            ledger.
+          </Alert>
+        )}
+        <Text size="xs" c="dimmed">
+          Tracked balance when opened: {fmtMoney(account.balance_minor, currency, hidden)}
+        </Text>
+        <NumberInput
+          label={`Actual balance right now (${currency})`}
+          placeholder="Enter actual balance"
+          value={actual}
+          onChange={setActual}
+          disabled={posting.locked}
+        />
+        <Group justify="flex-end">
+          <Button variant="default" onClick={posting.close} disabled={posting.pending}>
+            {posting.uncertain ? "Close and check ledger" : "Cancel"}
+          </Button>
+          <Button
+            onClick={() => posting.submit({ actual_balance: Number(actual) })}
+            loading={posting.pending}
+            disabled={actual === "" || !Number.isFinite(Number(actual))}
+          >
+            {posting.uncertain ? "Retry reconciliation" : "Snap balance"}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 export function PayBillModal({
   bill,
   onClose,

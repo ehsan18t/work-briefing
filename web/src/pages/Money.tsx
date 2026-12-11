@@ -63,6 +63,7 @@ import {
   LogTransactionModal,
   maskMoneyText,
   PayBillModal,
+  ReconcileAccountModal,
   RecordIouModal,
   SaveAccountModal,
   SaveBillModal,
@@ -150,7 +151,6 @@ export function MoneyPage() {
   const [accOpen, setAccOpen] = useState(false);
   const [contribGoal, setContribGoal] = useState<MoneySavingsGoalView | null>(null);
   const [reconcileAcc, setReconcileAcc] = useState<MoneyAccountView | null>(null);
-  const [reconcileVal, setReconcileVal] = useState<number | string>("");
   const [payPlannedItem, setPayPlannedItem] = useState<MoneyPlannedExpenseView | null>(null);
   const [payPlannedAmt, setPayPlannedAmt] = useState<number | string>("");
   const [payPlannedAcc, setPayPlannedAcc] = useState<string | null>(null);
@@ -383,25 +383,6 @@ export function MoneyPage() {
       invalidate();
       notifications.show({ color: "gray", message: `Forgave remaining IOU with ${res.iou.person}.` });
       setForgiveIouItem(null);
-    },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
-  });
-
-  const reconcileMut = useMutation({
-    mutationFn: () => {
-      if (!reconcileAcc) throw new Error("No account");
-      if (reconcileVal === "" || !Number.isFinite(Number(reconcileVal))) {
-        throw new Error("Enter the actual balance.");
-      }
-      return api.moneyReconcileAccount(reconcileAcc.id, { actual_balance: Number(reconcileVal) });
-    },
-    onSuccess: (res) => {
-      invalidate();
-      notifications.show({
-        color: "teal",
-        message: `Reconciled ${res.account.name} (adjustment ${fmtMoney(res.delta_minor, res.account.currency, hidden)}).`,
-      });
-      setReconcileAcc(null);
     },
     onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
   });
@@ -1573,10 +1554,8 @@ export function MoneyPage() {
                           <ActionIcon
                             size="sm"
                             variant="light"
-                            onClick={() => {
-                              setReconcileAcc(a);
-                              setReconcileVal(hidden ? "" : a.balance_minor / 100);
-                            }}
+                            aria-label={`Reconcile ${a.name}`}
+                            onClick={() => setReconcileAcc(a)}
                           >
                             <IconScale size={14} />
                           </ActionIcon>
@@ -1747,37 +1726,18 @@ export function MoneyPage() {
         hidden={hidden}
       />
 
-      {/* Reconcile Modal */}
-      <Modal
-        opened={Boolean(reconcileAcc)}
-        onClose={() => setReconcileAcc(null)}
-        title={`Reconcile ${reconcileAcc?.name ?? ""}`}
-        size="sm"
-      >
-        <Stack gap="sm">
-          <Text size="xs" c="dimmed">
-            Current tracked balance: {reconcileAcc ? fmtMoney(reconcileAcc.balance_minor, cur, hidden) : ""}
-          </Text>
-          <NumberInput
-            label={`Actual balance right now (${cur})`}
-            placeholder="Enter actual balance"
-            value={reconcileVal}
-            onChange={setReconcileVal}
-          />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setReconcileAcc(null)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => reconcileMut.mutate()}
-              loading={reconcileMut.isPending}
-              disabled={reconcileVal === "" || !Number.isFinite(Number(reconcileVal))}
-            >
-              Snap balance
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+      {reconcileAcc && (
+        <ReconcileAccountModal
+          key={reconcileAcc.id}
+          account={reconcileAcc}
+          onClose={(checkLedger) => {
+            setReconcileAcc(null);
+            if (checkLedger && tab !== "transactions") setTab("transactions");
+          }}
+          currency={cur}
+          hidden={hidden}
+        />
+      )}
 
       {payBillItem && (
         <PayBillModal

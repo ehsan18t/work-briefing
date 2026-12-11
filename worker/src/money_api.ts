@@ -117,7 +117,7 @@ export async function handleMoneyApi(req: Request, ws: Db, url: URL): Promise<Re
   }
   const accRec = ACC_RECONCILE.exec(path);
   if (accRec?.[1] && method === "POST") {
-    const b = await body<{ actual_balance?: unknown; actual_balance_minor?: unknown; note?: unknown }>(req);
+    const b = await body<Parameters<typeof reconcileAccount>[3]>(req);
     return json(await reconcileAccount(ws, settings, accRec[1], b, "web"));
   }
 

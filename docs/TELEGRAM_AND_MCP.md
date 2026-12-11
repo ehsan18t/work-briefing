@@ -192,3 +192,9 @@ Use `complete_planned_expense` or REST `POST /api/money/planned/{id}/pay`. Give 
 For a plan estimated at 100, `{"amount": 30, "partial": true}` leaves 70 open. A later final payment with no amount posts the remaining 70. A final payment of 60 instead closes the plan at an actual total of 90. Reaching the estimate closes the plan even with `partial: true`. Finalization handles linked tasks and reminders normally, including recurring occurrences; partial progress leaves them alone.
 
 An older partial may already have zero remaining. Finalize it **without an amount** and without `partial: true`: the reply has `transaction_id: null` because no money was posted. Do not send a zero charge. Ordinary edits cannot set plan status or reduce an open partial’s estimate to/below what is already paid; use the dedicated payment or cancellation action.
+
+### Reconciling an account balance
+
+Use MCP `reconcile_account` or REST `POST /api/money/accounts/{id}/reconcile`. Send the actual balance you counted and a new `op_id`. Retry an uncertain response with the **same account, actual balance and key**. The reply gives the current account and the original adjustment (or `null` if the balance already matched). A retry does not offset later spending or income. If the original adjustment was edited or undone, check the ledger rather than submitting it again.
+
+A `409 balance_changed` means this count did not post: another write changed the account before it committed. Check the current balance before retrying. Unkeyed calls remain available, but cannot distinguish a lost response from a new count after later activity. The website holds the key for the open Reconcile dialog: retry there or close and check the ledger.

@@ -241,9 +241,11 @@ export function moneyAuditStatement(
   action: string,
   summary: string,
   at = now(),
+  onlyAfterInsert = false,
 ): Stmt {
+  const values = onlyAfterInsert ? "SELECT ?, ?, ?, ?, ?, ? WHERE changes() = 1" : "VALUES (?, ?, ?, ?, ?, ?)";
   return {
-    sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    sql: `INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) ${values}`,
     args: [entityType, entityId, actor, action, summary.slice(0, 300), at],
   };
 }
@@ -319,86 +321,59 @@ export async function addCategory(
 
 // ---- Accounts (Money Locations) ----
 
-export const ACCOUNT_DELTA_STMTS: readonly Stmt[] = [
-  {
-    sql: `SELECT account_id,
-            SUM(CASE
-              WHEN kind = 'expense' THEN -amount_minor
-              WHEN kind = 'income' THEN amount_minor
-              WHEN kind = 'refund' THEN amount_minor
-              WHEN kind = 'adjustment' THEN amount_minor
-              WHEN kind = 'transfer' THEN -(amount_minor + fee_minor)
-              ELSE 0
-            END) AS delta
-          FROM money_transactions
-          WHERE deleted_at IS NULL AND account_id IS NOT NULL
-          GROUP BY account_id`,
-  },
-  {
-    sql: `SELECT to_account_id AS account_id, SUM(amount_minor) AS incoming
-          FROM money_transactions
-          WHERE deleted_at IS NULL AND kind = 'transfer' AND to_account_id IS NOT NULL
-          GROUP BY to_account_id`,
-  },
-  {
-    sql: `SELECT account_id, SUM(amount_minor) AS earmarked
-          FROM money_savings_contributions
-          WHERE deleted_at IS NULL AND kind = 'earmark' AND account_id IS NOT NULL
-          GROUP BY account_id`,
-  },
-];
+// SQLite gives one SELECT a single read snapshot. Keep the *same* balance expression
+// for list/summary and the reconciliation write guard; transfers affect both ends here.
+const ACCOUNT_BALANCE = `a.opening_balance_minor
+  + COALESCE((SELECT SUM(CASE kind
+        WHEN 'expense' THEN -amount_minor
+        WHEN 'income' THEN amount_minor
+        WHEN 'refund' THEN amount_minor
+        WHEN 'adjustment' THEN amount_minor
+        WHEN 'transfer' THEN -(amount_minor + fee_minor)
+        ELSE 0 END)
+      FROM money_transactions WHERE deleted_at IS NULL AND account_id = a.id), 0)
+  + COALESCE((SELECT SUM(amount_minor) FROM money_transactions
+      WHERE deleted_at IS NULL AND kind = 'transfer' AND to_account_id = a.id), 0)`;
 
-export function buildAccountsFromRows(
-  accRows: Row[],
-  deltaRows: Row[],
-  incomingRows: Row[],
-  earmarkRows: Row[],
-): MoneyAccountView[] {
-  const deltas = new Map<string, number>();
-  for (const r of deltaRows) deltas.set(str(r.account_id), num(r.delta));
-  for (const r of incomingRows) {
-    const id = str(r.account_id);
-    deltas.set(id, (deltas.get(id) ?? 0) + num(r.incoming));
-  }
-  const earmarked = new Map<string, number>();
-  for (const r of earmarkRows) earmarked.set(str(r.account_id), Math.max(0, num(r.earmarked)));
+const ACCOUNT_PROJECTION = `SELECT a.*, ${ACCOUNT_BALANCE} AS balance_minor,
+    COALESCE(e.total, 0) AS earmarked_minor
+  FROM money_accounts a LEFT JOIN (
+    SELECT account_id, SUM(amount_minor) AS total FROM money_savings_contributions
+    WHERE deleted_at IS NULL AND kind = 'earmark' AND account_id IS NOT NULL GROUP BY account_id
+  ) e ON e.account_id = a.id`;
 
-  return accRows.map((r) => {
-    const id = str(r.id);
-    const opening = num(r.opening_balance_minor);
-    const balance = opening + (deltas.get(id) ?? 0);
-    const ear = earmarked.get(id) ?? 0;
-    return {
-      id,
-      name: str(r.name),
-      aliases: parseJsonStrings(r.aliases_json),
-      type: str(r.type) as MoneyAccountType,
-      currency: str(r.currency) || "BDT",
-      opening_balance_minor: opening,
-      balance_minor: balance,
-      earmarked_minor: ear,
-      available_minor: balance - ear,
-      credit_limit_minor: num(r.credit_limit_minor),
-      statement_day: r.statement_day === null || r.statement_day === undefined ? null : num(r.statement_day),
-      due_day: r.due_day === null || r.due_day === undefined ? null : num(r.due_day),
-      archived: num(r.archived) === 1,
-      revision: num(r.revision) || 1,
-      created_at: str(r.created_at),
-      updated_at: str(r.updated_at),
-    };
-  });
+export function accountListStatement(includeArchived: boolean): Stmt {
+  return {
+    sql: `${ACCOUNT_PROJECTION} ${includeArchived ? "" : "WHERE a.archived = 0"}
+          ORDER BY CASE a.type WHEN 'bank' THEN 1 WHEN 'mfs' THEN 2 WHEN 'cash' THEN 3 WHEN 'savings' THEN 4 WHEN 'dps_fdr' THEN 5 ELSE 6 END, a.name ASC`,
+  };
 }
 
-/** Loads all accounts with live balances and earmarks in ONE Turso HTTP subrequest. */
+export function accountView(r: Row): MoneyAccountView {
+  const balance = num(r.balance_minor);
+  const earmarked = Math.max(0, num(r.earmarked_minor));
+  return {
+    id: str(r.id),
+    name: str(r.name),
+    aliases: parseJsonStrings(r.aliases_json),
+    type: str(r.type) as MoneyAccountType,
+    currency: str(r.currency) || "BDT",
+    opening_balance_minor: num(r.opening_balance_minor),
+    balance_minor: balance,
+    earmarked_minor: earmarked,
+    available_minor: balance - earmarked,
+    credit_limit_minor: num(r.credit_limit_minor),
+    statement_day: r.statement_day === null || r.statement_day === undefined ? null : num(r.statement_day),
+    due_day: r.due_day === null || r.due_day === undefined ? null : num(r.due_day),
+    archived: num(r.archived) === 1,
+    revision: num(r.revision) || 1,
+    created_at: str(r.created_at),
+    updated_at: str(r.updated_at),
+  };
+}
+
 export async function listAccounts(ws: Db, opts?: { includeArchived?: boolean }): Promise<MoneyAccountView[]> {
-  const [accRows = [], deltaRows = [], incomingRows = [], earmarkRows = []] = await ws.many([
-    {
-      sql: `SELECT * FROM money_accounts ${opts?.includeArchived ? "" : "WHERE archived = 0"}
-            ORDER BY CASE type WHEN 'bank' THEN 1 WHEN 'mfs' THEN 2 WHEN 'cash' THEN 3 WHEN 'savings' THEN 4 WHEN 'dps_fdr' THEN 5 ELSE 6 END, name ASC`,
-    },
-    ...ACCOUNT_DELTA_STMTS,
-  ]);
-  return buildAccountsFromRows(accRows, deltaRows, incomingRows, earmarkRows);
+  return (await ws.all(accountListStatement(opts?.includeArchived === true).sql)).map(accountView);
 }
 
 export function computeLocations(
@@ -624,41 +599,147 @@ export async function archiveAccount(ws: Db, id: string, archived: boolean, acto
   return found;
 }
 
+type ReconcileResult = { account: MoneyAccountView; adjustment: MoneyTransactionView | null; delta_minor: number };
+
+// A key owns either a posting or an entry in the existing workspace-wide Money operation
+// registry, never both. A zero-delta reconciliation also needs a receipt: a later expense
+// must not turn the retry of an acknowledged no-op into a new adjustment.
+function reconcileReceiptPrefix(accountId: string, target: number): string {
+  return `reconcile:${accountId}:${target}:`;
+}
+
+async function priorReconciliation(
+  ws: Db,
+  opId: string | null,
+  accountId: string,
+  target: number,
+): Promise<ReconcileResult | null> {
+  if (!opId) return null;
+  const prior = await ws.one(
+    `SELECT (SELECT value FROM money_meta WHERE key = ?) AS receipt,
+            (SELECT id FROM money_transactions WHERE op_id = ?) AS posting`,
+    [cashlessMoneyKey(opId), opId],
+  );
+  const value = str(prior?.receipt);
+  const prefix = reconcileReceiptPrefix(accountId, target);
+  if (prior?.posting || (value && !value.startsWith(prefix))) {
+    throw new HttpError(409, "operation_conflict", "This operation key already belongs to a different Money action.");
+  }
+  if (!value) return null;
+  // The initial account lookup may predate the winning commit. Return a coherent
+  // current account projection, not the stale preflight account or a fabricated target.
+  const current = await ws.one(`${ACCOUNT_PROJECTION} WHERE a.id = ?`, [accountId]);
+  if (!current) throw unverifiedEffect(accountId);
+  const account = accountView(current);
+  const id = value.slice(prefix.length);
+  if (!id) return { account, adjustment: null, delta_minor: 0 };
+  // Don't repost or claim an old adjustment is still in effect if it was edited or undone.
+  const row = await ws.one(
+    "SELECT * FROM money_transactions WHERE id = ? AND kind = 'adjustment' AND account_id = ? AND deleted_at IS NULL AND revision = 1",
+    [id, account.id],
+  );
+  if (!row) throw unverifiedEffect(id);
+  return {
+    account,
+    adjustment: txView(row, new Map([[account.id, account.name]])),
+    delta_minor: num(row.amount_minor),
+  };
+}
+
 export async function reconcileAccount(
   ws: Db,
   settings: Settings,
   accountRef: string,
-  actualInput: { actual_balance_minor?: unknown; actual_balance?: unknown; note?: unknown },
+  actualInput: { actual_balance_minor?: unknown; actual_balance?: unknown; note?: unknown; op_id?: unknown },
   actor = "web",
-): Promise<{ account: MoneyAccountView; adjustment: MoneyTransactionView | null; delta_minor: number }> {
-  const accounts = await listAccounts(ws);
-  const acc = resolveAccountFromList(accounts, accountRef);
-  if (!acc) throw new HttpError(404, "not_found", `Active account '${accountRef}' was not found.`);
-  const actualMinor = parseMinor(actualInput.actual_balance_minor, actualInput.actual_balance, "actual_balance", {
+): Promise<ReconcileResult> {
+  const actual = parseMinor(actualInput.actual_balance_minor, actualInput.actual_balance, "actual_balance", {
     allowZero: true,
     allowNegative: true,
   });
-  const delta = actualMinor - acc.balance_minor;
-  if (delta === 0) return { account: acc, adjustment: null, delta_minor: 0 };
+  const opId = moneyOpId(actualInput.op_id);
+  const accounts = await listAccounts(ws, { includeArchived: true });
+  const acc =
+    resolveAccountFromList(accounts, accountRef) ??
+    resolveAccountFromList(accounts, accountRef, { allowArchived: true });
+  const notFound = () => new HttpError(404, "not_found", `Active account '${accountRef}' was not found.`);
+  if (!acc) throw notFound();
+  const prior = await priorReconciliation(ws, opId, acc.id, actual);
+  if (prior) return prior;
+  if (acc.archived) throw notFound();
+  const delta = actual - acc.balance_minor;
+  if (!delta && !opId) return { account: acc, adjustment: null, delta_minor: 0 };
 
-  const note =
-    checkText(actualInput.note, "note", 300) ||
-    `Balance reconciliation (${formatMinor(acc.balance_minor, acc.currency)} -> ${formatMinor(actualMinor, acc.currency)})`;
-  const tx = await logTransaction(
-    ws,
-    settings,
+  const guards: Stmt[] = [
     {
-      kind: "adjustment",
-      amount_minor: delta,
-      account_id: acc.id,
-      category: "Reconciliation",
-      merchant: acc.name,
-      note,
+      sql: `EXISTS (SELECT 1 FROM money_accounts a WHERE a.id = ? AND a.archived = 0 AND a.revision = ? AND (${ACCOUNT_BALANCE}) = ?)`,
+      args: [acc.id, acc.revision, acc.balance_minor],
     },
-    actor,
-  );
-  const refreshed = (await listAccounts(ws)).find((a) => a.id === acc.id) ?? acc;
-  return { account: refreshed, adjustment: tx.transaction, delta_minor: delta };
+  ];
+  if (opId) guards.push(unusedMoneyOperation(opId));
+  const condition = guards.map((g) => `(${g.sql})`).join(" AND ");
+  const conditionArgs = guards.flatMap((g) => g.args ?? []);
+  const writes: Stmt[] = [];
+  let id = "";
+  if (delta) {
+    parseMinor(delta, undefined, "amount", { allowNegative: true }); // Same per-posting bounds as manual adjustments.
+    const note =
+      checkText(actualInput.note, "note", 300) ||
+      `Balance reconciliation (${formatMinor(acc.balance_minor, acc.currency)} -> ${formatMinor(actual, acc.currency)})`;
+    const day = todayInTz(settings.user.timezone || "UTC");
+    const at = now();
+    const currency = (settings.money?.currency || "BDT").toUpperCase();
+    id = await nextMoneyId(ws, "TX", "money_transactions", 4);
+    writes.push(
+      {
+        sql: `INSERT INTO money_transactions
+              (id, kind, amount_minor, currency, account_id, category, merchant, note, occurred_on, budget_month, posting_scope, created_at, updated_at)
+              SELECT ?, 'adjustment', ?, ?, ?, 'Reconciliation', ?, ?, ?, ?, 'ledger', ?, ?
+              WHERE ${condition} RETURNING *`,
+        args: [id, delta, currency, acc.id, acc.name, note, day, monthOf(day), at, at, ...conditionArgs],
+      },
+      moneyAuditStatement(
+        "transaction",
+        id,
+        actor,
+        "create",
+        `adjustment ${formatMinor(delta, currency)} (Reconciliation) [${acc.name}]`,
+        at,
+        true,
+      ),
+    );
+  }
+  if (opId) {
+    writes.push({
+      // With an adjustment, the preceding audit inserted exactly one row iff the
+      // guarded posting succeeded. With no adjustment the key itself is the first write.
+      sql: `INSERT INTO money_meta (key, value) SELECT ?, ? WHERE ${id ? "changes() = 1" : condition} RETURNING key`,
+      args: [cashlessMoneyKey(opId), reconcileReceiptPrefix(acc.id, actual) + id, ...(id ? [] : conditionArgs)],
+    });
+  }
+  writes.push({ sql: `${ACCOUNT_PROJECTION} WHERE a.id = ?`, args: [acc.id] });
+
+  // BEGIN IMMEDIATE serializes the financial condition and all subsequent effects. Empty
+  // RETURNING means the predicate was false; a real database error rolls back and throws.
+  // No later balance read (including a change followed by its opposite) diagnoses the outcome.
+  const results = await ws.tx(writes);
+  const row = results.at(-1)?.[0];
+  if (!row || !results[0]) throw new DbError("Missing reconciliation result");
+  const account = accountView(row);
+  const claimed = results[0][0];
+  if (!claimed) {
+    const winner = await priorReconciliation(ws, opId, acc.id, actual);
+    if (winner) return winner;
+    if (!opId && !account.archived && account.balance_minor === actual) {
+      return { account, adjustment: null, delta_minor: 0 };
+    }
+    throw new HttpError(409, "balance_changed", "The account changed. Check its current balance and retry.");
+  }
+  return {
+    account,
+    adjustment: id ? txView(claimed, new Map([[acc.id, acc.name]])) : null,
+    delta_minor: delta,
+  };
 }
 
 // ---- Transactions ----
@@ -747,7 +828,7 @@ export function moneyOpId(value: unknown): string | null {
 }
 
 // Keep the original storage prefix so existing covered-plan receipts retain their keys.
-// Values identify a covered plan, or a tagged pre-existing IOU / virtual savings contribution.
+// Values identify a covered plan or a tagged IOU, virtual savings contribution, or reconciliation.
 export function cashlessMoneyKey(opId: string): string {
   return `plan-finalization:${opId}`;
 }

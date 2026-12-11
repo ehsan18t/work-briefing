@@ -114,6 +114,7 @@ export const MONEY_TOOLS = [
       properties: {
         account: { type: "string", description: "Account ID, name, alias, or type (e.g. 'Cash', 'bKash', 'ACC-001')." },
         actual_balance: { type: "number", description: "Current actual balance in major units." },
+        op_id: { type: "string", description: "Reuse this key to retry the same account and actual balance." },
         note: { type: "string" },
       },
       required: ["account", "actual_balance"],
