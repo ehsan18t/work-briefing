@@ -10,7 +10,6 @@ import {
   assignTransactionAccounts,
   deleteTransaction,
   formatMinor,
-  type LogTransactionInput,
   listAccounts,
   logTransaction,
   monthOf,
@@ -283,9 +282,7 @@ export async function executeMoneyIntent(
   switch (action) {
     case "money_log": {
       const rawItems = Array.isArray(intent.items) && intent.items.length > 0 ? intent.items : [intent];
-      const items = rawItems
-        .slice(0, 10)
-        .filter((x): x is LogTransactionInput => Boolean(x) && typeof x === "object" && !Array.isArray(x));
+      const items = rawItems.slice(0, 10).filter((x) => Boolean(x) && typeof x === "object" && !Array.isArray(x));
       if (items.length === 0) return { html: "Could not find any transaction details to log." };
       const preloadedAccounts = await listAccounts(ws, { includeArchived: true });
       const logged: { id: string; summary: string; category?: string }[] = [];

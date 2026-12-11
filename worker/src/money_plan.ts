@@ -35,8 +35,8 @@ import {
   isValidYearMonth,
   LIQUID_ACCOUNT_TYPES,
   listAccounts,
+  logDomainTransaction,
   logMoneyAudit,
-  logTransaction,
   monthOf,
   newGroupId,
   nextMoneyId,
@@ -47,6 +47,7 @@ import {
   SAVINGS_ACCOUNT_TYPES,
   todayInTz,
 } from "./money.ts";
+import { commitParentEffect, requireCompletedLink, unverifiedEffect } from "./money_receipts.ts";
 import { addCalendarDays, addReminder, completeReminder, localDateTimeToUtcIso } from "./reminders.ts";
 import { addTask, setStatus } from "./tasks.ts";
 import { now } from "./users.ts";
@@ -541,7 +542,7 @@ export async function payBill(
     );
   }
 
-  const txRes = await logTransaction(
+  const txRes = await logDomainTransaction(
     ws,
     settings,
     {
@@ -553,9 +554,9 @@ export async function payBill(
       merchant: str(row.name),
       note: checkText(input?.note, "note", 300) || `Bill payment: ${str(row.name)}`,
       occurred_on: input?.occurred_on,
-      bill_id: id,
       op_id: input?.op_id,
     },
+    { operation: "bill_payment", target: id },
     actor,
   );
   // Idempotent op_id replay: do not advance next_due_date a second time!
@@ -574,13 +575,13 @@ export async function payBill(
       : null;
 
   const nextExpected = str(row.amount_kind) === "variable" ? amountMinor : num(row.expected_amount_minor);
-  await ws.run(
-    `UPDATE money_bills
+  await commitParentEffect(ws, txRes.transaction.id, "bill_payment", id, amountMinor, {
+    sql: `UPDATE money_bills
      SET prev_paid_amount_minor = ?, last_paid_amount_minor = ?, expected_amount_minor = ?,
          next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ?
      WHERE id = ?`,
-    [prevPaidRow, amountMinor, nextExpected, nextDue, nextSoft, at, id],
-  );
+    args: [prevPaidRow, amountMinor, nextExpected, nextDue, nextSoft, at, id],
+  });
   await logMoneyAudit(
     ws,
     "bill",
@@ -1028,6 +1029,7 @@ export async function completePlannedExpense(
       [opId, id],
     );
     if (existingTx) {
+      await requireCompletedLink(ws, str(existingTx.id), { operation: "plan_payment", target: id });
       return {
         planned: plannedView(row, names),
         transaction_id: str(existingTx.id),
@@ -1058,7 +1060,7 @@ export async function completePlannedExpense(
         ? String(input.account ?? "").trim()
         : String(row.account_id ?? "").trim();
 
-  const txRes = await logTransaction(
+  const txRes = await logDomainTransaction(
     ws,
     settings,
     {
@@ -1070,9 +1072,9 @@ export async function completePlannedExpense(
       note: checkText(input?.note, "note", 300) || str(row.notes) || `Planned expense: ${str(row.title)}`,
       tags: parseJsonStrings(row.tags_json),
       occurred_on: input?.occurred_on,
-      planned_expense_id: id,
       op_id: input?.op_id,
     },
+    { operation: "plan_payment", target: id },
     actor,
     accounts,
   );
@@ -1089,12 +1091,12 @@ export async function completePlannedExpense(
   const nextPaid = prevPaid + payMinor;
   const nextStatus: MoneyPlannedStatus = isPartial ? "partial" : "paid";
   const at = now();
-  await ws.run(
-    `UPDATE money_planned_expenses
+  await commitParentEffect(ws, txRes.transaction.id, "plan_payment", id, payMinor, {
+    sql: `UPDATE money_planned_expenses
      SET paid_minor = ?, actual_minor = ?, status = ?, revision = revision + 1, updated_at = ?
      WHERE id = ?`,
-    [nextPaid, nextPaid, nextStatus, at, id],
-  );
+    args: [nextPaid, nextPaid, nextStatus, at, id],
+  });
 
   let closedTaskId: string | null = null;
   if (nextStatus === "paid") {
@@ -1349,7 +1351,7 @@ export async function recordIou(
   let accountId: string | null = null;
   if (!isPreexisting) {
     const accRef = String(input.account_id ?? input.account ?? "").trim();
-    const txRes = await logTransaction(
+    const txRes = await logDomainTransaction(
       ws,
       settings,
       {
@@ -1360,25 +1362,31 @@ export async function recordIou(
         merchant: person,
         note: note || (direction === "owed_to_me" ? `Lent to ${person}` : `Borrowed from ${person}`),
         occurred_on: input.occurred_on,
-        iou_id: id,
         op_id: input.op_id,
       },
+      { operation: "iou_origin", target: id },
       actor,
     );
     // Idempotent op_id replay: return the existing IOU linked to this tx instead of creating a duplicate!
     if (txRes.deduped) {
-      const existingIou = await ws.one("SELECT * FROM money_ious WHERE source_tx_id = ?", [txRes.transaction.id]);
-      if (existingIou) return { iou: iouView(existingIou), transaction_id: txRes.transaction.id };
+      const existingIou = await ws.one("SELECT * FROM money_ious WHERE id = ? AND source_tx_id = ?", [
+        txRes.transaction.iou_id,
+        txRes.transaction.id,
+      ]);
+      if (existingIou) {
+        return { iou: iouView(existingIou), transaction_id: txRes.transaction.id };
+      }
+      throw unverifiedEffect(txRes.transaction.id);
     }
     sourceTxId = txRes.transaction.id;
     accountId = txRes.transaction.account_id;
   }
 
-  await ws.run(
-    `INSERT INTO money_ious
+  const insert: Stmt = {
+    sql: `INSERT INTO money_ious
        (id, person, direction, principal_minor, remaining_minor, currency, is_preexisting, account_id, source_tx_id, due_date, status, note, revision, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 1, ?, ?)`,
-    [
+    args: [
       id,
       person,
       direction,
@@ -1393,7 +1401,9 @@ export async function recordIou(
       at,
       at,
     ],
-  );
+  };
+  if (sourceTxId) await commitParentEffect(ws, sourceTxId, "iou_origin", id, amountMinor, insert);
+  else await ws.run(insert.sql, insert.args);
   await logMoneyAudit(
     ws,
     "iou",
@@ -1431,7 +1441,15 @@ export async function settleIou(
     );
     if (existingTx?.iou_id) {
       const iouRow = await ws.one("SELECT * FROM money_ious WHERE id = ?", [str(existingTx.iou_id)]);
-      if (iouRow) return { iou: iouView(iouRow), transaction_id: str(existingTx.id) };
+      await requireCompletedLink(ws, str(existingTx.id), {
+        operation: "iou_repayment",
+        target: str(existingTx.iou_id),
+      });
+      const ref = idOrPerson.trim().toLowerCase();
+      if (iouRow && [str(iouRow.id).toLowerCase(), str(iouRow.person).toLowerCase()].includes(ref)) {
+        return { iou: iouView(iouRow), transaction_id: str(existingTx.id) };
+      }
+      throw unverifiedEffect(str(existingTx.id));
     }
   }
 
@@ -1497,7 +1515,7 @@ export async function settleIou(
     );
   }
 
-  const txRes = await logTransaction(
+  const txRes = await logDomainTransaction(
     ws,
     settings,
     {
@@ -1510,9 +1528,9 @@ export async function settleIou(
         checkText(input?.note, "note", 300) ||
         (direction === "owed_to_me" ? `Repayment from ${str(row.person)}` : `Repaid ${str(row.person)}`),
       occurred_on: input?.occurred_on,
-      iou_id: id,
       op_id: input?.op_id,
     },
+    { operation: "iou_repayment", target: id },
     actor,
   );
   // Idempotent op_id replay: do not subtract remaining_minor twice!
@@ -1522,10 +1540,10 @@ export async function settleIou(
 
   const nextRemaining = remaining - settleMinor;
   const nextStatus: MoneyIouStatus = nextRemaining === 0 ? "settled" : "partial";
-  await ws.run(
-    "UPDATE money_ious SET remaining_minor = ?, status = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-    [nextRemaining, nextStatus, at, id],
-  );
+  await commitParentEffect(ws, txRes.transaction.id, "iou_repayment", id, settleMinor, {
+    sql: "UPDATE money_ious SET remaining_minor = ?, status = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+    args: [nextRemaining, nextStatus, at, id],
+  });
   await logMoneyAudit(
     ws,
     "iou",
@@ -1857,7 +1875,7 @@ export async function contributeToSavingsGoal(
       );
     }
 
-    const txRes = await logTransaction(
+    const txRes = await logDomainTransaction(
       ws,
       settings,
       {
@@ -1868,18 +1886,22 @@ export async function contributeToSavingsGoal(
         category: "Savings",
         merchant: goal.name,
         note: note || `Saved toward ${goal.name}`,
-        goal_id: goal.id,
         budget_month: month,
         op_id: input.op_id,
       },
+      { operation: "savings_transfer", target: goal.id },
       actor,
     );
-    const scRow = await ws.one("SELECT id FROM money_savings_contributions WHERE tx_id = ? LIMIT 1", [
-      txRes.transaction.id,
-    ]);
+    const scRow = await ws.one(
+      `SELECT c.id FROM money_domain_receipts r JOIN money_savings_contributions c
+       ON c.id = r.detail_id AND c.tx_id = r.tx_id AND c.goal_id = r.target_id
+       WHERE r.operation = 'savings_transfer' AND r.tx_id = ? AND r.target_id = ? AND c.deleted_at IS NULL`,
+      [txRes.transaction.id, goal.id],
+    );
+    if (!scRow) throw unverifiedEffect(txRes.transaction.id);
     const refreshed =
       (await listSavingsGoals(ws, settings, { includeArchived: true })).find((g) => g.id === goal.id) ?? goal;
-    return { goal: refreshed, contribution_id: str(scRow?.id), transaction_id: txRes.transaction.id };
+    return { goal: refreshed, contribution_id: str(scRow.id), transaction_id: txRes.transaction.id };
   }
 
   // Virtual earmark inside an active liquid account (or general pool if account omitted)
