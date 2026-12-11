@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 import yaml
 
-from core import localtime, meeting_progress
+from core import jira_identity, localtime, meeting_progress
 from core.meeting_progress import WorkKey
 from core.db import WorkspaceDB
 
@@ -17,12 +17,11 @@ DM_SESSION_GAP = timedelta(hours=4)
 
 _PR_URL_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", re.IGNORECASE)
 _PR_QUALIFIED_RE = re.compile(r"(?<![\w./-])([\w.-]+/[\w.-]+)#(\d+)\b")
-_JIRA_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d+)\b")
 
 
 def find_refs(text: str) -> set[str]:
     refs = {f"{r}#{n}".lower() for r, n in _PR_URL_RE.findall(text) + _PR_QUALIFIED_RE.findall(text)}
-    return refs | set(_JIRA_RE.findall(text))
+    return refs | set(jira_identity.mentioned(text))
 
 
 def estimate_tokens(text: str) -> int:

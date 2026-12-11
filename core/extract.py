@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 from connectors.chat import load_chat_users, resolve_chat_project
-from core import about, localtime, meeting_progress
+from core import about, jira_identity, localtime, meeting_progress
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.groups import (OUTPUT_TOKENS_PER_ITEM, Chunk, Group, Item, context_before, find_refs,
                          meeting_items, next_chunk, without_keys)
@@ -196,7 +196,7 @@ def build_prompt(
 
     # Only scan new messages (not read-only context) so old digests do not bloat `about`.
     texts = [f"{b.get('subject', '')} {m['text']}" for b in blocks for m in b["messages"]]
-    known = about.About(db).block(texts, about_tokens) if about_tokens else []
+    known = about.About(db, config).block(texts, about_tokens) if about_tokens else []
     user = config.get("user", {})
     history = int(config["storage"].get("completed_history_days", 30))
     with db.connect() as conn:
@@ -387,7 +387,7 @@ def _transcript_prose(raw_yaml: str) -> str:
     return " ".join(parts)
 
 
-def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str]) -> str:
+def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str], *, normalized: bool = True) -> str:
     names = Names(db, config)
     out = []
     for src in sources:
@@ -397,7 +397,8 @@ def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str]) -
         else:
             p = db.get_raw_item_payload(src) or {}
             out.append(" ".join(str(p.get(k) or "") for k in ("text", "subject", "body")))
-    return _normal(names.text(" ".join(out)))
+    text = names.text(" ".join(out))
+    return _normal(text) if normalized else text
 
 
 _NOW_RE = re.compile(r"(?<!got )(?<!received )\b(today|tonight|asap|eod)\b", re.IGNORECASE)
@@ -439,7 +440,7 @@ def _asked_by_me(db: WorkspaceDB, names: Names, sources: list[str]) -> bool:
 
 
 def _same_work(
-    db: WorkspaceDB, config: dict[str, Any], task: dict[str, Any], sources: list[str]
+    db: WorkspaceDB, config: dict[str, Any], task: dict[str, Any], sources: list[str], issues: jira_identity.Issues,
 ) -> bool:
     def places(keys: list[str]) -> set[str]:
         with db.connect() as conn:
@@ -451,9 +452,19 @@ def _same_work(
         # A direct message has no threads: a follow-up there rarely repeats the subject.
         return found | {r["container"] for r in rows if r and "DIRECT_MESSAGE" in (r["container"] or "")}
 
+    source_text = _source_texts(db, config, sources, normalized=False)
+    if (sid := task.get("source_id") or "").startswith("jira:"):
+        key = sid.rsplit("/", 1)[-1].removeprefix("jira:")
+        if key in jira_identity.unsupported_keys([source_text]):
+            return False
+        refs = [r for r in jira_identity.mentioned(source_text) if r.rsplit("/", 1)[-1] == key]
+        if refs:
+            return all((row := issues.row(r)) is not None and row["source_key"] == sid for r in refs)
+        if issues.ambiguous_key(key):
+            return False
     if places(task["sources"]) & places(sources):
         return True
-    text = _source_texts(db, config, sources)
+    text = _normal(source_text)
     if any(_normal(r) in text for r in task["refs"]):
         return True
     words = {w for w in _normal(task["title"]).split() if len(w) >= 4}
@@ -476,9 +487,11 @@ def check(
     data: dict[str, Any],
     aliases: dict[str, str],
     needs: set[str] = frozenset(),
+    *, issues: jira_identity.Issues | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
     """(entries that passed, errors). Each entry gets its source keys in `sources`."""
     errors: list[str] = []
+    issues = issues or jira_identity.Issues(db, config)
     good: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
     tasks = {t["id"]: t for t in db.get_tasks()}
     with db.connect() as conn:
@@ -547,7 +560,7 @@ def check(
                 problem = (
                     "I am the one asking there, so it is not my task. Use waiting_on_others, or ignore it."
                 )
-            elif section == "updates" and not _same_work(db, config, tasks[entry["id"]], entry["sources"]):
+            elif section == "updates" and not _same_work(db, config, tasks[entry["id"]], entry["sources"], issues):
                 problem = (
                     f"the evidence does not name {entry['id']}'s work. If it asks something of me, "
                     "it is a new task of its own."
@@ -575,7 +588,13 @@ def check(
             if not entry.get("due"):
                 entry["due_quote"] = ""
             refs = entry.get("refs") if isinstance(entry.get("refs"), list) else []
-            entry["refs"] = sorted(find_refs(" ".join(str(r) for r in refs)))
+            found = find_refs(" ".join(str(r) for r in refs))
+            if any("#" not in r for r in found):
+                found = jira_identity.bind(found, [str(entry.get("title") or "")])
+                messages = [s for s in entry["sources"] if not s.startswith("transcript:")]
+                body = _source_texts(db, config, messages, normalized=False)
+                found = jira_identity.bind(found, [body]) - jira_identity.unsupported_keys([str(entry.get("title") or ""), body])
+            entry["refs"] = sorted(found)
             good[section].append(entry)
             used.update(known)
 
@@ -596,7 +615,7 @@ def check(
             errors.append(f"ignored.{reason}: unknown aliases {unknown[:10]}.")
         bulk.update(a for a in listed if a in aliases)
     work_tasks = {tid: t for tid, t in tasks.items() if (t.get("scope") or "work") != "personal"}
-    dismissed, proof_aliases = _check_dismissed(db, data.get("dismissed"), aliases, work_tasks, errors)
+    dismissed, proof_aliases = _check_dismissed(db, data.get("dismissed"), aliases, work_tasks, errors, config, issues)
     blocked = (needs & bulk) - used - dismissed
     for a in sorted(blocked, key=lambda a: (a[0], int(a[1:]))):
         errors.append(
@@ -616,25 +635,39 @@ DISMISS_REASONS = ("done", "past_event", "superseded", "not_mine", "no_ask", "tr
 
 
 def _check_dismissed(
-    db: WorkspaceDB, entries: Any, aliases: dict[str, str], tasks: dict[str, Any], errors: list[str]
+    db: WorkspaceDB, entries: Any, aliases: dict[str, str], tasks: dict[str, Any], errors: list[str],
+    config: dict[str, Any] | None = None, issues: jira_identity.Issues | None = None,
 ) -> tuple[set[str], set[str]]:
     out: set[str] = set()
     proofs: set[str] = set()
     if not isinstance(entries or [], list):
         errors.append("dismissed must be a list.")
         return out, proofs
-    items = {r["source_key"].split(":", 1)[1].lower(): r["payload"] for r in db.get_raw_items("jira", "github")}
-    known = set(items)
-    # Code opens tasks only for my tickets: someone else's tracks nothing of mine.
-    tracked = {ref for ref, p in items.items() if "key" not in p or p.get("mine")}
-    tracked |= {r.lower() for t in tasks.values() if t["source_id"] for r in t["refs"]}
+    issues = issues or jira_identity.Issues(db, config or {})
+    prs = {r["source_key"].split(":", 1)[1].lower() for r in db.get_raw_items("github")}
+    known = prs | set(issues.rows)
+    # Code opens tasks only for my tickets. An old task's bare ref is not independent
+    # evidence that a particular site owns it. PRs may also be tracked via notification mail.
+    tracked = prs | {ref for ref, row in issues.rows.items() if row["payload"].get("mine")}
+    tracked.update(r.lower() for t in tasks.values() if t["source_id"] for r in t["refs"] if "#" in r)
     for n, e in enumerate(entries or [], start=1):
         where = f"dismissed[{n}]"
         if not isinstance(e, dict) or e.get("a") not in aliases:
             errors.append(f"{where}: unknown alias.")
             continue
         proof = str(e.get("proof") or "").strip()
-        refs = {r.lower() for r in find_refs(proof)}
+        named = find_refs(proof)
+        if any("#" not in r for r in named):
+            # A link in the actual ask disambiguates its key, not a proof link
+            # to a different site with the same ticket number.
+            source_text = _source_texts(db, config or {}, [aliases[e["a"]]], normalized=False)
+            explicit = {r for r in jira_identity.mentioned(source_text) if "://" in r}
+            unsupported = jira_identity.unsupported_keys([source_text])
+            named = {r for r in named if r.rsplit("/", 1)[-1] not in unsupported}
+            named = {r for r in named if "#" in r or
+                     all(r.rsplit("/", 1)[-1] != x.rsplit("/", 1)[-1] or issues.resolve(r) == issues.resolve(x)
+                         for x in explicit)}
+        refs = {r.lower() if "#" in r else issues.resolve(r) for r in named}
         shown = proof in aliases or proof in tasks or proof == "context" or bool(refs & known)
         if e.get("why") not in DISMISS_REASONS:
             errors.append(f"{where}: why must be one of {DISMISS_REASONS}.")
@@ -735,7 +768,7 @@ def _source_time(db: WorkspaceDB, source: str) -> str:
 
 
 def _merge_target(
-    entry: dict[str, Any], tasks: list[dict[str, Any]], linked: dict[str, list[str]], taken: set[str]
+    entry: dict[str, Any], tasks: list[dict[str, Any]], linked: dict[str, list[str]], taken: set[str], *, match_refs: bool,
 ) -> dict[str, Any] | None:
     """An open task this ask repeats. One source can hold several asks, so each is used once."""
     # A meeting doc grows: sharing it says nothing about being the same ask.
@@ -748,7 +781,7 @@ def _merge_target(
             continue
         same_title = _normal(t["title"]) == _normal(str(entry["title"]))
         same_refs = (
-            refs
+            match_refs and refs
             and entry["kind"] in ("review", "qa")
             and refs == {r if "#" not in r else r.lower() for r in t["refs"]}
         )
@@ -767,7 +800,8 @@ def apply(
     row = _batch(db, batch_id)
     aliases = json.loads(row["aliases_json"])
     versions = json.loads(row["versions_json"])
-    good, errors = check(db, config, data, aliases, set(json.loads(row["needs_json"])))
+    issues = jira_identity.Issues(db, config)
+    good, errors = check(db, config, data, aliases, set(json.loads(row["needs_json"])), issues=issues)
     if errors and not salvage:
         raise PatchError("\n".join(errors))
 
@@ -789,10 +823,11 @@ def apply(
     taken: set[str] = set()
     by_refs: dict[tuple[str, str], dict[str, Any]] = {}
     for entry in good["new_tasks"]:
-        target = _merge_target(entry, tasks, linked, taken)
+        match_refs = not any("://" not in r and "#" not in r and issues.ambiguous_key(r) for r in entry["refs"])
+        target = _merge_target(entry, tasks, linked, taken, match_refs=match_refs)
         if target is not None:
             taken.add(target["id"])
-        elif entry["refs"] and entry["kind"] in ("review", "qa"):
+        elif match_refs and entry["refs"] and entry["kind"] in ("review", "qa"):
             twin = by_refs.setdefault((entry["kind"], "|".join(entry["refs"])), entry)
             if twin is not entry:
                 twin["sources"] = list(dict.fromkeys(twin["sources"] + entry["sources"]))

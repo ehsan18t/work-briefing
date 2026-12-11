@@ -56,7 +56,7 @@ As agreed: `models` hold provider, ID, thinking, limits and chunk budgets. `prof
 
 | Source ID | Created when | Closed when |
 | :--- | :--- | :--- |
-| `jira:KEY` | Assigned to me and not Done | Done, or no longer mine |
+| `jira:<site browse URL>` ([cutover](JIRA_IDENTITY.md); legacy: `jira:KEY`) | Assigned to me and not Done | Done, or no longer mine |
 | `review:owner/repo#N` | My review is requested | I reviewed, or the request or PR is gone |
 | `github:owner/repo#N` | My open PR needs action: changes requested, CI failing, conflicts | Fixed, merged or closed |
 | `rsvp:event` | My response is pending | I responded, or the event ended |

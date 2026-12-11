@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from core import localtime, review_duplicates
+from core import jira_identity, localtime, review_duplicates
 from core.about import About
 from core.db import WorkspaceDB, utc_now_iso
 from core.extract import Names, PatchError, calendar_lines, parse_reply, unanswered
@@ -33,7 +33,7 @@ def _live(ref: str, items: dict[str, dict[str, Any]]) -> dict[str, str] | None:
     if p is None:
         return None
     if "key" in p:
-        return {"ref": ref, "state": p["status"], "assigned_to": p["assignee"]}
+        return {"ref": ref, "url": p["url"], "state": p["status"], "assigned_to": p["assignee"]}
     return {"ref": ref, "state": p["live_state"], "my_review": p["my_review"], "author": p["author"]}
 
 
@@ -154,29 +154,19 @@ def _separate_delivery(title: str) -> bool:
 def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> list[tuple[str, dict[str, Any]]]:
     """Prompts paired with their item-scoped, versioned evidence (also saved by the manual CLI)."""
     names = Names(db, config)
-    about = About(db)
+    about = About(db, config)
     chats = db.get_raw_items("chat", "gmail")
-    structured = db.get_raw_items("github", "jira")
-    sources = _Sources(db, chats + structured)
+    prs = db.get_raw_items("github")
+    issues = about.issues
+    sources = _Sources(db, chats + prs + list(issues.rows.values()))
     times = {r["source_key"]: _instant(r["item_timestamp"]) for r in chats}
     by_key = {r["source_key"]: r for r in chats}
-    live_rows = {}
-    ambiguous = set()
-    for r in structured:
-        ref = (r["payload"].get("key") or f"{r['payload']['repo']}#{r['payload']['number']}").lower()
-        if ref in live_rows:
-            ambiguous.add(ref)
-        live_rows[ref] = r
-    # Legacy Jira storage can have only one bare key even when two configured sites
-    # use the same project prefix. That unqualified identity is not completion proof.
-    jira_sites: dict[str, set[str]] = {}
-    for target in config.get("jira", {}).get("targets", []):
-        for project in target.get("project_keys", []):
-            jira_sites.setdefault(project.lower(), set()).add(str(target.get("base_url") or "").strip().rstrip("/").lower())
-    ambiguous.update(ref for ref in live_rows if len(jira_sites.get(ref.partition("-")[0], set())) > 1)
+    live_rows = {f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r for r in prs}
+    live_rows.update((ref.lower(), row) for ref, row in issues.rows.items())
+    live_rows.update((alias.lower(), issues.rows[ref]) for alias, ref in issues.aliases.items())
     live = {ref: r["payload"] for ref, r in live_rows.items()}
-    reported = [(r["payload"], _instant(r["payload"].get("created"))) for r in structured if r["source_type"] == "jira"
-                and r["payload"].get("reported_by_me", names.is_me(str(r["payload"].get("reporter") or "")))]
+    reported = [(ref, p, jira_identity.event_time(p.get("created"))) for ref, row in issues.rows.items()
+                if (p := row["payload"]).get("reported_by_me", names.is_me(str(p.get("reporter") or "")))]
 
     def view(row: dict[str, Any]) -> dict[str, str]:
         p = row["payload"]
@@ -206,18 +196,30 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         scored = sorted((s for s in scored if s[0] >= 2), key=lambda s: -s[0])[:ELSEWHERE]
         picked = near[:SAME_PLACE] + [r for _, r in scored]
         picked.sort(key=lambda r: times[r["source_key"]])
-        own = find_refs(title) | set(item.get("refs", [])) | {ref for r in rows for ref in find_refs(view(r)["text"])}
-        refs = own | {ref for r in picked for ref in find_refs(view(r)["text"])}
+        own = jira_identity.with_context(find_refs(title) | set(item.get("refs", [])),
+                                         (ref for r in rows for ref in find_refs(view(r)["text"])))
+        source_texts = [str(r["payload"].get(f) or "") for r in rows for f in ("subject", "body", "text")]
+        own = jira_identity.bind(own, source_texts)
+        denied = issues.unbound_meeting_refs(db, keys, own) | (own & jira_identity.unsupported_keys([title, *source_texts]))
+        refs = jira_identity.with_context(own, (ref for r in picked for ref in find_refs(view(r)["text"]))) - denied
         states = [state for ref in sorted(refs) if (state := _live(ref, live))]
         # A filed ticket must be reported by me, match this ask, and have been *created* afterwards.
         # An update to an older ticket (or an unknown creation date) does not establish filing.
         matched = []
         if item["id"].startswith("T-") and _asks_to_file(item) and start:
             subject = _words(title) - {"jira", "ticket", "tickets", "issue", "issues", "file", "open", "raise", "task"}
-            for jp, created in reported:
+            named_issues = {r for r in own if "#" not in r}
+            for ref, jp, created in reported:
+                # Filing the same-numbered ticket on a different site does not satisfy
+                # an explicitly named ask. With no named ticket, never guess a shared key.
+                display = next((r for r in sorted(named_issues) if r not in denied and issues.resolve(r) == ref), "")
+                if not display and not named_issues and issues.resolve(jp["key"]) == ref:
+                    display = jp["key"]
+                if not display:
+                    continue
                 overlap = len(subject & _words(str(jp.get("summary") or "")))
                 if created and created > start and overlap >= 2:
-                    matched.append((overlap, {"ref": jp["key"], "summary": jp["summary"], "state": jp["status"],
+                    matched.append((overlap, {"ref": display, "url": jp["url"], "summary": jp["summary"], "state": jp["status"],
                                               "reported_by": "me", "filed_at": localtime.local_weekday_minute(jp["created"])}))
         matched.sort(key=lambda m: -m[0])
         filed = {m["ref"].lower(): m for _, m in matched}
@@ -226,7 +228,7 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         shown = {s["ref"].lower() for s in states}
         states = (states + [m for ref, m in filed.items() if ref not in shown][:4])[:10]
         data = {"id": item["id"], "title": title, **extra, "asked_in": [view(r) for r in rows[-4:]]}
-        named = [r for r in sorted(own) if r in about.items]
+        named = [r for r in sorted(own - denied) if r in about.items]
         named = list(dict.fromkeys(named + [k for r in named if (k := about.ticket(r))]))
         if named:
             data["about"] = [about.entry(r, ABOUT_CHARS) for r in named[:6]]
@@ -238,12 +240,20 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         if states:
             data["live_states"] = states
             own_lower = {r.lower() for r in own}
+            # One terminal receipt cannot settle an ask explicitly naming both
+            # same-numbered issues.
+            sites_per_key: dict[str, set[str]] = {}
+            for name in own:
+                if link := jira_identity.browse_ref(name):
+                    sites_per_key.setdefault(link.rsplit("/", 1)[-1], set()).add(link)
             for state in states:
                 ref = state["ref"].lower()
                 p = live[ref]
                 finished = p.get("status_category") == "Done" or p.get("live_state") in ("MERGED", "CLOSED")
                 state_proves = ref in own_lower and finished and not _asks_to_file(item) and not separate
-                if ref not in ambiguous and (ref in filed or state_proves):
+                if len(sites_per_key.get(p.get("key", ""), ())) > 1:
+                    continue
+                if ref in filed or state_proves:
                     key = live_rows[ref]["source_key"]
                     allowed_refs[ref] = [key, sources.version(key), "filed" if ref in filed else "state"]
         aliases = {}
@@ -283,7 +293,8 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
     def flush() -> None:
         if items:
             text = REVIEW_RULES + json.dumps({**head, "items": items}, ensure_ascii=False, separators=(",", ":"))
-            out.append((text, {"version": 2, "ids": list(evidence), "items": dict(evidence)}))
+            scoped = any(key.startswith("jira:") for item in evidence.values() for key, _, _ in item["refs"].values())
+            out.append((text, {"version": 3 if scoped else 2, "ids": list(evidence), "items": dict(evidence)}))
             items.clear()
             evidence.clear()
 
@@ -302,7 +313,7 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
 
 
 def _proven(proof: str, allowed: dict[str, Any], sources: _Sources, names: Names, waiting: bool,
-            start: datetime | None) -> bool:
+            start: datetime | None, issues: jira_identity.Issues) -> bool:
     message = allowed["messages"].get(proof)
     if message:
         key, version, shown_as_me = message
@@ -315,19 +326,25 @@ def _proven(proof: str, allowed: dict[str, Any], sources: _Sources, names: Names
     if not receipt:
         return False
     key, version, kind = receipt
+    if key.startswith("jira:"):
+        # A newly configured/observed second site can invalidate a bare alias
+        # even when the cited raw row's own bytes did not change.
+        current = issues.row(proof)
+        if not current or current["source_key"] != key:
+            return False
     row = sources.get(key)
     if not row or sources.version(key) != version:
         return False
     p = json.loads(row["payload_json"])
     if kind == "filed":
-        created = _instant(p.get("created"))
+        created = jira_identity.event_time(p.get("created"))
         return bool(created and start and created > start and p.get("reported_by_me", names.is_me(str(p.get("reporter") or ""))))
     return p.get("status_category") == "Done" or p.get("live_state") in ("MERGED", "CLOSED")
 
 
 def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, Any]) -> list[str]:
     """Applies what is proven. Anything else leaves its item as it was."""
-    if not isinstance(batch, dict) or batch.get("version") != 2 or not isinstance(batch.get("items"), dict):
+    if not isinstance(batch, dict) or batch.get("version") not in (2, 3) or not isinstance(batch.get("items"), dict):
         raise PatchError("This saved review has no item-scoped evidence. Run review-next --rebuild and answer the new prompt.")
     verdicts = parse_reply(text).get("verdicts")
     if not isinstance(verdicts, list) or not verdicts:
@@ -339,6 +356,7 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
         conn.execute("BEGIN IMMEDIATE")
         names = Names(db, config)
         sources = _Sources(db)
+        issues = jira_identity.Issues(db, config)
         tasks = {t["id"]: t for t in db.get_active_tasks() if (t.get("scope") or "work") != "personal"}
         waiting_notes = {n["id"]: n for n in _waiting(db)}
         allowed = batch["items"]
@@ -360,7 +378,7 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
             item_id, verdict = v["id"], v["verdict"]
             if verdict == "done":
                 proof = str(v.get("proof") or "").strip()
-                if not _proven(proof, ready[item_id], sources, names, item_id in waiting_notes, cutoffs[item_id]):
+                if not _proven(proof, ready[item_id], sources, names, item_id in waiting_notes, cutoffs[item_id], issues):
                     verdict = "maybe_done"
             decisions.append((item_id, verdict, v))
         ending = {i for i, verdict, _ in decisions if i in waiting_notes and verdict in ("done", "past_event", "not_mine", "duplicate")}

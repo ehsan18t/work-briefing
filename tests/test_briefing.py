@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
 
     def issue(self, key="ALP-1", token="1", **over):
         p = {"key": key, "project": "ALP", "mine": True, "summary": "Fix login", "status": "To Do",
-             "status_category": "To Do", "priority": "Medium", "assignee": "Sam", "due": None, "url": f"https://j/{key}"}
+             "status_category": "To Do", "priority": "Medium", "assignee": "Sam", "due": None, "url": f"https://j/browse/{key}"}
         self.item("jira", f"jira:{key}", {**p, **over}, token)
 
     def pr(self, n=7, token="1", **over):

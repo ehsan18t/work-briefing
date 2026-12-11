@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from core import localtime
+from core import jira_identity, localtime
 from core.about import About
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.extract import source_link
@@ -125,7 +125,7 @@ def _ref_links(t: dict[str, Any], urls: dict[str, str], about: About) -> list[st
             name = ""
         if len(name) > TICKET_TITLE_CHARS:
             name = name[:TICKET_TITLE_CHARS].rsplit(None, 1)[0] + "..."
-        out.append(f"{link(key, urls.get(key, ''))} {esc(name)}".strip())
+        out.append(f"{link(key.rsplit('/', 1)[-1], urls.get(key) or jira_identity.browse_ref(key))} {esc(name)}".strip())
     if t["source_id"]:
         return out
     for ref in prs:
@@ -138,7 +138,7 @@ def _ref_links(t: dict[str, Any], urls: dict[str, str], about: About) -> list[st
 def _task_line(page: _Page, db: WorkspaceDB, r: Ranked, today: str, urls: dict[str, str], about: About, indent: str = "") -> None:
     t, facts = r.task, r.task["facts"]
     source_id = t["source_id"] or ""
-    key = source_id.removeprefix("jira:") if source_id.startswith("jira:") else ""
+    key = source_id.removeprefix("jira:").rsplit("/", 1)[-1] if source_id.startswith("jira:") else ""
     priority = {"Highest": "⇈ Highest", "High": "↑ High"}.get(facts.get("priority", ""), "")
     parts = [priority, link(key, t["link"]) if key else "", f"**{esc(t['title'])}**"]
     parts += [LABELS[t["kind"]] if not key else "", _due_text(r, today)]
@@ -231,10 +231,9 @@ def source_problems(db: WorkspaceDB) -> list[str]:
 
 def build(db: WorkspaceDB, config: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
     cfg, today = settings(config), localtime.today()
-    page, about = _Page(), About(db)
+    page, about = _Page(), About(db, config)
     ranked = rank_all(db.get_active_tasks(), config)
-    urls = {r["payload"]["key"]: r["payload"]["url"] for r in db.get_raw_items("jira")}
-    urls |= {f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r["payload"]["url"] for r in db.get_raw_items("github")}
+    urls = {ref: p["url"] for ref, p in about.items.items()}
     everything = [r for rows in ranked.values() for r in rows]
     active = [r for r in everything if r.tier != "stale"]
     late = sum(r.overdue > 0 for r in active)

@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import time
 import urllib.error
 import urllib.request
@@ -13,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from connectors.rate_limit import SAME_HOST, QuotaPacer
-from core import about, localtime
+from core import about, jira_identity, localtime
 from core.db import WorkspaceDB
 
 try:
@@ -62,8 +61,10 @@ def _jira_request(
 def _to_utc(value: str | None) -> str | None:
     if not value:
         return None
-    dt = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    dt = jira_identity.event_time(value)
+    if dt is None:
+        raise ValueError("Jira timestamps must include an offset")
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _sync_jira_target(
@@ -75,7 +76,21 @@ def _sync_jira_target(
     proj_keys: list[str],
     lookback_days: int,
     project_override: str = "",
+    identities: jira_identity.Issues | None = None,
+    scoped: bool | None = None,
 ) -> dict[str, Any]:
+    site = jira_identity.origin(base_url)
+    if not site:
+        raise ValueError("Jira Cloud requires an HTTPS site")
+    if identities is None:
+        config = {"jira": {"targets": [{"base_url": site, "project_keys": proj_keys}]}}
+        identities = jira_identity.Issues(db, config)
+        identities.remember_competition(db)
+        scoped = jira_identity.scoped_format(db, config)
+        if scoped:
+            identities.quarantine(db)
+        else:
+            identities.check_legacy_write()
     proj_clause = ", ".join(f'"{k}"' for k in proj_keys)
     jql = (
         f"project IN ({proj_clause}) "
@@ -126,7 +141,9 @@ def _sync_jira_target(
 
         mine = (assignee or {}).get("accountId") == my_id
         reported_by_me = (reporter or {}).get("accountId") == my_id
-        source_key = f"jira:{key}"
+        url = jira_identity.issue_ref(site, key) if scoped else f"{base_url}/browse/{key}"
+        ref = url if scoped else key
+        source_key = f"jira:{ref}"
         payload: dict[str, Any] = {
             "key": key,
             "project": project_override or proj_key,
@@ -140,7 +157,7 @@ def _sync_jira_target(
             "assignee": (assignee or {}).get("displayName") or "Unassigned",
             "reporter": (reporter or {}).get("displayName") or "",
             "due": f.get("duedate"),
-            "url": f"{base_url}/browse/{key}",
+            "url": url,
             "updated": localtime.local_stamp(updated),
             "created": f.get("created") or "",  # Filing proof needs the event time, not the latest update.
         }
@@ -150,10 +167,17 @@ def _sync_jira_target(
         )
         mod_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
 
+        # Preserve the historical bytes at their original source key, but stop
+        # pre-namespace readers (including saved review manifests) using a
+        # superseded bare row. Do this before exposing the new observation.
+        if scoped and key in identities.legacy:
+            with db.connect() as conn:
+                conn.execute("UPDATE raw_items SET source_type=? WHERE source_key=? AND source_type='jira'",
+                             (jira_identity.HISTORY, f"jira:{key}"))
         res = db.upsert_raw_item(
             source_key=source_key,
-            source_type="jira",
-            thread_id=key,
+            source_type=jira_identity.SCOPED if scoped else "jira",
+            thread_id=ref,
             container=proj_key,
             item_timestamp=updated,
             modified_token=mod_hash,
@@ -162,7 +186,7 @@ def _sync_jira_target(
         )
         stats[res] += 1
         parent = (f.get("parent") or {}).get("fields") or {}
-        about.save(db, key, about.adf_text(f.get("description")), parent.get("summary") or "")
+        about.save(db, ref, about.adf_text(f.get("description")), parent.get("summary") or "")
 
     while True:
         body: dict[str, Any] = {
@@ -187,7 +211,7 @@ def _sync_jira_target(
             break
         next_token = resp["nextPageToken"]
 
-    missing = about.unknown_tickets(db, proj_keys)[:MAX_EXTRA_TICKETS]
+    missing = about.unknown_tickets(db, proj_keys, site, identities, scoped=bool(scoped))[:MAX_EXTRA_TICKETS]
     for start in range(0, len(missing), 100):
         # A search by key fails as a whole when one of the keys does not exist.
         try:
@@ -258,6 +282,13 @@ def sync_jira(
             "token_env": default_token_env,
         }]
 
+    identities = jira_identity.Issues(db, config)
+    identities.remember_competition(db)
+    scoped = jira_identity.scoped_format(db, config)
+    if scoped:
+        identities.quarantine(db)
+    else:
+        identities.check_legacy_write()
     total: dict[str, Any] = {"inserted": 0, "updated": 0, "unchanged": 0, "complete": True}
     ran_any = False
     for target in raw_targets:
@@ -287,6 +318,8 @@ def sync_jira(
             proj_keys=proj_keys,
             lookback_days=lookback_days,
             project_override=str(target.get("project") or ""),
+            identities=identities,
+            scoped=scoped,
         )
         for k in ("inserted", "updated", "unchanged"):
             total[k] += part[k]
