@@ -3,7 +3,8 @@
 `download` copies the engine's tables from Turso into a local SQLite file, so the existing
 engine and its tests run unchanged. `write_back` compares the engine's result with the copy it
 started from and sends only the changed rows. A column the website changed during the run keeps
-the website's value: the merge is three-way, per column, against the current remote row.
+the website's value. Existing tasks merge values with their ownership/evidence and unrelated
+facts by key; other tables merge per column against the current remote row.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Any, Iterator, Sequence
 
 from jobs import snapshot_checkpoint as journal
 from jobs.hrana import FAIL_UNLESS, DatabaseError, GuardFailed, Hrana, Stmt
+from jobs.task_merge import merge_task
 
 ENGINE_TABLES = (
     "sync_state", "tasks", "raw_items", "transcripts", "batches",
@@ -300,11 +302,14 @@ def _apply(base: sqlite3.Connection, local: sqlite3.Connection, edits: journal.E
             if actual != before:
                 # The operator may have edited the private copy since a lost response.
                 # Carry independent edits forward; never erase an ambiguous local edit.
-                if actual is None or before is None or after is None or any(
-                    actual[c] != before[c] and after[c] != before[c] and actual[c] != after[c] for c in cols
-                ):
+                if actual is None or before is None or after is None:
                     raise journal.StaleSnapshot("The local copy changed during checkpoint recovery; kept it untouched.")
-                target = {c: actual[c] if actual[c] != before[c] else after[c] for c in cols}
+                if table == "tasks":
+                    target = merge_task(before, actual, after, recovering=True)
+                else:
+                    if any(actual[c] != before[c] and after[c] != before[c] and actual[c] != after[c] for c in cols):
+                        raise journal.StaleSnapshot("The local copy changed during checkpoint recovery; kept it untouched.")
+                    target = {c: actual[c] if actual[c] != before[c] else after[c] for c in cols}
             _put(local, table, pk, key, target)
     for e in edits:
         _put(base, e["table"], e["pk"], e["key"], e["row"])
@@ -392,6 +397,8 @@ def _write_back(
                         record(key, theirs, kept=True)
                         continue
                     merged = mine
+                elif table == "tasks":
+                    merged = merge_task(was, mine, theirs)
                 else:
                     merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
                 remote_changed = was is not None and theirs != was
