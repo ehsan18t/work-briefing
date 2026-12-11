@@ -37,7 +37,7 @@ Do exactly this:
       - After three rejections on the same prompt, stop and show me the errors. Do not use
         `--salvage` unless I approve it.
    e. Briefly note the counts (added / updated / closed), then continue the loop.
-3. Run `python -m jobs.manual push` and show me its output.
+3. Run `python -m jobs.manual push` and show me its output. If it stops, keep manual/ and all replies; do not proceed to cleanup.
 4. Delete the `manual/` folder so no private work data stays on disk.
 5. Summarize how many prompts you processed, how many tasks were added, updated, and closed,
    and anything you were unsure about.
@@ -54,3 +54,18 @@ Rules:
 Refresh the web app: new tasks and notes appear immediately on **Today** and **All tasks**. Subsequent automated refreshes continue normally without re-processing items you already handled.
 
 If you stop midway, processed chunks remain only in `manual/` until pushed. Run `python -m jobs.manual push` to upload your progress, or `python -m jobs.manual pull YOUR_EMAIL --force` later to start fresh.
+
+A push checks for intervening refreshes and other current-version engine writes before
+each transaction. A large push can leave earlier chunks committed if a later chunk
+stops. For an interrupted push, first retry **from the same folder**; the helper uses
+its private base.db journal to confirm which chunk committed. If it reports a stale
+or legacy snapshot, do not force it or reuse its batch IDs. Keep the old folder
+privately, pull into a fresh folder, and review what is still pending before applying
+anything again. Ordinary website edits do not by themselves invalidate the pull.
+
+Use the current helper for every manual push/import. Older manual binaries do not
+participate in the write fence; finish or set aside old manual sessions before upgrading.
+
+Recovery requires the original local.db and base.db together. A new hosted job after
+a runner's temporary directory was lost starts from the current workspace; it cannot
+resume the old private journal. Review partial results before starting another backfill.

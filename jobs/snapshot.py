@@ -12,8 +12,9 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
+from jobs import snapshot_checkpoint as journal
 from jobs.hrana import FAIL_UNLESS, DatabaseError, GuardFailed, Hrana, Stmt
 
 ENGINE_TABLES = (
@@ -37,8 +38,9 @@ def _quoted(names: Sequence[str]) -> str:
     return ", ".join(f'"{n}"' for n in names)
 
 
-def download(remote: Hrana, path: str | Path) -> dict[str, int]:
+def download(remote: Hrana, path: str | Path, *, require_idle: bool = False) -> dict[str, int]:
     """Copies the engine tables to a new local SQLite file. Returns the row count per table."""
+    fence = journal.read(remote, require_idle)
     path = Path(path)
     if path.exists():
         path.unlink()
@@ -84,6 +86,7 @@ def download(remote: Hrana, path: str | Path) -> dict[str, int]:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(max_num + 1),),
             )
+        journal.finish_download(remote, local, fence)
         local.commit()
     return counts
 
@@ -153,16 +156,17 @@ def _renumber_collisions(
     local_rows = {k: row for k, row in _rows(local, "tasks", cols, pk).items() if k not in base_ids}
     if not local_rows:
         return
-    remote_rows: dict[str, dict[str, Any]] = {}
+    # Committed inserts are already in base when we get here (see Checkpoint).
+    # A matching title, source or even byte-identical row is not an ownership receipt.
+    source_ids = [row["source_id"] for row in local_rows.values() if row["source_id"] is not None]
+    if source_ids and _fetch_remote(remote, "tasks", "source_id", source_ids, ["source_id"]):
+        raise journal.StaleSnapshot("A new source task already exists without this snapshot's commit receipt.")
+    taken = set()
     new_ids = list(local_rows)
     for i in range(0, len(new_ids), 200):
         part = new_ids[i:i + 200]
-        rows = remote.execute(
-            f'SELECT {_quoted(cols)} FROM tasks WHERE id IN ({", ".join("?" for _ in part)})', part
-        )
-        remote_rows |= {r["id"]: r for r in rows}
-    # An identical remote row is this run's own write from an earlier chunk or resent batch, not a clash.
-    taken = {tid for tid, row in remote_rows.items() if row != local_rows[tid]}
+        rows = remote.execute(f'SELECT id FROM tasks WHERE id IN ({", ".join("?" for _ in part)})', part)
+        taken.update(r["id"] for r in rows)
     if not taken:
         return
     remote_seq = remote.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'")
@@ -257,19 +261,65 @@ def write_back(
     guard: str | None = None,
     guard_args: Sequence[Any] = (),
     heartbeat: Stmt | None = None,
+    require_idle: bool = False,
 ) -> Result:
-    """Sends the engine's changes since `base_path`, then makes the local file the new base.
+    """Send only the engine's edits. Advance their baselines one proven commit at a time.
 
-    A row the website changed after it was read makes the write fail as a whole, and the
-    merge is redone against the newer row, up to MERGE_ATTEMPTS times.
+    The private base is also the recovery journal. Only one caller may push the same
+    pair of files at a time; SQLite releases the sidecar lock even on process death.
     """
-    for attempt in range(MERGE_ATTEMPTS):
+    with closing(sqlite3.connect(str(base_path) + ".push-lock", timeout=0)) as lock:
         try:
-            return _write_back(remote, base_path, local_path, guard, guard_args, heartbeat)
-        except DatabaseError as exc:
-            if not _is_conflict(exc) or attempt == MERGE_ATTEMPTS - 1:
-                raise
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise DatabaseError("Could not lock the snapshot; another push may still be running.") from exc
+        result = Result()
+        for attempt in range(MERGE_ATTEMPTS):
+            try:
+                _write_back(remote, base_path, local_path, guard, guard_args, heartbeat, require_idle, result)
+                return result
+            except DatabaseError as exc:
+                if not _is_conflict(exc) or attempt == MERGE_ATTEMPTS - 1:
+                    raise
     raise WriteConflict("the website kept changing the same rows")
+
+
+def _apply(base: sqlite3.Connection, local: sqlite3.Connection, edits: journal.Edits) -> None:
+    """Apply confirmed rows. Local commits first so a crash can safely replay the journal."""
+    with local:
+        for e in edits:
+            if "fix_from" not in e:
+                continue
+            table, pk, key, after, before = e["table"], e["pk"], e["key"], e["row"], e["fix_from"]
+            cols = list(before if before is not None else after)
+            actual = local.execute(f'SELECT {_quoted(cols)} FROM "{table}" WHERE "{pk}"=?', (key,)).fetchone()
+            actual = None if actual is None else dict(zip(cols, actual))
+            if actual == after:
+                continue  # A previous acknowledgement got as far as the local commit.
+            target = after
+            if actual != before:
+                # The operator may have edited the private copy since a lost response.
+                # Carry independent edits forward; never erase an ambiguous local edit.
+                if actual is None or before is None or after is None or any(
+                    actual[c] != before[c] and after[c] != before[c] and actual[c] != after[c] for c in cols
+                ):
+                    raise journal.StaleSnapshot("The local copy changed during checkpoint recovery; kept it untouched.")
+                target = {c: actual[c] if actual[c] != before[c] else after[c] for c in cols}
+            _put(local, table, pk, key, target)
+    for e in edits:
+        _put(base, e["table"], e["pk"], e["key"], e["row"])
+
+
+def _put(db: sqlite3.Connection, table: str, pk: str, key: Any, row: dict[str, Any] | None) -> None:
+    if row is None:
+        db.execute(f'DELETE FROM "{table}" WHERE "{pk}"=?', (key,))
+    else:
+        sql, args = _upsert(table, pk, row)
+        db.execute(sql, args)
+
+
+# A guarded row operation and its changes() check are indivisible in a split write.
+Operation = tuple[list[Stmt], dict[str, Any]]
 
 
 def _write_back(
@@ -279,20 +329,27 @@ def _write_back(
     guard: str | None,
     guard_args: Sequence[Any],
     heartbeat: Stmt | None,
-) -> Result:
-    result = Result()
-    first: list[Stmt] = []
-    rest: list[Stmt] = []
+    require_idle: bool,
+    result: Result,
+) -> None:
+    first: list[Operation] = []
+    rest: list[Operation] = []
+    adopted: journal.Edits = []
     with closing(sqlite3.connect(base_path)) as base, closing(sqlite3.connect(local_path)) as local:
+        def apply(edits: journal.Edits) -> None:
+            _apply(base, local, edits)
+            for e in edits:
+                if e["action"]:
+                    counts = result.written if e["action"] == "written" else result.deleted
+                    counts[e["table"]] = counts.get(e["table"], 0) + 1
+                if e["kept"]:
+                    result.kept_remote[e["table"]] = result.kept_remote.get(e["table"], 0) + 1
+
+        checkpoint = journal.Checkpoint(remote, base, local, require_idle, guard, guard_args, apply)
         base_ids = {r[0] for r in base.execute("SELECT id FROM tasks")}
         _renumber_collisions(remote, local, base, base_ids, result)
-        fixes: list[tuple[str, str, dict[str, Any]]] = []
-        local_deletes: list[tuple[str, str, Any]] = []
-        base_updates: list[tuple[str, str, dict[str, Any]]] = []
-        base_deletes: list[tuple[str, str, Any]] = []
         for table in WRITE_ORDER:
-            # Derive columns from base (the downloaded remote schema) so local auto-migrations
-            # never query columns that do not yet exist in base or Turso.
+            # Use the downloaded schema, not columns added by the local engine.
             pk, cols = _pk(base, table)
             watch = WEBSITE_WRITES.get(table)
             old, new = _rows(base, table, cols, pk), _rows(local, table, cols, pk)
@@ -301,117 +358,107 @@ def _write_back(
             if not changed and not removed:
                 continue
             current = _fetch_remote(remote, table, pk, changed + removed, cols)
-            written = deleted = kept = 0
+
+            def record(key: Any, row: dict[str, Any] | None, stmts: list[Stmt] | None = None,
+                       *, kept: bool = False, counter: bool = False) -> None:
+                action = ("deleted" if row is None else "written") if stmts else None
+                e = {"table": table, "pk": pk, "key": key, "row": row, "action": action, "kept": kept}
+                if new.get(key) != row:
+                    e["fix_from"] = new.get(key)
+                if stmts:
+                    (first if counter else rest).append((stmts, e))
+                else:
+                    adopted.append(e)
+
             for key in changed:
                 mine, was, theirs = new[key], old.get(key), current.get(key)
                 if table == "sync_state" and str(key).startswith("next_"):
-                    first.append(_seq_max(key, mine["value"]))
-                    base_updates.append((table, pk, mine))
-                    written += 1
+                    record(key, mine, [_seq_max(key, mine["value"])], counter=True)
                     continue
                 if theirs is None:
                     if was is not None and table != "sync_state":
-                        kept += 1  # Removed remotely while the run worked on it.
-                        base_deletes.append((table, pk, key))
-                        local_deletes.append((table, pk, key))
-                        continue
-                    rest.append(_insert(table, mine) if watch else _upsert(table, pk, mine))
-                    base_updates.append((table, pk, mine))
-                    written += 1
+                        record(key, None, kept=True)  # Removed remotely while the run worked.
+                    else:
+                        record(key, mine, [_insert(table, mine)])
                     continue
-                if table == "tasks" and was is None and theirs != mine:
+                if table == "tasks" and was is None:
                     raise WriteConflict(f"task {key} was added remotely before merge")
+                if was is None and table in {"notes", "details", "patch_logs", "batches"}:
+                    # A pre-fence manual/import tool can reuse generated IDs, too.
+                    raise journal.StaleSnapshot("An engine record with the same generated ID already exists.")
                 if table == "raw_items" and str(theirs.get("source_type") or "") == "calendar":
-                    # Calendar rows are written atomically by both Worker live sync and the runner.
-                    # Always merge whole-row by parsed UTC fetched_at so item_timestamp and payload_json never split-brain.
+                    # Calendar item_timestamp and payload_json must always travel together.
                     if _parse_utc(theirs.get("fetched_at")) >= _parse_utc(mine.get("fetched_at")):
-                        kept += 1
-                        fixes.append((table, pk, theirs))
-                        base_updates.append((table, pk, theirs))
+                        record(key, theirs, kept=True)
                         continue
                     merged = mine
-                    if merged == theirs:
-                        base_updates.append((table, pk, theirs))
-                        continue
-                    rest += _conditional(table, pk, key, merged, watch, theirs[watch])
-                    base_updates.append((table, pk, merged))
-                    written += 1
-                    continue
-                merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
-                remote_changed = was is not None and any(theirs[c] != was[c] for c in cols)
+                else:
+                    merged = mine if was is None else {c: theirs[c] if theirs[c] != was[c] else mine[c] for c in cols}
+                remote_changed = was is not None and theirs != was
                 if merged == theirs:
-                    if remote_changed:
-                        kept += 1
-                        fixes.append((table, pk, merged))
-                    base_updates.append((table, pk, merged))
+                    record(key, theirs, kept=remote_changed)
                     continue
                 if table == "tasks":
-                    # Bump revision on any runner update to an existing remote task so web/MCP optimistic concurrency sees it.
                     merged = {**merged, "revision": int(theirs.get("revision") or 1) + 1}
-                    fixes.append((table, pk, merged))
-                elif remote_changed:
-                    fixes.append((table, pk, merged))
-                if remote_changed:
-                    kept += 1
-                base_updates.append((table, pk, merged))
-                rest += _conditional(table, pk, key, merged, watch, theirs[watch]) if watch else [_upsert(table, pk, merged)]
-                written += 1
+                stmts = _conditional(table, pk, key, merged, watch, theirs[watch]) if watch else [_upsert(table, pk, merged)]
+                record(key, merged, stmts, kept=remote_changed)
             for key in removed:
                 theirs = current.get(key)
                 if theirs is None:
-                    base_deletes.append((table, pk, key))
-                    continue
-                if theirs != old[key]:
-                    kept += 1
-                    fixes.append((table, pk, theirs))
-                    base_updates.append((table, pk, theirs))
-                    continue
-                if watch:
-                    rest += _conditional(table, pk, key, None, watch, theirs[watch])
+                    record(key, None)
+                elif theirs != old[key]:
+                    record(key, theirs, kept=True)
+                elif watch:
+                    record(key, None, _conditional(table, pk, key, None, watch, theirs[watch]))
                 else:
-                    rest.append((f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key]))
-                base_deletes.append((table, pk, key))
-                deleted += 1
-            if written:
-                result.written[table] = written
-            if deleted:
-                result.deleted[table] = deleted
-            if kept:
-                result.kept_remote[table] = kept
-        _send(remote, first + rest, guard, guard_args, heartbeat)
-        # The engine sees the website's edits and deletions from here on.
-        for table, pk, row in fixes:
-            stmt = _upsert(table, pk, row)
-            local.execute(stmt[0], stmt[1])
-        for table, pk, key in local_deletes:
-            local.execute(f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key])
-        local.commit()
-        # Update base in-place (preserving its downloaded Turso schema across checkpoints).
-        for table, pk, row in base_updates:
-            stmt = _upsert(table, pk, row)
-            base.execute(stmt[0], stmt[1])
-        for table, pk, key in base_deletes:
-            base.execute(f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key])
-        base.commit()
-    return result
+                    record(key, None, [(f'DELETE FROM "{table}" WHERE "{pk}" = ?', [key])])
+
+        for stmts, edits in _chunks(first + rest):
+            if heartbeat:
+                stmts.append(heartbeat)
+            checkpoint.send(stmts, edits)
+        # A web edit/delete to an already acknowledged task need not be in today's
+        # local delta. Re-read it before closing the checkpoint, including after a
+        # process restart. Only committed IDs live here, never guessed identities.
+        keys = [r[0] for r in base.execute("SELECT id FROM _snapshot_written_tasks")]
+        if keys:
+            pk, cols = _pk(base, "tasks")
+            current = _fetch_remote(remote, "tasks", pk, keys, cols)
+            planned = {e["key"]: e for e in adopted if e["table"] == "tasks"}
+            for key in keys:
+                row = base.execute(f'SELECT {_quoted(cols)} FROM tasks WHERE id=?', (key,)).fetchone()
+                was = dict(zip(cols, row)) if row is not None else None
+                theirs = current.get(key)
+                if key in planned:
+                    # A second website edit may have landed since this no-write
+                    # resolution was planned. Apply only its newest version.
+                    e = planned[key]
+                    before = e.pop("fix_from", e["row"])
+                    e["row"] = theirs
+                    if before != theirs:
+                        e["fix_from"] = before
+                        e["kept"] = True
+                elif was != theirs:
+                    adopted.append({"table": "tasks", "pk": pk, "key": key, "row": theirs,
+                                    "action": None, "kept": True, "fix_from": was})
+        checkpoint.validate()  # A no-op push must not report success on a stale base, either.
+        with base:
+            apply(adopted)
+            base.execute("DELETE FROM _snapshot_written_tasks")
 
 
-def _send(remote: Hrana, stmts: list[Stmt], guard: str | None, guard_args: Sequence[Any], heartbeat: Stmt | None) -> None:
-    """One transaction when it fits, so results and their processed markers land together.
-
-    Only a very large write (an import or a long backfill) is split. WRITE_ORDER then sends
-    results before the markers and cursors that depend on them. A conditional write and its
-    check are never split apart.
-    """
+def _chunks(operations: list[Operation]) -> Iterator[tuple[list[Stmt], journal.Edits]]:
+    """One commit when it fits. Split only between complete row operations."""
     chunk: list[Stmt] = []
+    edits: journal.Edits = []
     size = 0
-    for stmt in stmts:
-        s = _size(stmt)
-        is_check = stmt[0].startswith("SELECT CASE WHEN (changes()")
-        if chunk and not is_check and (len(chunk) >= CHUNK_STATEMENTS or size + s > CHUNK_BYTES):
-            remote.transaction(chunk + ([heartbeat] if heartbeat else []), guard, guard_args)
-            chunk, size = [], 0
-        chunk.append(stmt)
-        size += s
+    for stmts, edit in operations:
+        n = sum(_size(stmt) for stmt in stmts)
+        if chunk and (len(chunk) + len(stmts) > CHUNK_STATEMENTS or size + n > CHUNK_BYTES):
+            yield chunk, edits
+            chunk, edits, size = [], [], 0
+        chunk.extend(stmts)
+        edits.append(edit)
+        size += n
     if chunk:
-        remote.transaction(chunk + ([heartbeat] if heartbeat else []), guard, guard_args)
+        yield chunk, edits

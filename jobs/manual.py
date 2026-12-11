@@ -19,11 +19,13 @@ import argparse
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from jobs import snapshot
 from jobs.admin import Platform, control
+from jobs.snapshot_checkpoint import StaleSnapshot
 
 WORK = Path("manual")
 STATE = WORK / "state.json"
@@ -32,7 +34,8 @@ PROMPT = WORK / "prompt.txt"
 REVIEW_PROMPT = WORK / "review_prompt.txt"
 REVIEW_BATCH = WORK / "review_batch.json"
 REVIEW_PLAN = WORK / "review_batches.json"
-ACTIVE = ("queued", "dispatched", "running")
+RECOVER = ("Keep your manual/ folder and replies. Move that folder aside, pull a fresh copy, "
+           "and reapply only work still pending; do not overwrite the old copy with --force.")
 # Smaller than the hosted model's chunk, so each prompt is comfortable for an assistant.
 DEFAULT_TOKENS = 40_000
 
@@ -45,12 +48,6 @@ def _state() -> dict[str, Any]:
 
 def _remote(state: dict[str, Any]) -> Any:
     return Platform().group_db(state["db_url"])
-
-
-def _no_active_run(ws: Any) -> None:
-    marks = ", ".join("?" for _ in ACTIVE)
-    if ws.execute(f"SELECT 1 FROM runs WHERE state IN ({marks}) LIMIT 1", ACTIVE):
-        sys.exit("A refresh is running for this workspace. Wait for it to finish (or cancel it), then try again.")
 
 
 def _open() -> tuple[Any, dict[str, Any], Any]:
@@ -80,18 +77,25 @@ def cmd_pull(args: argparse.Namespace) -> None:
     if not rows:
         sys.exit(f"No user {args.email}.")
     ws = p.group_db(rows[0]["db_url"])
-    _no_active_run(ws)
     if WORK.exists() and LOCAL.exists() and not args.force:
         sys.exit("manual/ already holds a pulled copy. Push it first, or pull again with --force to discard it.")
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir()
-    snapshot.download(ws, LOCAL)
-    snapshot.copy(LOCAL, BASE)
-    settings = ws.execute("SELECT data_json FROM settings WHERE id = 1")
-    if not settings:
-        sys.exit("This workspace has no saved settings.")
-    clean = validate(json.loads(settings[0]["data_json"]), drop_unknown=True)
-    STATE.write_text(json.dumps({"db_url": rows[0]["db_url"], "settings": clean}), encoding="utf-8")
+    # Stage the pull first. An active or intervening run must not leave a mixed
+    # download or destroy the previous manual copy, even when replacing it.
+    with tempfile.TemporaryDirectory(dir=WORK.parent) as tmp:
+        fresh = Path(tmp) / "local.db"
+        try:
+            snapshot.download(ws, fresh, require_idle=True)
+        except StaleSnapshot as exc:
+            sys.exit(str(exc))
+        settings = ws.execute("SELECT data_json FROM settings WHERE id = 1")
+        if not settings:
+            sys.exit("This workspace has no saved settings.")
+        clean = validate(json.loads(settings[0]["data_json"]), drop_unknown=True)
+        shutil.rmtree(WORK, ignore_errors=True)
+        WORK.mkdir()
+        fresh.replace(LOCAL)
+        snapshot.copy(LOCAL, BASE)
+        STATE.write_text(json.dumps({"db_url": rows[0]["db_url"], "settings": clean}), encoding="utf-8")
     db, _config, _spec = _open()
     print(f"Pulled. {_pending(db)} item(s) wait for the AI. Next: python -m jobs.manual next")
 
@@ -185,8 +189,10 @@ def cmd_status(_args: argparse.Namespace) -> None:
 def cmd_push(_args: argparse.Namespace) -> None:
     state = _state()
     ws = _remote(state)
-    _no_active_run(ws)
-    result = snapshot.write_back(ws, BASE, LOCAL)
+    try:
+        result = snapshot.write_back(ws, BASE, LOCAL, require_idle=True)
+    except StaleSnapshot as exc:
+        sys.exit(f"Push stopped: {exc} {RECOVER}")
     print(f"Pushed: {result.changes} change(s), {sum(result.kept_remote.values())} website edit(s) kept.")
     if result.renumbered:
         print(f"Renumbered to avoid clashes: {result.renumbered}")
