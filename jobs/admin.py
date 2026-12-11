@@ -168,7 +168,7 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
         WorkspaceDB(source, work / "backups")
         after = counts(source)
         local, base = work / "local.db", work / "base.db"
-        snapshot.download(ws, local)
+        snapshot.download(ws, local, require_idle=True)
         snapshot.copy(local, base)
         with closing(sqlite3.connect(local)) as dst, closing(sqlite3.connect(source)) as src:
             clashes = _import_clashes(dst, src)
@@ -196,7 +196,7 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
                     (usage.read_text(encoding="utf-8"),),
                 )
             dst.commit()
-        result = snapshot.write_back(ws, base, local)
+        result = snapshot.write_back(ws, base, local, require_idle=True)
         if args.config:
             raw = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
             settings = import_config(raw)

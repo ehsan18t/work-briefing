@@ -34,6 +34,7 @@ class FakeHrana:
     """jobs.hrana.Hrana on a local SQLite file."""
 
     def __init__(self, path: Path):
+        self.endpoint = path.resolve().as_uri()  # Stable synthetic workspace identity, like Hrana.endpoint.
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
