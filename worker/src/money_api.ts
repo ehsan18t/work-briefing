@@ -10,7 +10,6 @@ import {
   editTransaction,
   ensureDefaultCategories,
   exportTransactionsCsv,
-  type LogTransactionInput,
   listAccounts,
   logTransaction,
   reconcileAccount,
@@ -140,7 +139,7 @@ export async function handleMoneyApi(req: Request, ws: Db, url: URL): Promise<Re
     );
   }
   if (path === "/api/money/transactions" && method === "POST") {
-    const b = await body<LogTransactionInput>(req);
+    const b = await body<unknown>(req);
     const res = await logTransaction(ws, settings, b, "web");
     const pulse =
       res.transaction.kind === "expense" ? await buildPostLogPulse(ws, settings, res.transaction.category) : undefined;

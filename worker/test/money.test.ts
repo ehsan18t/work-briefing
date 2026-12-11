@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { Settings } from "../../shared/types.ts";
-import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
+import { sha256 } from "../src/crypto.ts";
+import { Db, DbError, type Row, type Stmt } from "../src/db.ts";
+import worker from "../src/index.ts";
 import { migrations } from "../src/migrations.gen.ts";
 import {
   archiveAccount,
@@ -17,6 +19,7 @@ import {
   searchTransactions,
 } from "../src/money.ts";
 import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "../src/money_guard.ts";
+import { PUBLIC_SPLIT_FIELDS, PUBLIC_TRANSACTION_FIELDS, projectTransaction } from "../src/money_input.ts";
 import { callMoneyTool } from "../src/money_mcp.ts";
 import {
   cancelPlannedExpense,
@@ -37,7 +40,8 @@ import {
   settleIou,
   snoozeBill,
 } from "../src/money_plan.ts";
-import { handleMoneyCallback, handleQuickSpendCommand } from "../src/money_telegram.ts";
+import { isLedgerReplay } from "../src/money_receipts.ts";
+import { executeMoneyIntent, handleMoneyCallback, handleQuickSpendCommand } from "../src/money_telegram.ts";
 import { DEFAULTS } from "../src/settings.ts";
 import {
   armAiCapture,
@@ -49,9 +53,12 @@ import {
   pickTelegramPhotoFileId,
 } from "../src/telegram.ts";
 
-function workspace(): { db: Db; sql: DatabaseSync; settings: Settings } {
+function workspace(seedV12?: (db: DatabaseSync) => void): { db: Db; sql: DatabaseSync; settings: Settings } {
   const sql = new DatabaseSync(":memory:");
-  for (const m of migrations.workspace) for (const s of m.statements) sql.exec(s);
+  for (const m of migrations.workspace) {
+    if (m.version === 13) seedV12?.(sql);
+    for (const s of m.statements) sql.exec(s);
+  }
   const runStmt = (q: string, args: readonly unknown[] = []): Row[] => {
     const stmt = sql.prepare(q);
     if (stmt.columns().length) return stmt.all(...(args as (string | number | null)[])) as Row[];
@@ -790,4 +797,269 @@ test("Round 2 audit regressions: snooze urgency, op_id full replays, credit-card
   assert.equal(batch.errors.length, 0);
   await deleteTransaction(db, u1.transaction.id);
   await assert.rejects(() => deleteTransaction(db, u1.transaction.id), /not found|already deleted/i);
+});
+
+test("public logging policy exposes spending intent and participant shares only", () => {
+  assert.deepEqual(
+    [...PUBLIC_TRANSACTION_FIELDS].sort(),
+    [
+      "kind",
+      "amount",
+      "amount_minor",
+      "account",
+      "account_id",
+      "to_account",
+      "to_account_id",
+      "fee",
+      "fee_minor",
+      "category",
+      "merchant",
+      "source",
+      "note",
+      "tags",
+      "occurred_on",
+      "budget_month",
+      "split_with",
+      "my_share",
+      "my_share_minor",
+      "op_id",
+      "allow_duplicate",
+    ].sort(),
+  );
+  assert.deepEqual([...PUBLIC_SPLIT_FIELDS].sort(), ["amount", "amount_minor", "person"]);
+  const display = {
+    kind: "expense",
+    amount: 30,
+    split_with: [{ person: "Friend", amount: 10, ui_hint: "participant" }],
+    ui_hint: "draft",
+  };
+  assert.deepEqual(projectTransaction(display), {
+    kind: "expense",
+    amount: 30,
+    split_with: [{ person: "Friend", amount: 10 }],
+  });
+});
+
+test("signed-in Worker REST and MCP log/undo ordinary entries; MCP and Telegram post each ordinary batch item", async (t) => {
+  const { db, sql, settings } = workspace();
+  // Exercise the real HTTP routing, session/key lookup, CSRF and tools/call dispatch.
+  // The two disjoint schemas share one local SQLite fixture; no outbound fetch is allowed.
+  for (const m of migrations.control) for (const statement of m.statements) sql.exec(statement);
+  t.mock.method(Db.prototype, "many", db.many);
+  t.mock.method(Db.prototype, "tx", db.tx);
+  t.mock.method(globalThis, "fetch", () => {
+    throw Error("Unexpected outbound request");
+  });
+  const session = crypto.randomUUID();
+  const key = `wbb_${crypto.randomUUID()}`;
+  sql
+    .prepare(
+      "INSERT INTO users(id,email,name,db_name,db_url,created_at,bot_key_hash) VALUES('owner','owner@example.invalid','Fixture','local','https://workspace.invalid','now',?)",
+    )
+    .run(await sha256(key));
+  sql
+    .prepare("INSERT INTO sessions(hash,user_id,created_at,expires_at) VALUES(?,'owner','now','9999-01-01')")
+    .run(await sha256(session));
+  const env = { CONTROL_DB_URL: "https://control.invalid", TURSO_GROUP_TOKEN: "fixture" } as Env;
+  async function api(method: string, path: string, data?: object) {
+    const req = new Request(`https://app.invalid/api/money/${path}`, {
+      method,
+      headers: { Cookie: `wb_session=${session}`, "Content-Type": "application/json", "X-Requested-With": "briefing" },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    });
+    const res = await worker.fetch(req, env, {} as ExecutionContext);
+    assert.ok(res.ok, await res.clone().text());
+    return res.json();
+  }
+  async function rpc(name: string, args: object) {
+    const req = new Request("https://app.invalid/mcp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const res = await worker.fetch(req, env, {} as ExecutionContext);
+    assert.equal(res.status, 200);
+    const { result } = await res.json();
+    assert.equal(result.isError, false, JSON.stringify(result.content));
+    return result.structuredContent;
+  }
+  const { account } = await api("POST", "accounts", { name: "Test wallet", type: "cash", opening_balance: 500 });
+  const expense = { kind: "expense", account: account.name, amount: 25, merchant: "Lunch" };
+  const rest = await api("POST", "transactions", expense);
+  assert.equal(rest.transaction.account_id, account.id);
+  assert.deepEqual((await api("DELETE", `transactions/${rest.transaction.id}`)).reversed, []);
+  const logged = await rpc("log_transaction", { ...expense, merchant: "Snack" });
+  assert.equal(logged.transaction.account_id, account.id);
+  assert.deepEqual((await rpc("delete_transaction", { id: logged.transaction.id, confirm: true })).reversed, []);
+  const entries = [
+    { ...expense, merchant: "Grocery" },
+    { ...expense, merchant: "Bus" },
+  ];
+  const batch = await rpc("log_transaction", { items: entries });
+  assert.deepEqual(
+    batch.results.map((r: { transaction: { merchant: string } }) => r.transaction.merchant),
+    ["Grocery", "Bus"],
+  );
+  const parsed = await executeMoneyIntent(db, settings, { action: "money_log", items: entries }, false);
+  assert.match(parsed.html, /Logged 2 items/);
+  const single = await executeMoneyIntent(db, settings, { action: "money_log", ...expense }, false);
+  const undo = single.buttons?.[0]?.[0]?.callback_data;
+  assert.ok(undo);
+  assert.match((await handleMoneyCallback(db, settings, undo)) ?? "", /Undid TX-/);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM money_transactions WHERE deleted_at IS NULL").get()?.n, 4);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM money_domain_receipts").get()?.n, 0);
+});
+
+test("dedicated parent and compound bill/savings operations certify only their completed effects", async () => {
+  const { db, sql, settings } = workspace();
+  const bank = await saveAccount(db, settings, { name: "Current", type: "bank", opening_balance: 1000 });
+  const savings = await saveAccount(db, settings, { name: "Reserve", type: "savings" });
+  const goal = await saveSavingsGoal(db, settings, { name: "Rainy day", target: 900, linked_account: savings.id });
+  const bill = await saveBill(db, settings, {
+    name: "Regular savings",
+    amount: 75,
+    account: bank.id,
+    pay_to_account_id: savings.id,
+    due_day: 12,
+    next_due_date: "2026-12-12",
+  });
+  const { transaction_id: pay } = await payBill(db, settings, bill.id);
+  assert.ok(pay);
+  const proofs = (id: string) =>
+    sql
+      .prepare("SELECT operation, target_id, detail_id FROM money_domain_receipts WHERE tx_id = ? ORDER BY operation")
+      .all(id)
+      .map((r) => ({ ...r }));
+  const sc = sql.prepare("SELECT id FROM money_savings_contributions WHERE tx_id = ?").get(pay);
+  assert.ok(sc);
+  assert.deepEqual(proofs(pay), [
+    { operation: "bill_payment", target_id: bill.id, detail_id: null },
+    { operation: "savings_transfer", target_id: goal.id, detail_id: sc.id },
+  ]);
+  await deleteTransaction(db, pay);
+  assert.equal((await listSavingsGoals(db, settings))[0]?.saved_minor, 0);
+  assert.equal((await listBills(db, settings))[0]?.next_due_date, "2026-12-12");
+  const { planned } = await savePlannedExpense(db, settings, { title: "Service", amount: 100 });
+  const partial = await completePlannedExpense(db, settings, planned.id, { amount: 25, partial: true });
+  assert.deepEqual(proofs(partial.transaction_id), [
+    { operation: "plan_payment", target_id: planned.id, detail_id: null },
+  ]);
+  await deleteTransaction(db, partial.transaction_id);
+  assert.equal(
+    sql.prepare("SELECT paid_minor FROM money_planned_expenses WHERE id = ?").get(planned.id)?.paid_minor,
+    0,
+  );
+  const loan = await recordIou(db, settings, {
+    direction: "owed_to_me",
+    person: "Friend",
+    amount: 20,
+    account: bank.id,
+  });
+  assert.ok(loan.transaction_id);
+  const settled = await settleIou(db, settings, loan.iou.id, { amount: 5, account: bank.id });
+  assert.ok(settled.transaction_id);
+  assert.deepEqual(proofs(loan.transaction_id), [{ operation: "iou_origin", target_id: loan.iou.id, detail_id: null }]);
+  assert.deepEqual(proofs(settled.transaction_id), [
+    { operation: "iou_repayment", target_id: loan.iou.id, detail_id: null },
+  ]);
+  await deleteTransaction(db, settled.transaction_id);
+  assert.equal((await listIous(db)).ious[0]?.remaining_minor, 2000);
+  await deleteTransaction(db, loan.transaction_id);
+  assert.equal((await listIous(db, { includeSettled: true })).ious[0]?.status, "forgiven");
+});
+
+test("split participants and account reassignment use the generated group and IOU receipts", async () => {
+  const { db, sql, settings } = workspace();
+  const a = await saveAccount(db, settings, { name: "First wallet", type: "cash" });
+  const b = await saveAccount(db, settings, { name: "Second wallet", type: "cash" });
+  const lunch = {
+    kind: "expense",
+    amount: 60,
+    my_share: 35,
+    split_with: [{ person: "Guest", amount: 25 }],
+    op_id: "lunch-split",
+  };
+  const split = await logTransaction(db, settings, lunch);
+  assert.equal((await logTransaction(db, settings, lunch)).transaction.id, split.transaction.id);
+  const root = split.transaction;
+  assert.ok(root.split_group_id);
+  const rows = sql
+    .prepare("SELECT * FROM money_domain_receipts WHERE target_id = ? ORDER BY operation")
+    .all(root.split_group_id);
+  assert.deepEqual(
+    rows.map((r) => [r.operation, r.detail_id]),
+    [
+      ["split_root", null],
+      ["split_share", split.created_ious?.[0]],
+    ],
+  );
+  const member = String(rows[1]?.tx_id);
+  const account = () => sql.prepare("SELECT account_id FROM money_transactions WHERE id = ?").get(member)?.account_id;
+  assert.deepEqual((await assignTransactionAccounts(db, settings, [{ id: root.id, account: a.id }])).errors, []);
+  assert.equal(account(), a.id);
+  await editTransaction(db, settings, root.id, { account: b.id });
+  assert.equal(account(), b.id);
+  await deleteTransaction(db, root.id);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM money_transactions WHERE deleted_at IS NULL").get()?.n, 0);
+  assert.equal((await listIous(db, { includeSettled: true })).ious[0]?.status, "forgiven");
+});
+
+test("forward migration does not certify historical bill payments, even when the ledger and parent agree", async () => {
+  const id = "TX-0001";
+  const bill = "BL-001";
+  // Ordinary paid monthly bill in a v12 workspace, before typed receipts existed.
+  const { db, sql, settings } = workspace((old) => {
+    old
+      .prepare(
+        "INSERT INTO money_bills (id,name,expected_amount_minor,last_paid_amount_minor,due_day,next_due_date,created_at,updated_at) VALUES (?,'Historical membership',5000,5000,12,'2026-12-12','2026-10-12','2026-11-12')",
+      )
+      .run(bill);
+    old
+      .prepare(
+        "INSERT INTO money_transactions (id,kind,amount_minor,bill_id,occurred_on,budget_month,created_at,updated_at) VALUES (?,'expense',5000,?,'2026-11-12','2026-11','2026-11-12','2026-11-12')",
+      )
+      .run(id, bill);
+  });
+  const snapshot = () =>
+    ["money_transactions", "money_bills", "money_domain_receipts", "money_audit_log"].map((t) =>
+      sql.prepare(`SELECT * FROM ${t}`).all(),
+    );
+  const before = snapshot();
+  assert.equal(before[2]?.length, 0);
+  await assert.rejects(deleteTransaction(db, id), { status: 409, code: "unverified_money_effect" });
+  assert.deepEqual(snapshot(), before);
+  // An uncertified previous payment is not evidence for rewriting the parent's prior amounts.
+  const paid = await payBill(db, settings, bill);
+  assert.ok(paid.transaction_id);
+  const crossover = snapshot();
+  await assert.rejects(deleteTransaction(db, paid.transaction_id), { status: 409, code: "unverified_money_effect" });
+  assert.deepEqual(snapshot(), crossover);
+});
+
+test("each posting interface can replay its own savings transfer; the ordinary ledger eligibility is explicit", async () => {
+  const { db, sql, settings } = workspace();
+  const bank = await saveAccount(db, settings, { name: "Checking", type: "bank" });
+  const savings = await saveAccount(db, settings, { name: "Savings", type: "savings" });
+  const goal = await saveSavingsGoal(db, settings, { name: "Fund", target: 300, linked_account: savings.id });
+  const transfer = { kind: "transfer", amount: 25, account: bank.id, to_account: savings.id, op_id: "deposit-1" };
+  const deposit = await logTransaction(db, settings, transfer);
+  assert.equal((await logTransaction(db, settings, transfer)).transaction.id, deposit.transaction.id);
+  const contribution = {
+    kind: "transfer",
+    amount: 10,
+    from_account: bank.id,
+    to_account: savings.id,
+    op_id: "contribution-1",
+  };
+  const explicit = await contributeToSavingsGoal(db, settings, goal.id, contribution);
+  const again = await contributeToSavingsGoal(db, settings, goal.id, contribution);
+  assert.equal(again.contribution_id, explicit.contribution_id);
+  assert.equal(again.transaction_id, explicit.transaction_id);
+  assert.ok(explicit.transaction_id);
+  const stored = (id: string) => sql.prepare("SELECT * FROM money_transactions WHERE id = ?").get(id) as Row;
+  assert.ok(isLedgerReplay(stored(deposit.transaction.id)));
+  assert.equal(isLedgerReplay(stored(explicit.transaction_id)), false);
+  await deleteTransaction(db, explicit.transaction_id);
+  await deleteTransaction(db, deposit.transaction.id);
+  assert.equal((await listSavingsGoals(db, settings))[0]?.saved_minor, 0);
 });

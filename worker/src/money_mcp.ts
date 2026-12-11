@@ -6,7 +6,6 @@ import {
   assignTransactionAccounts,
   deleteTransaction,
   editTransaction,
-  type LogTransactionInput,
   listAccounts,
   logTransaction,
   reconcileAccount,
@@ -529,7 +528,7 @@ export async function callMoneyTool(ws: Db, name: string, args: Record<string, u
           if (!item || typeof item !== "object" || Array.isArray(item)) {
             throw new HttpError(422, "invalid", "Each entry in items must be a transaction object.");
           }
-          const r = await logTransaction(ws, settings, item as LogTransactionInput, "mcp", preloadedAccounts);
+          const r = await logTransaction(ws, settings, item, "mcp", preloadedAccounts);
           if (r.transaction.kind === "expense") expenseCats.push(r.transaction.category);
           results.push(r);
         }
@@ -541,7 +540,7 @@ export async function callMoneyTool(ws: Db, name: string, args: Record<string, u
             : {}),
         };
       }
-      const res = await logTransaction(ws, settings, args as LogTransactionInput, "mcp");
+      const res = await logTransaction(ws, settings, args, "mcp");
       const pulse =
         res.transaction.kind === "expense"
           ? await buildPostLogPulse(ws, settings, res.transaction.category)

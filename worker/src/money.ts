@@ -15,6 +15,16 @@ import {
 } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
+import { projectTransaction } from "./money_input.ts";
+import {
+  assignSplitShares,
+  type DomainLink,
+  isLedgerReplay,
+  receipt,
+  requireCompletedLink,
+  transactionEffects,
+  unverifiedEffect,
+} from "./money_receipts.ts";
 import { addCalendarDays, localParts } from "./reminders.ts";
 import { now } from "./users.ts";
 
@@ -688,40 +698,42 @@ export function autoBudgetMonth(
   return occMonth;
 }
 
-export type LogTransactionInput = {
-  kind: unknown;
-  amount_minor?: unknown;
-  amount?: unknown;
-  fee_minor?: unknown;
-  fee?: unknown;
-  account_id?: unknown;
-  account?: unknown;
-  to_account_id?: unknown;
-  to_account?: unknown;
-  category?: unknown;
-  merchant?: unknown;
-  source?: unknown;
-  note?: unknown;
-  tags?: unknown;
-  occurred_on?: unknown;
-  budget_month?: unknown;
-  planned_expense_id?: unknown;
-  bill_id?: unknown;
-  iou_id?: unknown;
-  goal_id?: unknown;
-  split_group_id?: unknown;
-  split_with?: { person: string; amount_minor?: number; amount?: number }[];
-  my_share_minor?: unknown;
-  my_share?: unknown;
-  op_id?: unknown;
-  allow_duplicate?: unknown;
-};
-
-export async function logTransaction(
+/** The public ledger accepts intent only. Domain identities never arrive through this argument. */
+export function logTransaction(
   ws: Db,
   settings: Settings,
-  input: LogTransactionInput,
+  raw: unknown,
   actor = "web",
+  preloadedAccounts?: MoneyAccountView[],
+) {
+  return writeTransaction(ws, settings, projectTransaction(raw), null, actor, preloadedAccounts);
+}
+
+/** Separate internal channel for the validated target selected by a dedicated domain operation. */
+export async function logDomainTransaction(
+  ws: Db,
+  settings: Settings,
+  input: ReturnType<typeof projectTransaction>,
+  link: DomainLink,
+  actor: string,
+  preloadedAccounts?: MoneyAccountView[],
+) {
+  const result = await writeTransaction(ws, settings, input, link, actor, preloadedAccounts);
+  if (result.deduped) {
+    // An IOU creation retry has just allocated an unused prospective ID. Verify the original instead.
+    const target = link.operation === "iou_origin" ? result.transaction.iou_id : link.target;
+    if (!target) throw unverifiedEffect(result.transaction.id);
+    await requireCompletedLink(ws, result.transaction.id, { operation: link.operation, target });
+  }
+  return result;
+}
+
+async function writeTransaction(
+  ws: Db,
+  settings: Settings,
+  input: ReturnType<typeof projectTransaction>,
+  link: DomainLink | null,
+  actor: string,
   preloadedAccounts?: MoneyAccountView[],
 ): Promise<{
   transaction: MoneyTransactionView;
@@ -729,9 +741,6 @@ export async function logTransaction(
   created_ious?: string[];
   deduped?: boolean;
 }> {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    throw new HttpError(422, "invalid", "Transaction payload must be an object.");
-  }
   const kind = String(input.kind ?? "")
     .trim()
     .toLowerCase() as MoneyTxKind;
@@ -742,10 +751,17 @@ export async function logTransaction(
   const opId = typeof input.op_id === "string" && input.op_id.trim() ? input.op_id.trim().slice(0, 120) : null;
   const accounts = preloadedAccounts ?? (await listAccounts(ws, { includeArchived: true }));
   const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
+  const replay = async (row: Row) => {
+    if (!link) {
+      if (!isLedgerReplay(row) || row.deleted_at) throw unverifiedEffect(str(row.id));
+      await transactionEffects(ws, row);
+    }
+    return { transaction: txView(row, nameMap), deduped: true };
+  };
   if (opId) {
     const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
     if (existing) {
-      return { transaction: txView(existing, nameMap), deduped: true };
+      return replay(existing);
     }
   }
 
@@ -866,18 +882,15 @@ export async function logTransaction(
 
   const at = now();
   const currency = (settings.money?.currency || "BDT").toUpperCase();
-  const plannedExpenseId =
-    typeof input.planned_expense_id === "string" && input.planned_expense_id.trim()
-      ? input.planned_expense_id.trim()
-      : null;
-  const billId = typeof input.bill_id === "string" && input.bill_id.trim() ? input.bill_id.trim() : null;
-  const iouId = typeof input.iou_id === "string" && input.iou_id.trim() ? input.iou_id.trim() : null;
-  const goalId = typeof input.goal_id === "string" && input.goal_id.trim() ? input.goal_id.trim() : null;
+  const plannedExpenseId = link?.operation === "plan_payment" ? link.target : null;
+  const billId = link?.operation === "bill_payment" ? link.target : null;
+  const iouId = link?.operation === "iou_origin" || link?.operation === "iou_repayment" ? link.target : null;
+  const goalId = link?.operation === "savings_transfer" ? link.target : null;
 
   const splitWith = Array.isArray(input.split_with)
     ? input.split_with.filter((p) => p && typeof p === "object" && String(p.person ?? "").trim())
     : [];
-  if (splitWith.length > 0 && kind === "expense") {
+  if (!link && splitWith.length > 0 && kind === "expense") {
     const splitGroupId = newGroupId("SPL");
     const participantShares: { person: string; share_minor: number }[] = [];
     const anyExplicit = splitWith.some((p) => p.amount_minor !== undefined || p.amount !== undefined);
@@ -918,8 +931,8 @@ export async function logTransaction(
       {
         sql: `INSERT INTO money_transactions
                 (id, kind, amount_minor, currency, fee_minor, account_id, to_account_id, category, merchant, note, tags_json,
-                 occurred_on, budget_month, planned_expense_id, bill_id, iou_id, goal_id, split_group_id, op_id, revision, created_at, updated_at)
-              VALUES (?, 'expense', ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 1, ?, ?)
+                 occurred_on, budget_month, split_group_id, op_id, posting_scope, revision, created_at, updated_at)
+              VALUES (?, 'expense', ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'ledger', 1, ?, ?)
               RETURNING *`,
         args: [
           mainId,
@@ -932,8 +945,6 @@ export async function logTransaction(
           JSON.stringify(tags),
           occurredOn,
           budgetMonth,
-          plannedExpenseId,
-          billId,
           splitGroupId,
           opId,
           at,
@@ -942,6 +953,7 @@ export async function logTransaction(
       },
     ];
 
+    stmts.push(receipt(mainId, "split_root", splitGroupId, myShareMinor));
     for (let i = 0; i < participantShares.length; i++) {
       const p = participantShares[i] as { person: string; share_minor: number };
       const loanTxId = txIds[i + 1] as string;
@@ -985,6 +997,7 @@ export async function logTransaction(
             at,
           ],
         },
+        receipt(loanTxId, "split_share", splitGroupId, p.share_minor, iouRowId),
       );
     }
 
@@ -1009,7 +1022,7 @@ export async function logTransaction(
     } catch (err) {
       if (opId && err instanceof DbError && /unique/i.test(err.message)) {
         const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
-        if (existing) return { transaction: txView(existing, nameMap), deduped: true };
+        if (existing) return replay(existing);
       }
       throw err;
     }
@@ -1061,13 +1074,11 @@ export async function logTransaction(
   }
 
   const id = await nextMoneyId(ws, "TX", "money_transactions", 4);
-  const splitGroupId =
-    typeof input.split_group_id === "string" && input.split_group_id.trim() ? input.split_group_id.trim() : null;
   const stmts: Stmt[] = [
     {
       sql: `INSERT INTO money_transactions
               (id, kind, amount_minor, currency, fee_minor, account_id, to_account_id, category, merchant, note, tags_json,
-               occurred_on, budget_month, planned_expense_id, bill_id, iou_id, goal_id, split_group_id, op_id, revision, created_at, updated_at)
+               occurred_on, budget_month, planned_expense_id, bill_id, iou_id, goal_id, op_id, posting_scope, revision, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             RETURNING *`,
       args: [
@@ -1087,9 +1098,9 @@ export async function logTransaction(
         plannedExpenseId,
         billId,
         iouId,
-        linkedGoalId ?? goalId,
-        splitGroupId,
+        linkedGoalId,
         opId,
+        link?.operation ?? "ledger",
         at,
         at,
       ],
@@ -1098,11 +1109,14 @@ export async function logTransaction(
 
   if (linkedGoalId && contribSignedMinor !== 0) {
     const scId = await nextMoneyId(ws, "SC", "money_savings_contributions", 4);
-    stmts.push({
-      sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
+    stmts.push(
+      {
+        sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
             VALUES (?, ?, ?, ?, 'transfer', ?, ?, ?, ?)`,
-      args: [scId, linkedGoalId, budgetMonth, contribSignedMinor, id, contribAccountId, contribNote, at],
-    });
+        args: [scId, linkedGoalId, budgetMonth, contribSignedMinor, id, contribAccountId, contribNote, at],
+      },
+      receipt(id, "savings_transfer", linkedGoalId, contribSignedMinor, scId),
+    );
   }
 
   stmts.push({
@@ -1126,7 +1140,7 @@ export async function logTransaction(
   } catch (err) {
     if (opId && err instanceof DbError && /unique/i.test(err.message)) {
       const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
-      if (existing) return { transaction: txView(existing, nameMap), deduped: true };
+      if (existing) return replay(existing);
     }
     throw err;
   }
@@ -1273,7 +1287,7 @@ export async function editTransaction(
   let nextGoalId: string | null = existing.goal_id ? str(existing.goal_id) : null;
   let transferScAction:
     | { mode: "none" }
-    | { mode: "delete" }
+    | { mode: "delete"; scId: string }
     | { mode: "update"; scId: string; goalId: string; signedMinor: number; accId: string | null }
     | { mode: "insert"; scId: string; goalId: string; signedMinor: number; accId: string | null; note: string } = {
     mode: "none",
@@ -1287,10 +1301,7 @@ export async function editTransaction(
     const isSavToLiq = Boolean(
       srcAcc && destAcc && SAVINGS_ACCOUNT_TYPES.has(srcAcc.type) && LIQUID_ACCOUNT_TYPES.has(destAcc.type),
     );
-    const existingSc = await ws.one(
-      "SELECT id, goal_id FROM money_savings_contributions WHERE tx_id = ? AND deleted_at IS NULL LIMIT 1",
-      [id],
-    );
+    const { savings: existingSc } = await transactionEffects(ws, existing);
     if (isLiqToSav || isSavToLiq) {
       const targetSavAccId = isLiqToSav ? toAccountId : accountId;
       const targetSavChanged = isLiqToSav ? toAccountId !== prevToAccountId : accountId !== prevAccountId;
@@ -1327,11 +1338,11 @@ export async function editTransaction(
           };
         }
       } else if (existingSc) {
-        transferScAction = { mode: "delete" };
+        transferScAction = { mode: "delete", scId: str(existingSc.id) };
       }
     } else {
       nextGoalId = null;
-      if (existingSc) transferScAction = { mode: "delete" };
+      if (existingSc) transferScAction = { mode: "delete", scId: str(existingSc.id) };
     }
   }
 
@@ -1361,49 +1372,61 @@ export async function editTransaction(
     },
   ];
 
-  // Propagate account assignment to split-bill sibling Lending transactions & IOUs
+  // Propagate account assignment only to certified sibling lending transactions.
   const splitGroupId = existing.split_group_id ? str(existing.split_group_id) : null;
   if (splitGroupId && !existing.iou_id && accountId !== prevAccountId) {
-    stmts.push({
-      sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
-            WHERE split_group_id = ? AND id != ? AND deleted_at IS NULL`,
-      args: [accountId, at, splitGroupId, id],
-    });
+    await transactionEffects(ws, existing);
+    stmts.push(assignSplitShares(id, splitGroupId, accountId, at));
   }
 
   if (transferScAction.mode === "update") {
-    stmts.push({
-      sql: `UPDATE money_savings_contributions
+    stmts.push(
+      {
+        sql: `UPDATE money_savings_contributions
             SET goal_id = ?, amount_minor = ?, month = ?, account_id = ?
             WHERE id = ?`,
-      args: [
-        transferScAction.goalId,
-        transferScAction.signedMinor,
-        budgetMonth,
-        transferScAction.accId,
-        transferScAction.scId,
-      ],
-    });
+        args: [
+          transferScAction.goalId,
+          transferScAction.signedMinor,
+          budgetMonth,
+          transferScAction.accId,
+          transferScAction.scId,
+        ],
+      },
+      {
+        sql: "UPDATE money_domain_receipts SET target_id = ?, amount_minor = ? WHERE tx_id = ? AND operation = 'savings_transfer' AND detail_id = ?",
+        args: [transferScAction.goalId, transferScAction.signedMinor, id, transferScAction.scId],
+      },
+    );
   } else if (transferScAction.mode === "insert") {
-    stmts.push({
-      sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
+    stmts.push(
+      {
+        sql: `INSERT INTO money_savings_contributions (id, goal_id, month, amount_minor, kind, tx_id, account_id, note, created_at)
             VALUES (?, ?, ?, ?, 'transfer', ?, ?, ?, ?)`,
-      args: [
-        transferScAction.scId,
-        transferScAction.goalId,
-        budgetMonth,
-        transferScAction.signedMinor,
-        id,
-        transferScAction.accId,
-        transferScAction.note,
-        at,
-      ],
-    });
+        args: [
+          transferScAction.scId,
+          transferScAction.goalId,
+          budgetMonth,
+          transferScAction.signedMinor,
+          id,
+          transferScAction.accId,
+          transferScAction.note,
+          at,
+        ],
+      },
+      receipt(id, "savings_transfer", transferScAction.goalId, transferScAction.signedMinor, transferScAction.scId),
+    );
   } else if (transferScAction.mode === "delete") {
-    stmts.push({
-      sql: "UPDATE money_savings_contributions SET deleted_at = ? WHERE tx_id = ? AND deleted_at IS NULL",
-      args: [at, id],
-    });
+    stmts.push(
+      {
+        sql: "UPDATE money_savings_contributions SET deleted_at = ? WHERE id = ? AND tx_id = ? AND deleted_at IS NULL",
+        args: [at, transferScAction.scId, id],
+      },
+      {
+        sql: "DELETE FROM money_domain_receipts WHERE tx_id = ? AND operation = 'savings_transfer' AND detail_id = ?",
+        args: [id, transferScAction.scId],
+      },
+    );
   }
 
   stmts.push({
@@ -1469,7 +1492,9 @@ export async function assignTransactionAccounts(
   const uniqueIds = [...new Set(parsed.map((p) => p.id))];
   const placeholders = uniqueIds.map(() => "?").join(", ");
   const existingRows = await ws.all(
-    `SELECT * FROM money_transactions WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+    `SELECT t.*, EXISTS (SELECT 1 FROM money_domain_receipts r
+       WHERE r.tx_id = t.id AND r.operation = 'split_root' AND r.target_id = t.split_group_id) AS certified_split_root
+       FROM money_transactions t WHERE t.id IN (${placeholders}) AND t.deleted_at IS NULL`,
     uniqueIds,
   );
   const rowById = new Map(existingRows.map((r) => [str(r.id), r]));
@@ -1507,6 +1532,15 @@ export async function assignTransactionAccounts(
       complexTransfers.push(item);
       continue;
     }
+    if (
+      existing.split_group_id &&
+      !existing.iou_id &&
+      resolvedAccId !== curAccId &&
+      !num(existing.certified_split_root)
+    ) {
+      errors.push({ id: item.id, error: unverifiedEffect(item.id).message });
+      continue;
+    }
     validUpdates.push({ id: item.id, row: existing, accId: resolvedAccId });
     rowById.set(item.id, { ...existing, account_id: resolvedAccId });
   }
@@ -1526,11 +1560,7 @@ export async function assignTransactionAccounts(
       const splitGroupId = u.row.split_group_id ? str(u.row.split_group_id) : null;
       const prevAccId = u.row.account_id ? str(u.row.account_id) : null;
       if (splitGroupId && !u.row.iou_id && u.accId !== prevAccId) {
-        stmts.push({
-          sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
-                WHERE split_group_id = ? AND id != ? AND deleted_at IS NULL`,
-          args: [u.accId, at, splitGroupId, u.id],
-        });
+        stmts.push(assignSplitShares(u.id, splitGroupId, u.accId, at));
       }
       stmts.push({
         sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -1605,117 +1635,120 @@ export async function deleteTransaction(
   const stmts: Stmt[] = [];
 
   // Pre-validate IOU / split safety BEFORE committing any mutation (and re-verify atomically in ws.tx guard)
-  const iouId = existing.iou_id ? str(existing.iou_id) : null;
-  const splitGroupId = existing.split_group_id ? str(existing.split_group_id) : null;
-  const peId = existing.planned_expense_id ? str(existing.planned_expense_id) : null;
-  const billId = existing.bill_id ? str(existing.bill_id) : null;
+  const effects = await transactionEffects(ws, existing);
+  const iouId = str(existing.iou_id);
+  const splitGroupId = effects.split ? str(effects.split.target_id) : null;
+  const peId = effects.plan ? str(effects.plan.target_id) : null;
+  const billId = effects.bill ? str(effects.bill.target_id) : null;
   const guardedUnsettledIouIds: string[] = [];
 
-  if (iouId) {
+  if (effects.iou) {
     const iou = await ws.one("SELECT * FROM money_ious WHERE id = ?", [iouId]);
-    if (iou) {
-      if (str(iou.source_tx_id) === id) {
-        if (num(iou.remaining_minor) !== num(iou.principal_minor)) {
-          throw new HttpError(
-            409,
-            "has_settlements",
-            `Cannot delete ${id} while IOU ${iouId} has partial/full repayments. Undo the repayment transaction(s) first.`,
-          );
-        }
-        guardedUnsettledIouIds.push(iouId);
-        stmts.push({
-          sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
-          args: [at, iouId],
-        });
-        reversed.push(`IOU ${iouId} cancelled`);
-      } else {
-        const txAmt = num(existing.amount_minor);
-        stmts.push({
-          sql: `UPDATE money_ious
-                SET remaining_minor = MIN(principal_minor, remaining_minor + ?),
-                    status = CASE WHEN MIN(principal_minor, remaining_minor + ?) >= principal_minor THEN 'open' ELSE 'partial' END,
-                    revision = revision + 1, updated_at = ?
-                WHERE id = ?`,
-          args: [txAmt, txAmt, at, iouId],
-        });
-        reversed.push(`IOU ${iouId} repayment reversed`);
+    if (!iou) throw unverifiedEffect(id);
+    const isOrigin = effects.iou.operation !== "iou_repayment";
+    if (isOrigin !== (str(iou.source_tx_id) === id)) throw unverifiedEffect(id);
+    if (isOrigin) {
+      if (num(iou.remaining_minor) !== num(iou.principal_minor)) {
+        throw new HttpError(
+          409,
+          "has_settlements",
+          `Cannot delete ${id} while IOU ${iouId} has partial/full repayments. Undo the repayment transaction(s) first.`,
+        );
       }
+      guardedUnsettledIouIds.push(iouId);
+      stmts.push({
+        sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
+        args: [at, iouId],
+      });
+      reversed.push(`IOU ${iouId} cancelled`);
+    } else {
+      const txAmt = num(effects.iou.amount_minor);
+      stmts.push({
+        sql: `UPDATE money_ious
+              SET remaining_minor = MIN(principal_minor, remaining_minor + ?),
+                  status = CASE WHEN MIN(principal_minor, remaining_minor + ?) >= principal_minor THEN 'open' ELSE 'partial' END,
+                  revision = revision + 1, updated_at = ?
+              WHERE id = ?`,
+        args: [txAmt, txAmt, at, iouId],
+      });
+      reversed.push(`IOU ${iouId} repayment reversed`);
     }
   }
 
-  if (splitGroupId && !iouId) {
+  if (splitGroupId && effects.split?.operation === "split_root") {
+    // A group label is not a membership list: only shares created with the root can be undone.
     const siblings = await ws.all(
-      "SELECT id, iou_id FROM money_transactions WHERE split_group_id = ? AND id != ? AND deleted_at IS NULL",
-      [splitGroupId, id],
+      `SELECT r.tx_id, r.detail_id, t.split_group_id, t.iou_id, i.source_tx_id, i.remaining_minor, i.principal_minor
+       FROM money_domain_receipts r JOIN money_transactions t ON t.id = r.tx_id
+       LEFT JOIN money_ious i ON i.id = r.detail_id
+       WHERE r.operation = 'split_share' AND r.target_id = ? AND t.deleted_at IS NULL`,
+      [splitGroupId],
     );
     for (const sib of siblings) {
-      if (sib.iou_id) {
-        const sibIouId = str(sib.iou_id);
-        const sibIou = await ws.one("SELECT id, remaining_minor, principal_minor FROM money_ious WHERE id = ?", [
-          sibIouId,
-        ]);
-        if (sibIou && num(sibIou.remaining_minor) !== num(sibIou.principal_minor)) {
-          throw new HttpError(
-            409,
-            "has_settlements",
-            `Cannot undo split bill ${id} because ${str(sibIou.id)} already has repayments. Undo the repayment(s) first.`,
-          );
-        }
-        guardedUnsettledIouIds.push(sibIouId);
+      const sibId = str(sib.tx_id);
+      const sibIouId = str(sib.detail_id);
+      if (sib.split_group_id !== splitGroupId || sib.iou_id !== sibIouId || sib.source_tx_id !== sibId) {
+        throw unverifiedEffect(sibId);
       }
-    }
-    for (const sib of siblings) {
-      stmts.push({
-        sql: "UPDATE money_transactions SET deleted_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-        args: [at, at, str(sib.id)],
-      });
-      if (sib.iou_id) {
-        stmts.push({
+      if (num(sib.remaining_minor) !== num(sib.principal_minor)) {
+        throw new HttpError(
+          409,
+          "has_settlements",
+          `Cannot undo split bill ${id} because ${sibIouId} already has repayments. Undo the repayment(s) first.`,
+        );
+      }
+      guardedUnsettledIouIds.push(sibIouId);
+      stmts.push(
+        {
+          sql: "UPDATE money_transactions SET deleted_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+          args: [at, at, sibId],
+        },
+        {
           sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
-          args: [at, str(sib.iou_id)],
-        });
-      }
+          args: [at, sibIouId],
+        },
+      );
     }
     if (siblings.length > 0) reversed.push(`${siblings.length} split receivables`);
   }
 
-  const scRows = await ws.all("SELECT id FROM money_savings_contributions WHERE tx_id = ? AND deleted_at IS NULL", [
-    id,
-  ]);
-  if (scRows.length > 0) {
+  if (effects.savings) {
     stmts.push({
-      sql: "UPDATE money_savings_contributions SET deleted_at = ? WHERE tx_id = ? AND deleted_at IS NULL",
-      args: [at, id],
+      sql: "UPDATE money_savings_contributions SET deleted_at = ? WHERE id = ? AND tx_id = ? AND deleted_at IS NULL",
+      args: [at, str(effects.savings.id), id],
     });
-    reversed.push(`savings contribution (${scRows.length})`);
+    reversed.push("savings contribution (1)");
   }
 
-  if (peId) {
+  if (peId && effects.plan) {
     const pe = await ws.one("SELECT id FROM money_planned_expenses WHERE id = ?", [peId]);
-    if (pe) {
-      const txAmt = num(existing.amount_minor);
-      stmts.push({
-        sql: `UPDATE money_planned_expenses
+    if (!pe) throw unverifiedEffect(id);
+    const txAmt = num(effects.plan.amount_minor);
+    stmts.push({
+      sql: `UPDATE money_planned_expenses
               SET paid_minor = MAX(0, paid_minor - ?),
                   actual_minor = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN NULL ELSE MAX(0, paid_minor - ?) END,
                   status = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN 'planned' ELSE 'partial' END,
                   revision = revision + 1, updated_at = ?
               WHERE id = ?`,
-        args: [txAmt, txAmt, txAmt, txAmt, at, peId],
-      });
-      reversed.push(`planned expense ${peId}`);
-    }
+      args: [txAmt, txAmt, txAmt, txAmt, at, peId],
+    });
+    reversed.push(`planned expense ${peId}`);
   }
 
   if (billId) {
     const [bill, latestBillTxs] = await ws.many([
       { sql: "SELECT * FROM money_bills WHERE id = ?", args: [billId] },
       {
-        sql: "SELECT id, amount_minor FROM money_transactions WHERE bill_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 3",
+        sql: `SELECT t.id, r.amount_minor FROM money_transactions t LEFT JOIN money_domain_receipts r
+              ON r.tx_id = t.id AND r.operation = 'bill_payment' AND r.target_id = t.bill_id
+              WHERE t.bill_id = ? AND t.deleted_at IS NULL ORDER BY t.created_at DESC, t.id DESC LIMIT 3`,
         args: [billId],
       },
     ]);
     const bRow = bill?.[0];
+    // Do not derive cached payment amounts or schedule decisions from uncertified history.
+    if (!bRow || latestBillTxs?.some((tx) => tx.amount_minor === null)) throw unverifiedEffect(id);
     const priorTx = latestBillTxs?.[1];
     const prevPriorTx = latestBillTxs?.[2];
     const billStatus = bRow ? str(bRow.status) : "";
@@ -1759,8 +1792,10 @@ export async function deleteTransaction(
 
   // Primary soft-delete + all reversals + audit log in ONE atomic guarded transaction
   const auditSummary = `Deleted ${id}${reversed.length ? ` (reversed: ${reversed.join(", ")})` : ""}`.slice(0, 300);
-  const guardClauses = ["EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL)"];
-  const guardArgs: (string | number)[] = [id];
+  const guardClauses = [
+    "EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?)",
+  ];
+  const guardArgs: (string | number)[] = [id, num(existing.revision)];
   if (guardedUnsettledIouIds.length > 0) {
     const ph = guardedUnsettledIouIds.map(() => "?").join(", ");
     guardClauses.push(
@@ -1788,8 +1823,13 @@ export async function deleteTransaction(
     );
   } catch (err) {
     if (err instanceof DbError && err.guard) {
-      const stillAlive = await ws.one("SELECT id FROM money_transactions WHERE id = ? AND deleted_at IS NULL", [id]);
+      const stillAlive = await ws.one("SELECT revision FROM money_transactions WHERE id = ? AND deleted_at IS NULL", [
+        id,
+      ]);
       if (!stillAlive) throw new HttpError(404, "not_found", `Transaction ${id} was already deleted.`);
+      if (num(stillAlive.revision) !== num(existing.revision)) {
+        throw new HttpError(409, "conflict", `Transaction ${id} changed. Reload before undoing it.`);
+      }
       throw new HttpError(
         409,
         "has_settlements",
