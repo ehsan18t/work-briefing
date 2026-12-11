@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from googleapiclient.errors import HttpError
 
-from connectors.rate_limit import QuotaPacer, execute_with_retry
+from connectors.google_windows import chat_since
+from connectors.rate_limit import GoogleReadIncomplete, QuotaPacer, execute_with_retry
 from core.db import WorkspaceDB, utc_now_iso
 
 CHANNEL_ROLE_ORDER = ("work", "announcement", "info", "learning", "general")
@@ -208,7 +209,9 @@ def _fetch_and_store_thread_root(
             cost=1,
             label="chat",
         )
-    except Exception:
+    except HttpError:
+        # Permanently inaccessible context is optional. Let GoogleReadIncomplete propagate:
+        # storing this reply first would make the root look like an already-known thread.
         return
 
     msgs = resp.get("messages", [])
@@ -275,13 +278,7 @@ def sync_chat(
         }
 
     now = datetime.now(timezone.utc)
-    if since_dt is None:
-        saved = db.get_sync_value("last_sync_chat")
-        since_dt = (
-            datetime.fromisoformat(saved) - timedelta(minutes=5)
-            if saved
-            else now - timedelta(days=2)
-        )
+    since_dt = chat_since(db, since_dt, now)
 
     channels_cfg = chat_cfg.get("channels") or {}
     if not any(channels_cfg.get(r) for r in CHANNEL_ROLE_ORDER) and not chat_cfg.get("project_spaces"):
@@ -353,9 +350,8 @@ def sync_chat(
                     cost=1,
                     label="chat",
                 )
-            except HttpError as exc:
-                status = getattr(exc.resp, "status", None)
-                if status in (403, 404):
+            except (HttpError, GoogleReadIncomplete) as exc:
+                if isinstance(exc, HttpError) and (status := exc.status_code) in (403, 404):
                     inaccessible_spaces.append(f"{space_lbl} (HTTP {status})")
                 else:
                     read_failed = True

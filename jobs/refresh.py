@@ -400,7 +400,7 @@ class Job:
     def connect_google(self, config: dict[str, Any]) -> None:
         from jobs.broker import Broker
 
-        row = self.db.execute("SELECT status, generation FROM google_connection WHERE id = 1")
+        row = self.db.execute("SELECT status, generation, email FROM google_connection WHERE id = 1")
         status = row[0]["status"] if row else "disconnected"
         self.google_gen = int(row[0]["generation"]) if row else 0
         api, key = env("BRIEFING_API_URL"), env("BRIEFING_JOB_KEY")
@@ -416,6 +416,8 @@ class Job:
                     section["enabled"] = False
                     self.sources[name] = {"state": "needs_connection", "detail": problem}
             return
+        email = str(row[0]["email"] or "").strip().lower()
+        config["auth"]["sync_account"] = ["hosted", email or self.google_gen]
         broker = Broker(api, key)
         cache: list[Any] = []
 

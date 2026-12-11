@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from googleapiclient.errors import HttpError
 
-from connectors.rate_limit import QuotaPacer, execute_with_retry
+from connectors.google_windows import drive_floors
+from connectors.rate_limit import GoogleReadIncomplete, QuotaPacer, execute_with_retry
 from core import localtime
 from core.db import WorkspaceDB
 
@@ -263,6 +264,8 @@ def _export_doc_as_markdown(
                 body = (tabs[0][1].get("body") or {}).get("content") or []
                 single_tab_fallback = _render_structural_elements(body)
         except HttpError:
+            # Only a permanent Docs failure can fall back to a potentially single-tab export.
+            # An exhausted temporary read must not mark that partial version as authoritative.
             pass
 
     try:
@@ -325,6 +328,8 @@ def sync_drive_transcripts(
     calendar_doc_meta: dict[str, dict[str, str]] | None = None,
     since_dt: datetime | None = None,
     update_watermark: bool = True,
+    catchup_since_dt: datetime | None = None,
+    calendar_complete: bool = True,
 ) -> dict[str, int]:
     cfg = config.get("drive_transcripts", {})
     if not cfg.get("enabled", True):
@@ -334,25 +339,9 @@ def sync_drive_transcripts(
         }
 
     now = datetime.now(timezone.utc)
-    explicit_since = since_dt is not None
-    if since_dt is None:
-        saved = db.get_sync_value("last_sync_drive")
-        since_dt = (
-            datetime.fromisoformat(saved) - timedelta(hours=1)
-            if saved
-            else now - timedelta(days=7)
-        )
-    else:
-        saved = None
-
+    since_dt, normal_catchup = drive_floors(db, since_dt, now)
     since_iso = since_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Sharing a Drive doc or delayed Gemini processing does not always update modifiedTime
-    # past the last watermark; look back 3 days for docs not yet saved in transcripts.
-    if not explicit_since and saved:
-        catchup_dt = min(since_dt, now - timedelta(days=3))
-        catchup_iso = catchup_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    else:
-        catchup_iso = since_iso
+    catchup_iso = (catchup_since_dt or normal_catchup).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     excluded_titles: list[str] = list(cfg.get("exclude_title_keywords") or [])
     min_chars = int(cfg.get("min_substantive_chars", 80))
     transcripts_dir = config.get("storage", {}).get("transcripts_dir", "data/transcripts")
@@ -362,7 +351,7 @@ def sync_drive_transcripts(
 
     candidates: dict[str, dict[str, str]] = {}
     inaccessible_notices: list[str] = []
-    read_failed = False
+    read_failed = not calendar_complete
 
     def _query_drive(q: str) -> None:
         page_token: str | None = None
@@ -440,9 +429,8 @@ def sync_drive_transcripts(
                     and (recently_modified or late_shared_missing)
                 ):
                     candidates[doc_id] = meta
-            except HttpError as exc:
-                status = getattr(exc.resp, "status", None)
-                if status in (403, 404):
+            except (HttpError, GoogleReadIncomplete) as exc:
+                if isinstance(exc, HttpError) and (status := exc.status_code) in (403, 404):
                     inaccessible_notices.append(
                         f"{desc}: not shared with your account or deleted (HTTP {status})"
                     )
@@ -472,9 +460,8 @@ def sync_drive_transcripts(
             markdown = _export_doc_as_markdown(
                 drive_service, docs_service, drive_pacer, docs_pacer, file_id
             )
-        except HttpError as exc:
-            status = getattr(exc.resp, "status", None)
-            if status in (403, 404):
+        except (HttpError, GoogleReadIncomplete) as exc:
+            if isinstance(exc, HttpError) and (status := exc.status_code) in (403, 404):
                 inaccessible_notices.append(f"{desc}: export blocked (HTTP {status})")
                 stats["inaccessible"] += 1
             else:

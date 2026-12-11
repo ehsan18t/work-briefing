@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from connectors.google_windows import calendar_since
 from connectors.rate_limit import QuotaPacer, execute_with_retry
 from core import localtime
 from core.db import WorkspaceDB
@@ -91,12 +92,7 @@ def sync_calendar(
         return {"inserted": 0, "updated": 0, "unchanged": 0}, {}
 
     now = datetime.now(timezone.utc)
-    if since_dt is None:
-        lookback = int(cal_cfg.get("lookback_days", 3))
-        drive_cfg = config.get("drive_transcripts") or {}
-        if drive_cfg.get("enabled", True) and drive_cfg.get("include_calendar_attachments", True):
-            lookback = max(lookback, 3)
-        since_dt = now - timedelta(days=lookback)
+    since_dt = calendar_since(config, since_dt, now)
     if until_dt is None:
         until_dt = now + timedelta(days=int(cal_cfg.get("lookahead_days", 14)))
 
