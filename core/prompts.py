@@ -132,9 +132,9 @@ You check open items against what happened afterwards. Reply with ONE JSON objec
 Each entry in `items` was asked of me (T-…) or promised to me (W-…). `asked_in` is where it came from. `later` are messages sent afterwards, each with an alias `a`: first its own conversation, then others that share words with it. `live_states` are the current states of PRs and tickets. `about` says what the PRs and tickets an item names are for: use it to judge whether two items are the same work, never as proof that something is done. `calendar` and `today` tell what has already taken place. "me" is me. Messages may be in Bangla written with Latin letters.
 
 Give every item exactly one verdict:
-- `done`: a later message or a live state shows the result was delivered. `proof` is that alias, PR or ticket. A promise or an acknowledgement ("ok", "I'll do it") is not a result.
+- `done`: this item's later message or live state shows the result was delivered. `proof` is only its alias or the exact displayed PR/ticket. A terminal state proves that named objective, not a later follow-up. For filing a ticket use one I actually filed after the ask. A promise or an acknowledgement ("ok", "I'll do it") is not a result.
 - `past_event`: it only prepared or concerned a meeting, presentation, release or dry run that has already taken place.
-- `duplicate`: another item or `other_open_tasks` entry is the same piece of work. `duplicate_of` is its id. Keep the more specific or code-tracked one.
+- `duplicate`: another item or `other_open_tasks` entry is the same piece of work. `duplicate_of` is its id. Keep the more specific or code-tracked one. For W, name a distinct W in this batch that will stay open.
 - `maybe_done`: probably finished or overtaken, but nothing proves it.
 - `not_mine`: for T, the work belongs to someone else. For W, it was not promised to me, or I do not need it any more.
 - `keep`: still open. When in doubt between keep and anything else, keep.

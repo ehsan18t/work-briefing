@@ -94,3 +94,29 @@ not this trigger or any DDL, to Turso.
 
 Use the updated engine for a deliberate re-import or task rebuild;
 restore a matching pre-upgrade backup before an intentional rollback.
+
+### Reviewing open tasks and waiting notes
+
+Run `python -m jobs.manual review-next`, answer that prompt, then run
+`python -m jobs.manual review-apply manual/reply.json`. Use the same helper for
+the eventual push. Old saved review manifests have no per-item evidence: keep
+your files, run `review-next --rebuild` and answer the new prompt rather than
+reusing an old reply. Do not run review-apply while a push is in progress.
+
+A later message must belong to that item's candidates and come after its latest
+known ask. Task delivery messages must be from you; waiting-note delivery can be
+reported by either side. A named terminal PR/ticket is evidence of its current
+state, not that someone sent a separate email or document. Filing a ticket needs
+a matching issue you reported with a known later Jira creation time. The model
+still judges the meaning of the content; a message alias alone doesn't establish
+what was delivered.
+
+Chat edit times and Jira creation times are available when the connector observes
+them. They aren't reconstructed from fetch/update times. Existing historical
+rows may lack this information; there is no historical repair in this change.
+Dated meeting titles supply the meeting day, not a fictional time of day.
+Changes to the reviewed item, its sources, or a cited row can invalidate a saved
+decision. A waiting-note duplicate requires a distinct open survivor; an
+intervening closure of that survivor at checkpoint/push keeps the subject open
+without discarding other valid changes. These checks do not lock a survivor
+against a deliberate *later* dismissal.
