@@ -791,35 +791,36 @@ async function current(ws: Db, id: string): Promise<Row> {
   return row;
 }
 
-async function guarded(
-  ws: Db,
+function taskWrites(
   id: string,
-  revision: unknown,
   sets: string[],
   args: (string | number | null)[],
   actor: Actor,
   action: string,
   changes: Record<string, unknown>,
-): Promise<TaskView> {
+): Stmt[] {
+  const at = now();
+  return [
+    {
+      sql: `UPDATE tasks SET ${[...sets, "revision = revision + 1", "updated_at = ?"].join(", ")} WHERE id = ?`,
+      args: [...args, at, id],
+    },
+    {
+      sql: "INSERT INTO task_history(task_id, at, actor, action, changes_json) VALUES (?, ?, ?, ?, ?)",
+      args: [id, at, actor, action, JSON.stringify(changes)],
+    },
+  ];
+}
+
+async function guarded(ws: Db, id: string, revision: unknown, writes: Stmt[]): Promise<TaskView> {
   if (typeof revision !== "number" || !Number.isInteger(revision))
     throw new HttpError(422, "invalid", "revision is required: send the revision you last read.");
-  const at = now();
   try {
-    const res = await ws.tx(
-      [
-        {
-          sql: `UPDATE tasks SET ${[...sets, "revision = revision + 1", "updated_at = ?"].join(", ")} WHERE id = ?`,
-          args: [...args, at, id],
-        },
-        {
-          sql: "INSERT INTO task_history(task_id, at, actor, action, changes_json) VALUES (?, ?, ?, ?, ?)",
-          args: [id, at, actor, action, JSON.stringify(changes)],
-        },
-        { sql: "SELECT * FROM tasks WHERE id = ?", args: [id] },
-      ],
-      { sql: "(SELECT revision FROM tasks WHERE id = ?) = ?", args: [id, revision] },
-    );
-    const row = res[2]?.[0];
+    const res = await ws.tx([...writes, { sql: "SELECT * FROM tasks WHERE id = ?", args: [id] }], {
+      sql: "(SELECT revision FROM tasks WHERE id = ?) = ?",
+      args: [id, revision],
+    });
+    const row = res[writes.length]?.[0];
     if (!row) throw new HttpError(404, "not_found", `Task ${id} was not found.`);
     return view(row);
   } catch (err) {
@@ -919,7 +920,7 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
       "invalid",
       "Nothing to change: send title, planned_date, due_date, notes, append_notes, checklist updates, project, scope, repeat_rule or priority.",
     );
-  return guarded(ws, id, input.revision, sets, args, actor, "edit", changes);
+  return guarded(ws, id, input.revision, taskWrites(id, sets, args, actor, "edit", changes));
 }
 
 export async function setStatus(
@@ -939,13 +940,23 @@ export async function setStatus(
       task: view(row),
     });
   }
+  return guarded(ws, id, revision, taskStatusWrites(row, action, actor, outcome, tz));
+}
+
+/** Append these writes to a larger operation only under a guard for the observed task revision. */
+export function taskStatusWrites(
+  row: Row,
+  action: "complete" | "drop" | "reopen",
+  actor: Actor,
+  outcome: unknown,
+  tz: string,
+): Stmt[] {
+  const id = str(row.id);
   const status = str(row.status);
   if (action === "reopen") {
     if (!CLOSED.includes(status)) throw new HttpError(422, "invalid", `Task ${id} is not closed.`);
-    return guarded(
-      ws,
+    return taskWrites(
       id,
-      revision,
       ["status = 'open'", "completed_at = NULL", "closed_by = ''", "closed_token = ''"],
       [],
       actor,
@@ -975,7 +986,7 @@ export async function setStatus(
       sets.push("outcome = ?");
       args.push(note);
     }
-    return guarded(ws, id, revision, sets, args, actor, "complete_recurring", {
+    return taskWrites(id, sets, args, actor, "complete_recurring", {
       repeat_rule: repeat,
       next_due: nextDue,
       next_planned: nextPlan,
@@ -983,10 +994,8 @@ export async function setStatus(
     });
   }
 
-  return guarded(
-    ws,
+  return taskWrites(
     id,
-    revision,
     [
       "status = ?",
       "completed_at = ?",

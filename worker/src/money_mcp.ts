@@ -281,7 +281,7 @@ export const MONEY_TOOLS = [
   {
     name: "complete_planned_expense",
     description:
-      "Mark a planned expense as paid (or partially paid), converting it into a real transaction with actual amount & account and closing any linked Personal task.",
+      "Record a payment and update its plan. A partial below the estimate leaves linked items alone. A final payment handles linked tasks/reminders even if the actual amount is lower. To finalize an already-covered partial without posting money, omit amount and partial; transaction_id is null.",
     inputSchema: {
       type: "object",
       properties: {
@@ -291,7 +291,11 @@ export const MONEY_TOOLS = [
         occurred_on: { type: "string" },
         merchant: { type: "string" },
         note: { type: "string" },
-        partial: { type: "boolean" },
+        partial: {
+          type: "boolean",
+          description: "Keep a balance below the estimate open; otherwise finalize at the actual paid amount.",
+        },
+        op_id: { type: "string", description: "Reuse this key to retry one payment on this plan." },
         cancel: { type: "boolean", description: "True to cancel instead of paying." },
       },
       required: ["id"],

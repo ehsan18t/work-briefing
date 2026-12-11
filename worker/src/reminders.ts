@@ -1,7 +1,7 @@
 // Timed reminders (R-001, R-002, ...) and notification settings mutations.
 
 import { REPEAT_RULES, type ReminderView, type RepeatRule, type Settings } from "../../shared/types.ts";
-import { type Db, DbError, num, type Row, str } from "./db.ts";
+import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { SettingsError, validate } from "./settings.ts";
 import { loadSettings } from "./tasks.ts";
@@ -372,6 +372,23 @@ export async function snoozeReminder(
   return reminderView(row);
 }
 
+/** Completion of one observed occurrence, reusable in a linked plan's guarded transaction. */
+export function reminderCompletionWrite(existing: ReminderView, tz: string): Stmt | null {
+  const at = now();
+  if (existing.repeat_rule) {
+    const nextIso = advanceReminderUtcIso(existing.remind_at, existing.repeat_rule, tz, Date.now());
+    return {
+      sql: "UPDATE reminders SET remind_at = ?, sent_at = NULL, done_at = NULL, updated_at = ? WHERE id = ? AND remind_at = ? RETURNING *",
+      args: [nextIso, at, existing.id, existing.remind_at],
+    };
+  }
+  if (existing.done_at) return null;
+  return {
+    sql: "UPDATE reminders SET done_at = ?, updated_at = ? WHERE id = ? AND done_at IS NULL RETURNING *",
+    args: [at, at, existing.id],
+  };
+}
+
 export async function completeReminder(
   ws: Db,
   id: string,
@@ -382,28 +399,9 @@ export async function completeReminder(
   if (expectedRemindAt && Date.parse(existing.remind_at) !== Date.parse(expectedRemindAt)) {
     return { reminder: existing, alreadyHandled: true };
   }
-  const at = now();
-  if (existing.repeat_rule) {
-    const nextIso = advanceReminderUtcIso(existing.remind_at, existing.repeat_rule, tz, Date.now());
-    const res = await ws.tx([
-      {
-        sql: "UPDATE reminders SET remind_at = ?, sent_at = NULL, done_at = NULL, updated_at = ? WHERE id = ? AND remind_at = ? RETURNING *",
-        args: [nextIso, at, id, existing.remind_at],
-      },
-    ]);
-    const row = res[0]?.[0];
-    if (!row) return { reminder: await getReminder(ws, id), alreadyHandled: true };
-    return { reminder: reminderView(row), alreadyHandled: false };
-  }
-  if (existing.done_at) {
-    return { reminder: existing, alreadyHandled: true };
-  }
-  const res = await ws.tx([
-    {
-      sql: "UPDATE reminders SET done_at = ?, updated_at = ? WHERE id = ? AND done_at IS NULL RETURNING *",
-      args: [at, at, id],
-    },
-  ]);
+  const write = reminderCompletionWrite(existing, tz);
+  if (!write) return { reminder: existing, alreadyHandled: true };
+  const res = await ws.tx([write]);
   const row = res[0]?.[0];
   if (!row) return { reminder: await getReminder(ws, id), alreadyHandled: true };
   return { reminder: reminderView(row), alreadyHandled: false };

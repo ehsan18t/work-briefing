@@ -184,3 +184,11 @@ Example generic MCP JSON config (works in Cursor, Windsurf, Antigravity, Claude 
 For MCP `pay_bill` or REST `POST /api/money/bills/{id}/pay`, send the bill’s displayed `next_due_date` as `expected_due_date`. For a payment, also send a new `op_id` and retain it with the instruction. If the response is lost, retry with **the same date and key**: a completed payment returns its original `transaction_id` without paying the next cycle.
 
 For `skip: true`, use the displayed date; a skip has no payment receipt or payment-key replay. A request for an already advanced date without a matching payment receipt returns `already_handled: true`, not a new payment. On `bill_changed`, reread the bill and its payment details before acting. Without a date or key, two successive calls can legitimately pay two different cycles.
+
+#### Planned payments
+
+Use `complete_planned_expense` or REST `POST /api/money/planned/{id}/pay`. Give each payment its own `op_id`. If its response is lost, retry the **same instruction and key**, not a fresh payment. A successful retry returns the original transaction and the current plan; it does not change a linked task or reminder again.
+
+For a plan estimated at 100, `{"amount": 30, "partial": true}` leaves 70 open. A later final payment with no amount posts the remaining 70. A final payment of 60 instead closes the plan at an actual total of 90. Reaching the estimate closes the plan even with `partial: true`. Finalization handles linked tasks and reminders normally, including recurring occurrences; partial progress leaves them alone.
+
+An older partial may already have zero remaining. Finalize it **without an amount** and without `partial: true`: the reply has `transaction_id: null` because no money was posted. Do not send a zero charge. Ordinary edits cannot set plan status or reduce an open partial’s estimate to/below what is already paid; use the dedicated payment or cancellation action.

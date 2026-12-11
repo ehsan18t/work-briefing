@@ -55,7 +55,7 @@ import type {
   MoneyPlannedExpenseView,
   MoneySavingsGoalView,
 } from "../../../shared/types";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import {
   AffordabilityModal,
   ContributeGoalModal,
@@ -68,6 +68,7 @@ import {
   SavePlannedModal,
 } from "../components/money/MoneyModals";
 import { PageHeader } from "../components/ui";
+import { newOpId } from "../format";
 
 const PRIVACY_KEY = "wb:money_hidden";
 const route = getRouteApi("/money");
@@ -152,6 +153,16 @@ export function MoneyPage() {
   const [payPlannedAmt, setPayPlannedAmt] = useState<number | string>("");
   const [payPlannedAcc, setPayPlannedAcc] = useState<string | null>(null);
   const [payPlannedPartial, setPayPlannedPartial] = useState(false);
+  const [planPaymentKey, setPlanPaymentKey] = useState("");
+  const [planPaymentUncertain, setPlanPaymentUncertain] = useState(false);
+  const openPlanPayment = (p: MoneyPlannedExpenseView) => {
+    setPayPlannedItem(p);
+    setPayPlannedAmt(hidden || !p.remaining_minor ? "" : p.remaining_minor / 100);
+    setPayPlannedAcc(p.account_id);
+    setPayPlannedPartial(false);
+    setPlanPaymentUncertain(false);
+    setPlanPaymentKey(newOpId());
+  };
   const [payBillItem, setPayBillItem] = useState<MoneyBillView | null>(null);
   const [payBillAmt, setPayBillAmt] = useState<number | string>("");
   const [payBillAcc, setPayBillAcc] = useState<string | null>(null);
@@ -320,18 +331,22 @@ export function MoneyPage() {
         ...(payPlannedAmt !== "" ? { amount: Number(payPlannedAmt) } : {}),
         account_id: payPlannedAcc ?? "",
         partial: payPlannedPartial,
+        op_id: planPaymentKey,
       });
     },
     onSuccess: (res) => {
       invalidate();
       notifications.show({
         color: "teal",
-        message: `Updated "${res.planned.title}" (${res.planned.status}).`,
+        message: res.message ?? `Updated "${res.planned.title}" (${res.planned.status}).`,
       });
       setPayPlannedItem(null);
       setPayPlannedPartial(false);
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => {
+      setPlanPaymentUncertain(!(e instanceof ApiError && e.status < 500));
+      notifications.show({ color: "red", title: "Payment not confirmed", message: errText(e) });
+    },
   });
 
   const cancelPlannedMut = useMutation({
@@ -980,16 +995,7 @@ export function MoneyPage() {
                         <Text size="sm" fw={600}>
                           {fmtMoney(p.remaining_minor, cur, hidden)}
                         </Text>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          onClick={() => {
-                            setPayPlannedItem(p);
-                            setPayPlannedAmt(hidden ? "" : p.remaining_minor / 100);
-                            setPayPlannedAcc(p.account_id);
-                            setPayPlannedPartial(false);
-                          }}
-                        >
+                        <Button size="compact-xs" variant="light" onClick={() => openPlanPayment(p)}>
                           Paid
                         </Button>
                       </Group>
@@ -1454,17 +1460,7 @@ export function MoneyPage() {
                         </Text>
                       </Group>
                       <Group gap="xs" mt="xs">
-                        <Button
-                          size="compact-xs"
-                          color="teal"
-                          variant="light"
-                          onClick={() => {
-                            setPayPlannedItem(p);
-                            setPayPlannedAmt(hidden ? "" : p.remaining_minor / 100);
-                            setPayPlannedAcc(p.account_id);
-                            setPayPlannedPartial(false);
-                          }}
-                        >
+                        <Button size="compact-xs" color="teal" variant="light" onClick={() => openPlanPayment(p)}>
                           Mark paid
                         </Button>
                         <Button
@@ -1835,15 +1831,28 @@ export function MoneyPage() {
       {/* Pay Planned Expense Modal */}
       <Modal
         opened={Boolean(payPlannedItem)}
-        onClose={() => setPayPlannedItem(null)}
+        onClose={() => {
+          if (!payPlannedMut.isPending) setPayPlannedItem(null);
+        }}
+        closeButtonProps={{ disabled: payPlannedMut.isPending }}
         title={`Mark "${payPlannedItem?.title ?? ""}" paid`}
         size="sm"
       >
         <Stack gap="sm">
+          {planPaymentUncertain && (
+            <Alert color="orange">
+              The payment may have been recorded. Retry here with the same details, or check the plan before starting
+              another payment.
+            </Alert>
+          )}
+          {payPlannedItem?.remaining_minor === 0 && (
+            <Text size="sm">This plan is already covered. Finalize it without posting another payment.</Text>
+          )}
           <NumberInput
             label={`Actual amount paid (${cur})`}
             placeholder="Enter amount"
             min={1}
+            disabled={payPlannedMut.isPending || planPaymentUncertain || payPlannedItem?.remaining_minor === 0}
             value={payPlannedAmt}
             onChange={setPayPlannedAmt}
           />
@@ -1851,16 +1860,18 @@ export function MoneyPage() {
             label="Paid from account (optional)"
             clearable
             data={accSelectData}
+            disabled={payPlannedMut.isPending || planPaymentUncertain || payPlannedItem?.remaining_minor === 0}
             value={payPlannedAcc}
             onChange={setPayPlannedAcc}
           />
           <Checkbox
             label="Partial payment (keep remaining open)"
+            disabled={payPlannedMut.isPending || planPaymentUncertain || payPlannedItem?.remaining_minor === 0}
             checked={payPlannedPartial}
             onChange={(e) => setPayPlannedPartial(e.currentTarget.checked)}
           />
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setPayPlannedItem(null)}>
+            <Button variant="default" disabled={payPlannedMut.isPending} onClick={() => setPayPlannedItem(null)}>
               Cancel
             </Button>
             <Button
@@ -1869,7 +1880,11 @@ export function MoneyPage() {
               loading={payPlannedMut.isPending}
               disabled={payPlannedPartial && !(Number(payPlannedAmt) > 0)}
             >
-              Mark paid
+              {planPaymentUncertain
+                ? "Retry payment"
+                : payPlannedItem?.remaining_minor === 0
+                  ? "Finalize without payment"
+                  : "Mark paid"}
             </Button>
           </Group>
         </Stack>

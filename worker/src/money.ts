@@ -708,15 +708,16 @@ export function autoBudgetMonth(
   return occMonth;
 }
 
-/** A dedicated bill posting must supply the guarded schedule write, not a second-phase callback. */
+/** Bill and plan payments must supply their guarded parent write, not a second-phase callback. */
 type DomainPosting =
-  | { operation: Exclude<DomainLink["operation"], "bill_payment">; target: string }
+  | { operation: Exclude<DomainLink["operation"], "bill_payment" | "plan_payment">; target: string }
   | {
-      operation: "bill_payment";
+      operation: "bill_payment" | "plan_payment";
       target: string;
       guard: Stmt;
-      advance: (at: string) => Stmt; // UPDATE ... RETURNING * for the claimed bill
+      advance: (at: string) => Stmt; // UPDATE ... RETURNING * for the claimed parent
       audit: (at: string) => Stmt;
+      linkedWrites?: Stmt[];
     };
 
 const ACTIVE_GOAL_FOR_ACCOUNT =
@@ -743,6 +744,11 @@ function billPostingGuard(
 
 export function moneyOpId(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : null;
+}
+
+// No-money finalizations reserve their operation key without manufacturing a ledger transaction.
+export function planFinalizationKey(opId: string): string {
+  return `plan-finalization:${opId}`;
 }
 
 /** The public ledger accepts intent only. Domain identities never arrive through this argument. */
@@ -784,7 +790,7 @@ async function writeTransaction(
   preloadedAccounts?: MoneyAccountView[],
 ): Promise<{
   transaction: MoneyTransactionView;
-  advancedBill?: Row;
+  advancedParent?: Row;
   duplicate_warning?: string;
   created_ious?: string[];
   deduped?: boolean;
@@ -806,8 +812,31 @@ async function writeTransaction(
     }
     return { transaction: txView(row, nameMap), deduped: true };
   };
-  // payBill checks the key before validating mutable bill defaults or a dated button.
-  if (opId && link?.operation !== "bill_payment") {
+  // A key is owned either by a ledger row or by a covered-plan finalization. Both writers
+  // claim the other key space inside BEGIN IMMEDIATE; concurrent callers cannot occupy both.
+  async function commitPosting(stmts: Stmt[], claim?: Stmt) {
+    if (!opId) return ws.tx(stmts, claim);
+    const key = planFinalizationKey(opId);
+    const free = "NOT EXISTS (SELECT 1 FROM money_meta WHERE key = ?)";
+    try {
+      return await ws.tx(stmts, {
+        sql: claim ? `(${claim.sql}) AND ${free}` : free,
+        args: [...(claim?.args ?? []), key],
+      });
+    } catch (err) {
+      if (err instanceof DbError && (err.guard || /unique/i.test(err.message))) {
+        const [finalized, posted] = await ws.many([
+          { sql: "SELECT value FROM money_meta WHERE key = ?", args: [key] },
+          { sql: "SELECT * FROM money_transactions WHERE op_id = ?", args: [opId] },
+        ]);
+        if (finalized?.[0]) throw unverifiedEffect(str(finalized[0].value));
+        if (posted?.[0]) return replay(posted[0]);
+      }
+      throw err;
+    }
+  }
+  // Dedicated payments check the key before validating mutable defaults or a closed obligation.
+  if (opId && !(link && "advance" in link)) {
     const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
     if (existing) {
       return replay(existing);
@@ -1065,16 +1094,8 @@ async function writeTransaction(
       ],
     });
 
-    let txResults: Row[][];
-    try {
-      txResults = await ws.tx(stmts);
-    } catch (err) {
-      if (opId && err instanceof DbError && /unique/i.test(err.message)) {
-        const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
-        if (existing) return replay(existing);
-      }
-      throw err;
-    }
+    const txResults = await commitPosting(stmts);
+    if (!Array.isArray(txResults)) return txResults;
 
     const row = txResults[0]?.[0];
     return {
@@ -1172,31 +1193,28 @@ async function writeTransaction(
       at,
     ),
   );
-  const billIndex = stmts.length;
-  if (link?.operation === "bill_payment") {
-    stmts.push(link.advance(at), receipt(id, link.operation, link.target, amountMinor), link.audit(at));
+  const parentIndex = stmts.length;
+  const payment = link && "advance" in link ? link : null;
+  if (payment) {
+    stmts.push(
+      payment.advance(at),
+      receipt(id, payment.operation, payment.target, amountMinor),
+      ...(payment.linkedWrites ?? []),
+      payment.audit(at),
+    );
   }
 
-  let txResults: Row[][];
-  try {
-    const guard =
-      link?.operation === "bill_payment"
-        ? billPostingGuard(link.guard, sourceAcc, destAcc, contribAccountId, linkedGoalId)
-        : undefined;
-    txResults = await ws.tx(stmts, guard);
-  } catch (err) {
-    // With two copies of one payment, the losing occurrence guard can fire before the op_id index.
-    if (opId && err instanceof DbError && (err.guard || /unique/i.test(err.message))) {
-      const existing = await ws.one("SELECT * FROM money_transactions WHERE op_id = ?", [opId]);
-      if (existing) return replay(existing);
-    }
-    throw err;
-  }
+  const guard =
+    payment?.operation === "bill_payment"
+      ? billPostingGuard(payment.guard, sourceAcc, destAcc, contribAccountId, linkedGoalId)
+      : payment?.guard;
+  const txResults = await commitPosting(stmts, guard);
+  if (!Array.isArray(txResults)) return txResults;
 
   const row = txResults[0]?.[0];
   return {
     transaction: txView(row ?? {}, nameMap),
-    ...(txResults[billIndex]?.[0] ? { advancedBill: txResults[billIndex][0] } : {}),
+    ...(txResults[parentIndex]?.[0] ? { advancedParent: txResults[parentIndex][0] } : {}),
     ...(duplicateWarning ? { duplicate_warning: duplicateWarning } : {}),
   };
 }
