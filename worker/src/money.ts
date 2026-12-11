@@ -747,7 +747,7 @@ export function moneyOpId(value: unknown): string | null {
 }
 
 // Keep the original storage prefix so existing covered-plan receipts retain their keys.
-// The value is a plan ID for a covered plan, or a tagged IOU ID for a pre-existing debt.
+// Values identify a covered plan, or a tagged pre-existing IOU / virtual savings contribution.
 export function cashlessMoneyKey(opId: string): string {
   return `plan-finalization:${opId}`;
 }

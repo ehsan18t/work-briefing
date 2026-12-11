@@ -463,7 +463,8 @@ export const MONEY_TOOLS = [
       type: "object",
       properties: {
         goal: { type: "string", description: "Goal ID (SG-xxx) or goal name." },
-        amount: { type: "number" },
+        amount: { type: "number", description: "Major units. A negative earmark withdraws from the selected bucket." },
+        op_id: { type: "string", description: "Reuse this key to retry one contribution to this goal." },
         kind: { type: "string", enum: ["earmark", "transfer"], description: "Default 'earmark'." },
         account: {
           type: "string",
