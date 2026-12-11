@@ -448,7 +448,10 @@ def _write_back(
 
 
 def _chunks(operations: list[Operation]) -> Iterator[tuple[list[Stmt], journal.Edits]]:
-    """One commit when it fits. Split only between complete row operations."""
+    """Budget estimated data SQL, not exact wire bytes. A single row is indivisible.
+
+    The receipt, optional heartbeat and Hrana transaction/guard framing are extra.
+    """
     chunk: list[Stmt] = []
     edits: journal.Edits = []
     size = 0

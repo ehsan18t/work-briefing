@@ -34,7 +34,7 @@ PROMPT = WORK / "prompt.txt"
 REVIEW_PROMPT = WORK / "review_prompt.txt"
 REVIEW_BATCH = WORK / "review_batch.json"
 REVIEW_PLAN = WORK / "review_batches.json"
-RECOVER = ("Keep your manual/ folder and replies. Move that folder aside, pull a fresh copy, "
+RECOVER = ("Any chunks already saved remain in the workspace. Keep your manual/ folder and replies. Move that folder aside, pull a fresh copy, "
            "and reapply only work still pending; do not overwrite the old copy with --force.")
 # Smaller than the hosted model's chunk, so each prompt is comfortable for an assistant.
 DEFAULT_TOKENS = 40_000
@@ -81,7 +81,7 @@ def cmd_pull(args: argparse.Namespace) -> None:
         sys.exit("manual/ already holds a pulled copy. Push it first, or pull again with --force to discard it.")
     # Stage the pull first. An active or intervening run must not leave a mixed
     # download or destroy the previous manual copy, even when replacing it.
-    with tempfile.TemporaryDirectory(dir=WORK.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="briefing-manual-pull-") as tmp:
         fresh = Path(tmp) / "local.db"
         try:
             snapshot.download(ws, fresh, require_idle=True)
@@ -93,7 +93,7 @@ def cmd_pull(args: argparse.Namespace) -> None:
         clean = validate(json.loads(settings[0]["data_json"]), drop_unknown=True)
         shutil.rmtree(WORK, ignore_errors=True)
         WORK.mkdir()
-        fresh.replace(LOCAL)
+        shutil.move(str(fresh), LOCAL)  # OS-private temp may be on a different filesystem.
         snapshot.copy(LOCAL, BASE)
         STATE.write_text(json.dumps({"db_url": rows[0]["db_url"], "settings": clean}), encoding="utf-8")
     db, _config, _spec = _open()
