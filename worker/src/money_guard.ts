@@ -827,3 +827,13 @@ export async function buildPostLogPulse(
     ...(budgetAlerts.length > 0 ? { budget_alerts: budgetAlerts } : {}),
   };
 }
+
+/** Enrichment is not part of the financial commit. Only call after recording all known receipts. */
+export async function postLogSummary(ws: Db, settings: Settings, categories: string[]) {
+  if (!categories.length) return { summary_status: "not_requested" as const };
+  try {
+    return { summary_status: "available" as const, ...(await buildPostLogPulse(ws, settings, categories)) };
+  } catch {
+    return { summary_status: "unavailable" as const };
+  }
+}

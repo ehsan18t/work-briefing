@@ -55,3 +55,12 @@ export function projectTransaction(value: unknown): LogTransactionInput {
   }
   return out;
 }
+
+/** No truncation: two caller keys that share a prefix are not the same instruction. */
+export function postingKey(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 120) {
+    throw new HttpError(422, "invalid", "op_id must be a non-empty string of at most 120 characters.");
+  }
+  return value.trim();
+}

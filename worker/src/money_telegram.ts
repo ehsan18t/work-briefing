@@ -11,13 +11,14 @@ import {
   deleteTransaction,
   formatMinor,
   listAccounts,
-  logTransaction,
   monthOf,
   reconcileAccount,
   searchTransactions,
 } from "./money.ts";
+import { postLedgerBatch } from "./money_batch.ts";
+import { type Capture, markCaptureSent } from "./money_capture.ts";
 import { moneyDb } from "./money_currency.ts";
-import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "./money_guard.ts";
+import { checkAffordability, getCashflowForecast, getMoneySummary, postLogSummary } from "./money_guard.ts";
 import {
   cancelPlannedExpense,
   completePlannedExpense,
@@ -203,11 +204,7 @@ function matchQuickSpendAccount(accounts: MoneyAccountView[], phrase: string): M
 }
 
 /** Zero-AI quick shortcut: `/spend 450 lunch bkash` or `/spend 3000 shoes` or `/spend 450 lunch city bank` */
-export async function handleQuickSpendCommand(
-  ws: Db,
-  settings: Settings,
-  arg: string,
-): Promise<{ html: string; buttons?: InlineButton[][] }> {
+export async function quickSpendItem(ws: Db, settings: Settings, arg: string) {
   ws = moneyDb(ws, settings, true);
   const parts = arg.trim().split(/\s+/).filter(Boolean);
   const amt = Number((parts[0] ?? "").replace(/,/g, ""));
@@ -232,43 +229,184 @@ export async function handleQuickSpendCommand(
     }
   }
   const label = rest.join(" ") || "Quick spend";
-  const res = await logTransaction(
-    ws,
-    settings,
-    {
+  return {
+    item: {
       kind: "expense",
       amount: amt,
       ...(matchedAccount ? { account_id: matchedAccount } : {}),
       merchant: label.slice(0, 120),
       note: label.slice(0, 500),
     },
-    "telegram",
-    accounts,
-  );
-  const pulse =
-    settings.notifications.money_post_log_pulse || settings.notifications.money_budget_alerts
-      ? await buildPostLogPulse(ws, settings, res.transaction.category)
-      : null;
-  const cur = res.transaction.currency;
-  const lines = [
-    `<b>Logged:</b> −${escHtml(formatMinor(res.transaction.amount_minor, cur))} · ${escHtml(label.slice(0, 120))} (${escHtml(res.transaction.account_name)}) [<code>${escHtml(res.transaction.id)}</code>]`,
-  ];
-  if (pulse && settings.notifications.money_post_log_pulse) {
-    lines.push(`<i>${escHtml(pulse.pulse)}</i>`);
-  }
-  if (pulse?.budget_alert && settings.notifications.money_budget_alerts) {
-    const ba = pulse.budget_alert;
-    if (await claimBudgetAlertDedup(ws, pulse.month, ba.category, ba.threshold)) {
-      const top = ba.top_merchants.length ? ` Top: ${ba.top_merchants.join(", ")}.` : "";
-      lines.push(
-        `⚠ <b>Budget alert (${ba.threshold}%+):</b> ${escHtml(ba.category)} is at ${ba.pct}% (${escHtml(formatMinor(ba.spent_minor, cur))} / ${escHtml(formatMinor(ba.limit_minor, cur))}).${escHtml(top)}`,
-      );
-    }
-  }
-  return {
-    html: lines.join("\n"),
-    buttons: [[{ text: "↩ Undo", callback_data: `tx:undo:${res.transaction.id}` }]],
   };
+}
+
+export async function handleQuickSpendCommand(ws: Db, settings: Settings, arg: string) {
+  const result = await quickSpendItem(ws, settings, arg);
+  if (!result.item) return { html: result.html, buttons: [] };
+  return renderTelegramLog(ws, settings, [result.item], false);
+}
+
+// Bound the *escaped* length, so even a full valid batch retains all positions / IDs in
+// Telegram's 3900-character HTML transport. Optional context follows the mandatory receipt lines.
+function receiptLabel(value: string, limit: number) {
+  let text = "";
+  for (const c of value) {
+    const char = escHtml(c === "\n" || c === "\r" ? " " : c);
+    if (text.length + char.length > limit) return `${text}…`;
+    text += char;
+  }
+  return text;
+}
+
+export async function renderTelegramLog(
+  ws: Db,
+  settings: Settings,
+  items: unknown,
+  smart: boolean,
+  deliveryKey?: string,
+  fixedAccounts?: { refused: Record<string, string> },
+) {
+  ws = moneyDb(ws, settings, true);
+  const { batch, expenseCategories } = await postLedgerBatch(
+    ws,
+    settings,
+    items,
+    "telegram",
+    deliveryKey,
+    fixedAccounts,
+  );
+  const lines = [
+    `<b>Logged ${batch.posted} item${batch.posted === 1 ? "" : "s"}</b> of ${batch.requested}${smart ? " <i>[3.8 Flash]</i>" : ""}`,
+  ];
+  const buttons: InlineButton[][] = [];
+  let interrupted = false;
+  for (const r of batch.results) {
+    if (r.status !== "posted") {
+      const label = r.status === "unknown" ? "not confirmed" : r.status === "rejected" ? "rejected" : "not attempted";
+      interrupted ||= r.status !== "rejected";
+      lines.push(
+        `#${r.position} <b>${label}</b>: ${receiptLabel(r.status === "unknown" ? "Check the ledger before sending a new Money message." : r.message, 170)}`,
+      );
+      continue;
+    }
+    const t = r.transaction;
+    const sign = t.kind === "income" || t.kind === "refund" ? "+" : t.kind === "expense" ? "−" : "";
+    const accounts = t.to_account_name ? `${t.account_name} -> ${t.to_account_name}` : t.account_name;
+    const fee = t.fee_minor > 0 ? ` (+${formatMinor(t.fee_minor, t.currency)} fee)` : "";
+    const bm = t.budget_month !== t.occurred_on.slice(0, 7) ? ` [assigned to ${t.budget_month}]` : "";
+    lines.push(
+      `#${r.position} <code>${escHtml(t.id)}</code> · ${sign}<b>${escHtml(formatMinor(t.amount_minor, t.currency))}</b>${escHtml(fee)} · ${receiptLabel(t.merchant || t.category, 80)} (${receiptLabel(accounts, 65)})${escHtml(bm)}`,
+    );
+    const last = buttons.at(-1);
+    const button = { text: `↩ Undo ${t.id}`, callback_data: `tx:undo:${t.id}` };
+    if (last && last.length < 2) last.push(button);
+    else buttons.push([button]);
+  }
+  const receiptLines = [...lines];
+  const cfg = settings.notifications;
+  const extra = await postLogSummary(
+    ws,
+    settings,
+    cfg.money_post_log_pulse || cfg.money_budget_alerts ? expenseCategories : [],
+  );
+  if (extra.summary_status === "unavailable") {
+    const unavailable = "<i>Summary unavailable. The receipt IDs above are unchanged.</i>";
+    lines.push(unavailable);
+    receiptLines.push(unavailable);
+  }
+  if (extra.summary_status === "available") {
+    let alertsUnavailable = false;
+    const alerts = [];
+    if (cfg.money_budget_alerts) {
+      for (const ba of extra.budget_alerts ?? []) {
+        try {
+          if (await claimBudgetAlertDedup(ws, extra.month, ba.category, ba.threshold)) {
+            const top = ba.top_merchants.length ? ` Top: ${ba.top_merchants.join(", ")}.` : "";
+            alerts.push(
+              `⚠ <b>Budget alert (${ba.threshold}%+):</b> ${escHtml(ba.category)} is at ${ba.pct}% (${escHtml(formatMinor(ba.spent_minor, settings.money.currency))} / ${escHtml(formatMinor(ba.limit_minor, settings.money.currency))}).${escHtml(top)}`,
+            );
+          }
+        } catch {
+          alertsUnavailable = true;
+          break;
+        }
+      }
+    }
+    if (alertsUnavailable) {
+      const unavailable = "<i>Budget alert unavailable. The receipt IDs above are unchanged.</i>";
+      lines.push(unavailable);
+      receiptLines.push(unavailable);
+    }
+    if (cfg.money_post_log_pulse) lines.push(`<i>${escHtml(extra.pulse)}</i>`);
+    lines.push(...alerts);
+  }
+  return { html: lines.join("\n"), receiptHtml: receiptLines.join("\n"), buttons, interrupted };
+}
+
+export async function deliverMoneyCapture(
+  ws: Db,
+  settings: Settings,
+  env: Env,
+  chatId: string,
+  key: string,
+  stored: Capture,
+) {
+  if (stored === "sent") return;
+  if (stored === "expired") {
+    await sendTelegram(
+      env,
+      chatId,
+      "This Money capture has expired. Check the ledger for any earlier receipts; no items were posted by this redelivery.",
+    );
+    return;
+  }
+  if ("receipt" in stored) {
+    // A previous send had an uncertain outcome. A duplicate acknowledgement is safe.
+    try {
+      await sendTelegram(env, chatId, stored.receipt.html, stored.receipt.buttons);
+      await markCaptureSent(ws, key);
+    } catch {
+      console.error("telegram money acknowledgement unavailable");
+    }
+    return;
+  }
+  if (stored.currency !== settings.money.currency) {
+    await sendTelegram(
+      env,
+      chatId,
+      "The currency changed since this Money capture. Nothing new was posted. Check the ledger before making a new entry.",
+    );
+    return;
+  }
+  let out: Awaited<ReturnType<typeof renderTelegramLog>>;
+  try {
+    out = await renderTelegramLog(ws, settings, stored.items, stored.smart, key, stored);
+  } catch {
+    await sendTelegram(
+      env,
+      chatId,
+      "Money could not confirm this capture. Check the ledger before sending a new message.",
+    );
+    return;
+  }
+  if (!out.interrupted) {
+    // On lost delivery, repeat the definitive per-item acknowledgement, not financial
+    // work. Discard the parsed fields and optional budget/balance details.
+    const ready = JSON.stringify({
+      expires: stored.expires,
+      receipt: { html: out.receiptHtml, buttons: out.buttons },
+    });
+    await ws
+      .run("UPDATE money_meta SET value = ? WHERE key = ? AND value = ?", [ready, key, JSON.stringify(stored)])
+      .catch(() => undefined); // even if this fails, the original ledger keys still protect replay
+  }
+  try {
+    await sendTelegram(env, chatId, out.html, out.buttons);
+    if (!out.interrupted) await markCaptureSent(ws, key);
+  } catch {
+    // Don't turn an acknowledgement delivery/cleanup failure into a request to pay again.
+    console.error("telegram money acknowledgement unavailable");
+  }
 }
 
 export async function executeMoneyIntent(
@@ -285,51 +423,7 @@ export async function executeMoneyIntent(
 
   switch (action) {
     case "money_log": {
-      const rawItems = Array.isArray(intent.items) && intent.items.length > 0 ? intent.items : [intent];
-      const items = rawItems.slice(0, 10).filter((x) => Boolean(x) && typeof x === "object" && !Array.isArray(x));
-      if (items.length === 0) return { html: "Could not find any transaction details to log." };
-      const preloadedAccounts = await listAccounts(ws, { includeArchived: true });
-      const logged: { id: string; summary: string; category?: string }[] = [];
-      const expenseCats: string[] = [];
-      for (const item of items) {
-        const res = await logTransaction(ws, settings, item, "telegram", preloadedAccounts);
-        const t = res.transaction;
-        if (t.kind === "expense") expenseCats.push(t.category);
-        const sign = t.kind === "income" || t.kind === "refund" ? "+" : t.kind === "expense" ? "−" : "";
-        const acctStr = t.to_account_name ? `${t.account_name} -> ${t.to_account_name}` : t.account_name;
-        const feeStr = t.fee_minor > 0 ? ` (+${formatMinor(t.fee_minor, t.currency)} fee)` : "";
-        const bmStr = t.budget_month !== t.occurred_on.slice(0, 7) ? ` [assigned to ${t.budget_month}]` : "";
-        logged.push({
-          id: t.id,
-          summary: `• ${sign}<b>${escHtml(formatMinor(t.amount_minor, t.currency))}</b>${escHtml(feeStr)} · ${escHtml(t.merchant || t.category)} (${escHtml(acctStr)})${escHtml(bmStr)} [<code>${escHtml(t.id)}</code>]`,
-          category: t.category,
-        });
-      }
-      const pulse =
-        expenseCats.length > 0 &&
-        (settings.notifications.money_post_log_pulse || settings.notifications.money_budget_alerts)
-          ? await buildPostLogPulse(ws, settings, expenseCats)
-          : null;
-      const lines = [
-        `<b>Logged ${logged.length} item${logged.length === 1 ? "" : "s"}</b>${tierTag}`,
-        ...logged.map((x) => x.summary),
-      ];
-      if (pulse && settings.notifications.money_post_log_pulse) lines.push("", `<i>${escHtml(pulse.pulse)}</i>`);
-      if (pulse?.budget_alerts && settings.notifications.money_budget_alerts) {
-        for (const ba of pulse.budget_alerts) {
-          if (await claimBudgetAlertDedup(ws, pulse.month, ba.category, ba.threshold)) {
-            const top = ba.top_merchants.length ? ` Top: ${ba.top_merchants.join(", ")}.` : "";
-            lines.push(
-              `⚠ <b>Budget alert (${ba.threshold}%+):</b> ${escHtml(ba.category)} is at ${ba.pct}% (${escHtml(formatMinor(ba.spent_minor, cur))} / ${escHtml(formatMinor(ba.limit_minor, cur))}).${escHtml(top)}`,
-            );
-          }
-        }
-      }
-      const buttons: InlineButton[][] =
-        logged.length === 1 && logged[0]
-          ? [[{ text: `↩ Undo ${logged[0].id}`, callback_data: `tx:undo:${logged[0].id}` }]]
-          : [];
-      return { html: lines.join("\n"), ...(buttons.length ? { buttons } : {}) };
+      return renderTelegramLog(ws, settings, intent.items === undefined ? [intent] : intent.items, usedSmart);
     }
     case "money_summary":
       return {
