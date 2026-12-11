@@ -159,6 +159,26 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
     ctl = control(p)
     user = user_row(ctl, args.email)
     ws = p.group_db(user["db_url"])
+    settings = None
+    if args.config:
+        settings = import_config(yaml.safe_load(Path(args.config).read_text(encoding="utf-8")))
+        # Known conflicts stop before unrelated engine import work. The DB trigger repeats
+        # this at the actual settings write in case the first monetary write raced the import.
+        policy = ws.execute(
+            "SELECT currency, default_target, (default_target IS NOT 0 OR EXISTS (SELECT 1 FROM money_currency_lock)) AS locked "
+            "FROM money_currency_settings"
+        )[0]
+        if policy["locked"] and policy["currency"] != settings["money"]["currency"]:
+            if policy["currency"] is None or policy["default_target"] is None:
+                raise SystemExit("Import stopped: the existing Money unit or savings target is unverified. Review a workspace backup first.")
+            raise SystemExit("Import stopped: Money records or a saved savings target lock the base currency. "
+                             "Keep the original currency in the config, or omit --config.")
+        if (policy["currency"] == settings["money"]["currency"]
+                and policy["default_target"] != settings["money"]["default_monthly_savings_minor"]):
+            state = ws.execute("SELECT inconsistent, unknown_targets FROM money_currency_status")[0]
+            if policy["default_target"] is None or state["inconsistent"] or state["unknown_targets"]:
+                raise SystemExit("Import stopped: the default savings amount cannot change while Money history "
+                                 "has an unverified currency. Review a workspace backup first.")
     with tempfile.TemporaryDirectory(prefix="briefing-import-") as tmp:
         work = Path(tmp)
         source = work / "source.db"
@@ -197,9 +217,7 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
                 )
             dst.commit()
         result = snapshot.write_back(ws, base, local, require_idle=True)
-        if args.config:
-            raw = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
-            settings = import_config(raw)
+        if settings is not None:
             ws.execute(
                 "INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET version = settings.version + 1, data_json = excluded.data_json, "

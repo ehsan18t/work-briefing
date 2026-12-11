@@ -680,7 +680,7 @@ export type AddInput = {
   op_id?: unknown;
 };
 
-export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<TaskView> {
+export async function addTask(ws: Db, input: AddInput, actor: Actor, onCreate?: Stmt): Promise<TaskView> {
   const title = checkText(input.title, "title", 300, true);
   const planned = input.planned_date === undefined ? null : checkDate(input.planned_date, "planned_date");
   const due = input.due_date === undefined ? null : checkDate(input.due_date, "due_date");
@@ -714,6 +714,7 @@ export async function addTask(ws: Db, input: AddInput, actor: Actor): Promise<Ta
     const id = `T-${String(seq).padStart(3, "0")}`;
     const at = now();
     const stmts: Stmt[] = [
+      ...(onCreate ? [onCreate] : []),
       {
         sql: `INSERT INTO tasks (id, title, project, scope, repeat_rule, origin, category, status, priority, user_priority, due_date, notes, created_at,
                updated_at, kind, first_seen, last_activity, user_title, facts_json, planned_date, revision, created_by)

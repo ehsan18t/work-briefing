@@ -16,6 +16,7 @@ import {
   saveAccount,
   searchTransactions,
 } from "./money.ts";
+import { moneyDb, validMoneySettings } from "./money_currency.ts";
 import { buildPostLogPulse, checkAffordability, getCashflowForecast, getMoneySummary } from "./money_guard.ts";
 import {
   cancelPlannedExpense,
@@ -55,7 +56,13 @@ const GOAL_CONTRIBUTE = /^\/api\/money\/goals\/(SG-\d{1,6})\/contribute$/;
 export async function handleMoneyApi(req: Request, ws: Db, url: URL): Promise<Response> {
   const path = url.pathname;
   const method = req.method;
-  const { settings } = await loadSettings(ws);
+  const loaded = await loadSettings(ws);
+  const settings = loaded.settings;
+  // CSV exposes original transaction rows, never an aggregate; categories have no units.
+  if (path !== "/api/money/export.csv" && path !== "/api/money/categories") {
+    validMoneySettings(loaded);
+    ws = moneyDb(ws, settings, method !== "GET" && path !== "/api/money/affordability");
+  }
 
   if (path === "/api/money/summary" && method === "GET") {
     const month = url.searchParams.get("month") ?? undefined;

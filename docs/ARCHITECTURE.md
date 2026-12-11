@@ -161,6 +161,39 @@ The Worker exposes a Streamable HTTP / JSON-RPC MCP endpoint at `/mcp` authentic
 
 ---
 
+## Money: one workspace, one base currency
+
+Choose the base currency in Settings before recording any Money amounts. Opening Money and
+adding categories do not lock the currency. Even an archived account, reversed entry, unpaid
+obligation, or existing default monthly savings target does. If a nonzero default target is
+the **only** amount, clear it in its original unit first; select the new unit in a separate save.
+A refused change saves **none** of that settings document. No exchange or conversion is provided.
+
+Each Money request uses the currency in force when the server reads its settings. Its writes
+check that same unit at commit; totals check it within the database read snapshot. A bare
+numeric request that first arrives **after** an allowed switch has no previous unit attached.
+Reload Money and check the unit before submitting an older draft.
+
+**Workspace migration 0014.** Merge does not migrate existing workspaces or deploy a Worker.
+For a separately authorized rollout, take a restorable backup and coordinate a short Money
+maintenance window: apply 0014 to each existing workspace before enabling the matching Worker.
+An earlier Worker cannot write monthly targets on a migrated workspace because it does not
+supply their currency. A new Worker on the old schema refuses full settings saves and guarded
+Money operations. Scheduled briefing refreshes do not apply workspace migrations.
+
+The migration adds schema and indexes; it does not rewrite amounts, infer old units, or backfill.
+Consistent historical records with a recorded currency continue to work. Contradictory labels
+or untraceable contributions block derived Money totals and new financial changes. An old
+monthly target without a recorded currency stays unknown: writes are refused, and summaries,
+forecasts and goal estimates cannot use that target. Reads for other months can still work.
+Existing transaction CSV export retains the original row units. Review unresolved rows read-only
+in the backup; no automatic cleanup or repair is performed. Unrelated settings remain editable
+when they preserve the original unit and any unverified savings amount. The admin config import checks for an existing currency conflict before
+importing briefing rows; the settings write checks again. A new conflict during an import
+refuses the settings write, not an already completed import of unrelated briefing records.
+
+---
+
 ## 7. Security and Privacy Model
 
 * **Credential separation:** Google OAuth client secrets and encrypted user refresh tokens stay strictly inside the Cloudflare Worker (`APP_KEY` AES-GCM encryption). GitHub Actions runners request short-lived Google access tokens via `POST /api/job/google-token` using their per-user `BRIEFING_JOB_KEY`.

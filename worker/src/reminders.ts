@@ -283,6 +283,7 @@ export async function addReminder(
     task_id?: unknown;
     repeat_rule?: unknown;
   },
+  onCreate?: Stmt,
 ): Promise<ReminderView> {
   if (typeof input.title !== "string" || !input.title.trim()) throw new HttpError(422, "invalid", "title is required.");
   const title = input.title.replace(/\s+/g, " ").trim().slice(0, 240);
@@ -324,6 +325,7 @@ export async function addReminder(
             args: [id, title, notes, taskId, remindAt, repeat, at, at],
           },
           { sql: "SELECT * FROM reminders WHERE id = ?", args: [id] },
+          ...(onCreate ? [onCreate] : []),
         ],
         { sql: "NOT EXISTS (SELECT 1 FROM reminders WHERE id = ?)", args: [id] },
       );

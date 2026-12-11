@@ -122,9 +122,9 @@ export class Db {
   }
 
   /** All statements or none. With a guard, the batch aborts unless the condition holds. */
-  async tx(stmts: readonly Stmt[], guard?: Stmt): Promise<Row[][]> {
+  async tx(stmts: readonly Stmt[], guard?: Stmt, mode: "write" | "read" = "write"): Promise<Row[][]> {
     const body = guard ? [{ sql: FAIL_UNLESS(guard.sql), args: guard.args ?? [] }, ...stmts] : [...stmts];
-    const steps: unknown[] = [{ stmt: { sql: "BEGIN IMMEDIATE" } }];
+    const steps: unknown[] = [{ stmt: { sql: mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE" } }];
     for (const s of body) {
       steps.push({
         stmt: { sql: s.sql, args: (s.args ?? []).map(encode) },
