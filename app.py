@@ -111,10 +111,20 @@ def run_all_syncs(
     from connectors.drive import sync_drive_transcripts
     from connectors.github import sync_github
     from connectors.gmail import sync_gmail
+    from connectors.google_windows import ReadWindows, calendar_since, chat_since, drive_floors
     from connectors.jira import sync_jira
 
     creds: list[Any] = []
     doc_meta: dict[str, dict[str, str]] = {}
+    windows = ReadWindows(db, config)
+    started = datetime.now(timezone.utc)
+    drive_cfg = config.get("drive_transcripts") or {}
+    use_calendar_docs = bool(
+        (config.get("calendar") or {}).get("enabled")
+        and drive_cfg.get("enabled")
+        and drive_cfg.get("include_calendar_attachments", True)
+    )
+    fresh: set[str] = set()
 
     def google(name: str, version: str) -> Any:
         if not creds:
@@ -122,22 +132,31 @@ def run_all_syncs(
         return build_service(creds[0], name, version)
 
     def calendar() -> dict[str, Any]:
-        stats, found = sync_calendar(google("calendar", "v3"), db, config, since_dt=since_dt)
+        (start,) = windows.begin("calendar", calendar_since(config, since_dt, started))
+        stats, found = sync_calendar(google("calendar", "v3"), db, config, since_dt=start)
         doc_meta.update(found)
         return stats
+
+    def chat() -> dict[str, Any]:
+        (start,) = windows.begin("chat", chat_since(db, since_dt, started))
+        return sync_chat(google("chat", "v1"), db, config, since_dt=start)
+
+    def drive() -> dict[str, Any]:
+        changed, catchup = windows.begin("drive", *drive_floors(db, since_dt, started))
+        return sync_drive_transcripts(
+            google("drive", "v3"), google("docs", "v1"), db, config,
+            calendar_doc_meta=doc_meta, since_dt=changed, catchup_since_dt=catchup,
+            calendar_complete=not use_calendar_docs or "calendar" in fresh,
+        )
 
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "gmail": lambda: sync_gmail(google("gmail", "v1"), db, config, since_dt=since_dt),
         "calendar": calendar,
-        "chat": lambda: sync_chat(google("chat", "v1"), db, config, since_dt=since_dt),
-        "drive": lambda: sync_drive_transcripts(
-            google("drive", "v3"), google("docs", "v1"), db, config,
-            calendar_doc_meta=doc_meta, since_dt=since_dt,
-        ),
+        "chat": chat,
+        "drive": drive,
         "github": lambda: sync_github(db, config, since_dt=since_dt),
         "jira": lambda: sync_jira(db, config, since_dt=since_dt),
     }
-    fresh: set[str] = set()
     for name, read in readers.items():
         section = config.get("drive_transcripts" if name == "drive" else name) or {}
         if not section.get("enabled", False):
@@ -158,6 +177,12 @@ def run_all_syncs(
         if not error:
             db.set_sync_value(f"source_ok:{name}", utc_now_iso())
             fresh.add(name)
+            if name in ("chat", "drive") or (name == "calendar" and not use_calendar_docs):
+                windows.complete(name)
+            if name == "drive" and use_calendar_docs and "calendar" in fresh:
+                # A Calendar read can succeed before Drive fails. Keep the original event
+                # window until its linked documents have also been authoritatively read.
+                windows.complete("calendar")
     return fresh
 
 

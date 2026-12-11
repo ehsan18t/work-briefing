@@ -102,7 +102,15 @@ export async function exchange(
 }
 
 /** Google sources' read positions. A different account must not resume the old one's. */
-const GOOGLE_CURSORS = ["last_sync_gmail", "last_sync_chat", "last_sync_drive", "chat_users"];
+const GOOGLE_CURSORS = [
+  "last_sync_gmail",
+  "last_sync_chat",
+  "last_sync_drive",
+  "chat_users",
+  "pending_google:chat",
+  "pending_google:drive",
+  "pending_google:calendar",
+];
 /** A new account also gets the first-run backfill again (jobs/refresh.py INITIAL_CURSORS). */
 const GOOGLE_MARKERS = ["last_sync_gmail", "last_sync_chat", "last_sync_drive"].map((c) => `initial_backfill:${c}`);
 

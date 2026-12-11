@@ -1,7 +1,20 @@
 from __future__ import annotations
 
+import json
+import random
+import socket
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from typing import Any, Callable
+
+from google.auth.exceptions import TransportError
+from googleapiclient.errors import HttpError
+from httplib2 import ServerNotFoundError
+from requests import exceptions as request_errors
+from urllib3 import exceptions as pool_errors
 
 
 class _SameHostRedirects(urllib.request.HTTPRedirectHandler):
@@ -15,13 +28,6 @@ class _SameHostRedirects(urllib.request.HTTPRedirectHandler):
 
 
 SAME_HOST = urllib.request.build_opener(_SameHostRedirects())
-
-import random
-import time
-from collections import deque
-from typing import Any, Callable
-
-from googleapiclient.errors import HttpError
 
 
 class QuotaPacer:
@@ -75,6 +81,80 @@ class QuotaPacer:
             time.sleep(wait_sec)
 
 
+class GoogleReadIncomplete(RuntimeError):
+    """A known temporary failure exhausted the read budget, not a permanent denial."""
+
+
+_QUOTA_REASONS = {
+    "ratelimitexceeded", "userratelimitexceeded", "sharingratelimitexceeded",
+    "quotaexceeded", "resourcequotaexceeded", "downloadquotaexceeded", "dailylimitexceeded", "resourceexhausted",
+}
+
+
+def _quota_403(exc: HttpError) -> bool:
+    try:
+        body = json.loads(exc.content)
+    except (ValueError, UnicodeDecodeError):
+        body = {}
+    if isinstance(body, list) and body:
+        body = body[0]
+    error = body.get("error") if isinstance(body, dict) else None
+    message = exc.reason
+    if isinstance(error, dict):
+        reasons: set[str] = set()
+        for field in ("errors", "details"):
+            entries = error.get(field)
+            if isinstance(entries, list):
+                reasons.update(
+                    entry["reason"].replace("_", "").lower()
+                    for entry in entries if isinstance(entry, dict) and isinstance(entry.get("reason"), str)
+                )
+        if reasons & {"forbidden", "permissiondenied", "insufficientpermissions", "insufficientfilepermissions",
+                      "accessdenied", "autherror", "accessnotconfigured"}:
+            return False
+        if error.get("status") == "RESOURCE_EXHAUSTED":
+            return True
+        if reasons:
+            return bool(reasons & _QUOTA_REASONS)
+        message = error.get("message") or message
+    elif not error:
+        message = exc.content.decode("utf-8", errors="replace") or message
+    # Legacy responses can contain only a message. Never infer quota from the request URI,
+    # or override an explicit permission reason with incidental words in that message.
+    text = str(message).lower()
+    return any(hint in text for hint in (
+        "ratelimitexceeded", "rate limit exceeded", "quota exceeded", "resource has been exhausted",
+    ))
+
+
+def _temporary_transport(exc: BaseException) -> bool:
+    """Only unwrap known transports. A name lookup failure isn't always temporary."""
+    seen: set[int] = set()
+    while id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, socket.gaierror):
+            return exc.errno == socket.EAI_AGAIN
+        if isinstance(exc, (TimeoutError, ConnectionError, request_errors.Timeout, pool_errors.ReadTimeoutError)):
+            return True
+        if isinstance(exc, (urllib.error.HTTPError, request_errors.SSLError, request_errors.ProxyError)):
+            return False
+        if not isinstance(exc, (TransportError, ServerNotFoundError, urllib.error.URLError,
+                                request_errors.ConnectionError, pool_errors.MaxRetryError, pool_errors.NewConnectionError)):
+            return False
+        # httplib2 wraps gaierror using implicit exception chaining; google-auth and urllib
+        # also accept the original exception as an argument/reason.
+        nested = exc.__cause__
+        if nested is None:
+            original = getattr(exc, "reason", None) or (exc.args[0] if exc.args else None)
+            nested = original if isinstance(original, BaseException) else None
+        if nested is None and not exc.__suppress_context__:
+            nested = exc.__context__
+        if nested is None:
+            return False
+        exc = nested
+    return False
+
+
 def execute_with_retry(
     request_fn: Callable[[], Any],
     *,
@@ -83,44 +163,28 @@ def execute_with_retry(
     label: str = "api",
     max_retries: int = 5,
 ) -> Any:
-    """
-    Executes a Google API call with optional pacing + truncated exponential backoff
-    on HTTP 429, 403 rate/quota limits, and 5xx transient server errors.
-    """
+    """Pace every attempt. Preserve the temporary/permanent distinction through exhaustion."""
     for attempt in range(max_retries + 1):
         if pacer is not None:
             pacer.acquire(cost)
         try:
             return request_fn()
-        except HttpError as exc:
-            status = getattr(exc.resp, "status", None)
-            err_text = str(exc)
-            is_rate_limit = status == 429 or (
-                status == 403
-                and any(
-                    k in err_text
-                    for k in (
-                        "rateLimitExceeded",
-                        "userRateLimitExceeded",
-                        "Quota exceeded",
-                        "Resource has been exhausted",
-                    )
-                )
-            )
-            is_transient = status in (500, 502, 503, 504)
-
-            if (is_rate_limit or is_transient) and attempt < max_retries:
-                backoff = min(65.0, (2**attempt) * 5.0) + random.uniform(0.5, 2.0)
-                print(
-                    f"       [{label}] HTTP {status} rate/transient limit "
-                    f"(attempt {attempt + 1}/{max_retries}), retrying in {backoff:.1f}s..."
-                )
-                time.sleep(backoff)
-                continue
-            raise
-        except (TimeoutError, ConnectionError) as exc:
-            if attempt >= max_retries:
+        except Exception as exc:
+            if isinstance(exc, HttpError):
+                status = exc.status_code
+                if status == 429 or (status == 403 and _quota_403(exc)):
+                    reason = "Google API quota exhausted"
+                elif status in (500, 502, 503, 504):
+                    reason = f"Google service unavailable (HTTP {status})"
+                else:
+                    raise
+            elif _temporary_transport(exc):
+                reason = "Temporary Google transport failure"
+            else:
                 raise
+
+            if attempt == max_retries:
+                raise GoogleReadIncomplete(reason) from exc
             backoff = min(65.0, (2**attempt) * 5.0) + random.uniform(0.5, 2.0)
-            print(f"       [{label}] Network error ({exc}), retrying in {backoff:.1f}s...")
+            print(f"       [{label}] {reason} (attempt {attempt + 1}/{max_retries}), retrying in {backoff:.1f}s...")
             time.sleep(backoff)
