@@ -45,16 +45,21 @@ import {
   normalizeTags,
   parseJsonStrings,
   parseMinor,
+  planFinalizationKey,
   resolveAccountFromList,
   SAVINGS_ACCOUNT_TYPES,
   todayInTz,
 } from "./money.ts";
 import { commitParentEffect, requireCompletedLink, unverifiedEffect } from "./money_receipts.ts";
-import { addCalendarDays, addReminder, completeReminder, localDateTimeToUtcIso } from "./reminders.ts";
-import { addTask, setStatus } from "./tasks.ts";
+import {
+  addCalendarDays,
+  addReminder,
+  localDateTimeToUtcIso,
+  reminderCompletionWrite,
+  reminderView,
+} from "./reminders.ts";
+import { ACTIVE, addTask, taskStatusWrites } from "./tasks.ts";
 import { now } from "./users.ts";
-
-const ACTIVE_TASK_STATUSES = new Set(["open", "in_progress", "waiting", "suggested_done"]);
 
 // ---- Bills (Soft & Hard Deadlines) ----
 
@@ -659,7 +664,7 @@ export async function payBill(
     return stale(await lostBillClaim(ws, id, err, input?.expected_due_date));
   }
   return {
-    bill: view(txRes.advancedBill ?? (await readBill(ws, id))),
+    bill: view(txRes.advancedParent ?? (await readBill(ws, id))),
     transaction_id: txRes.transaction.id,
     price_jump_pct: txRes.deduped ? null : priceJumpPct,
   };
@@ -785,6 +790,74 @@ export async function listPlannedExpenses(
   return peRows.map((r) => plannedView(r, names));
 }
 
+async function readPlan(ws: Db, id: string): Promise<Row> {
+  const row = await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "not_found", `Planned expense ${id} was not found.`);
+  return row;
+}
+
+function planRevision(row: Row): Stmt {
+  return {
+    sql: "(SELECT revision FROM money_planned_expenses WHERE id = ?) = ?",
+    args: [str(row.id), num(row.revision)],
+  };
+}
+
+function planChanged(id: string) {
+  return new HttpError(
+    409,
+    "plan_changed",
+    `Planned expense ${id} or its linked records changed. Review it and retry.`,
+  );
+}
+
+// Reuse the ordinary task/reminder transitions (including history and recurrence), but commit them
+// with the plan. A deleted/closed link needs no work. Do not overwrite a concurrent edit or reopen.
+async function planTransition(ws: Db, row: Row, action: "complete" | "drop" | null, actor: string, tz: string) {
+  const claims = [planRevision(row)];
+  const writes: Stmt[] = [];
+  let closedTaskId: string | null = null;
+  if (action && row.task_id) {
+    const taskId = str(row.task_id);
+    const task = await ws.one("SELECT * FROM tasks WHERE id = ?", [taskId]);
+    claims.push({ sql: "(SELECT revision FROM tasks WHERE id = ?) IS ?", args: [taskId, task?.revision ?? null] });
+    if (task && ACTIVE.includes(str(task.status))) {
+      writes.push(...taskStatusWrites(task, action, actor === "web" ? "web" : "bot", undefined, tz));
+      if (action === "drop" || !task.repeat_rule) closedTaskId = taskId;
+    }
+  }
+  if (action && row.reminder_id) {
+    const reminderId = str(row.reminder_id);
+    const rem = await ws.one("SELECT * FROM reminders WHERE id = ?", [reminderId]);
+    if (rem) {
+      claims.push({
+        sql: "EXISTS (SELECT 1 FROM reminders WHERE id = ? AND remind_at = ? AND repeat_rule = ? AND done_at IS ?)",
+        args: [reminderId, str(rem.remind_at), str(rem.repeat_rule), rem.done_at ?? null],
+      });
+      const write = reminderCompletionWrite(reminderView(rem), tz);
+      if (write) writes.push(write);
+    } else {
+      claims.push({ sql: "NOT EXISTS (SELECT 1 FROM reminders WHERE id = ?)", args: [reminderId] });
+    }
+  }
+  return {
+    guard: { sql: claims.map((c) => c.sql).join(" AND "), args: claims.flatMap((c) => c.args ?? []) },
+    writes,
+    closedTaskId,
+  };
+}
+
+async function changePlan(ws: Db, id: string, guard: Stmt, update: Stmt, otherWrites: Stmt[]) {
+  try {
+    const [updated] = await ws.tx([update, ...otherWrites], guard);
+    if (!updated?.[0]) throw new Error("Plan update did not return the claimed row.");
+    return updated[0];
+  } catch (err) {
+    if (err instanceof DbError && err.guard) throw planChanged(id);
+    throw err;
+  }
+}
+
 export async function savePlannedExpense(
   ws: Db,
   settings: Settings,
@@ -814,11 +887,13 @@ export async function savePlannedExpense(
   task_id?: string;
   reminder_id?: string;
 }> {
+  if (input.status !== undefined) {
+    throw new HttpError(422, "invalid", "Plan status is not editable. Use the payment or cancel action.");
+  }
   const idStr = typeof input.id === "string" ? input.id.trim() : "";
   const accounts = await listAccounts(ws, { includeArchived: true });
   const names = new Map(accounts.map((a) => [a.id, a.name]));
-  const existing = idStr ? await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [idStr]) : undefined;
-  if (idStr && !existing) throw new HttpError(404, "not_found", `Planned expense ${idStr} was not found.`);
+  const existing = idStr ? await readPlan(ws, idStr) : undefined;
 
   const title =
     input.title !== undefined ? checkText(input.title, "title", 140, true) : existing ? str(existing.title) : "";
@@ -893,32 +968,43 @@ export async function savePlannedExpense(
   const currency = (settings.money?.currency || "BDT").toUpperCase();
 
   if (idStr && existing) {
-    const status =
-      typeof input.status === "string" && ["planned", "partial", "paid", "cancelled"].includes(input.status)
-        ? input.status
-        : str(existing.status);
-    await ws.run(
-      `UPDATE money_planned_expenses
+    if (
+      hasAmount &&
+      estimatedMinor !== num(existing.estimated_minor) &&
+      existing.status === "partial" &&
+      estimatedMinor <= num(existing.paid_minor)
+    ) {
+      throw new HttpError(
+        422,
+        "estimate_covered",
+        "An open plan's estimate must stay above the amount already paid. Leave the estimate unchanged and use the payment action to finalize it when you record the last payment.",
+      );
+    }
+    const row = await changePlan(
+      ws,
+      idStr,
+      planRevision(existing),
+      {
+        sql: `UPDATE money_planned_expenses
        SET title = ?, category = ?, estimated_minor = ?, target_month = ?, due_date = ?, account_id = ?,
-           status = ?, notes = ?, tags_json = ?, revision = revision + 1, updated_at = ?
-       WHERE id = ?`,
-      [
-        title,
-        category,
-        estimatedMinor,
-        targetMonth,
-        dueDate,
-        accountId,
-        status,
-        notes,
-        JSON.stringify(tags),
-        at,
-        idStr,
-      ],
+           notes = ?, tags_json = ?, revision = revision + 1, updated_at = ?
+       WHERE id = ? RETURNING *`,
+        args: [
+          title,
+          category,
+          estimatedMinor,
+          targetMonth,
+          dueDate,
+          accountId,
+          notes,
+          JSON.stringify(tags),
+          at,
+          idStr,
+        ],
+      },
+      [moneyAuditStatement("planned_expense", idStr, actor, "update", `Updated planned expense ${title}`, at)],
     );
-    await logMoneyAudit(ws, "planned_expense", idStr, actor, "update", `Updated planned expense ${title}`);
-    const row = await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [idStr]);
-    return { planned: plannedView(row ?? {}, names) };
+    return { planned: plannedView(row, names) };
   }
 
   const emiMonths =
@@ -1066,6 +1152,21 @@ export async function savePlannedExpense(
   };
 }
 
+// Only the display label has the ledger's 120 UTF-16-unit limit. Keep the actual plan title and
+// link intact, including the installment suffix; don't cut a supplementary character in half.
+function planMerchant(row: Row): string {
+  const title = str(row.title);
+  if (title.length <= 120) return title;
+  const installment = ` (${num(row.emi_index)}/${num(row.emi_total)})`;
+  const suffix = row.emi_index && title.endsWith(installment) ? installment : "";
+  let prefix = "";
+  for (const c of title) {
+    if (prefix.length + c.length + 1 + suffix.length > 120) break;
+    prefix += c;
+  }
+  return `${prefix.trimEnd()}…${suffix}`;
+}
+
 export async function completePlannedExpense(
   ws: Db,
   settings: Settings,
@@ -1084,132 +1185,189 @@ export async function completePlannedExpense(
   actor = "web",
 ): Promise<{
   planned: MoneyPlannedExpenseView;
-  transaction_id: string;
+  transaction_id: string | null;
+  message?: string;
   variance_minor: number;
   closed_task_id: string | null;
 }> {
-  const row = await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [id]);
-  if (!row) throw new HttpError(404, "not_found", `Planned expense ${id} was not found.`);
+  let row = await readPlan(ws, id);
   const accounts = await listAccounts(ws, { includeArchived: true });
   const names = new Map(accounts.map((a) => [a.id, a.name]));
+  const result = (r: Row, tx: string | null, closedTask: string | null) => ({
+    planned: plannedView(r, names),
+    transaction_id: tx,
+    variance_minor: num(r.paid_minor) - num(r.estimated_minor),
+    closed_task_id: closedTask,
+    ...(tx === null ? { message: "No additional payment was posted." } : {}),
+  });
 
-  // Idempotent op_id replay MUST run before status guards so full-payment retries succeed cleanly!
-  const opId = typeof input?.op_id === "string" && input.op_id.trim() ? input.op_id.trim().slice(0, 120) : null;
-  if (opId) {
-    const existingTx = await ws.one(
-      "SELECT id FROM money_transactions WHERE op_id = ? AND planned_expense_id = ? LIMIT 1",
-      [opId, id],
-    );
-    if (existingTx) {
-      await requireCompletedLink(ws, str(existingTx.id), { operation: "plan_payment", target: id });
-      return {
-        planned: plannedView(row, names),
-        transaction_id: str(existingTx.id),
-        variance_minor: num(row.paid_minor) - num(row.estimated_minor),
-        closed_task_id: null,
-      };
-    }
-  }
-
-  if (str(row.status) === "paid") throw new HttpError(409, "already_paid", `Planned expense ${id} is already paid.`);
-  if (str(row.status) === "cancelled") {
-    throw new HttpError(409, "cancelled", `Planned expense ${id} is cancelled.`);
-  }
-
-  const prevPaid = num(row.paid_minor);
-  const est = num(row.estimated_minor);
-  const remaining = Math.max(0, est - prevPaid);
+  // The key names a completed posting, not the plan's current defaults or open/closed status.
+  const opId = moneyOpId(input?.op_id);
   const hasAmount =
     (input?.amount_minor !== undefined && input.amount_minor !== null && input.amount_minor !== "") ||
     (input?.amount !== undefined && input.amount !== null && input.amount !== "");
-  const payMinor = hasAmount ? parseMinor(input?.amount_minor, input?.amount, "amount") : remaining || est;
-  const isPartial = input?.partial === true && prevPaid + payMinor < est;
-
-  const accRef =
-    input?.account_id !== undefined
-      ? String(input.account_id ?? "").trim()
-      : input?.account !== undefined
-        ? String(input.account ?? "").trim()
-        : String(row.account_id ?? "").trim();
-
-  const txRes = await logDomainTransaction(
-    ws,
-    settings,
-    {
-      kind: "expense",
-      amount_minor: payMinor,
-      account: accRef || undefined,
-      category: str(row.category) || "Other",
-      merchant: checkText(input?.merchant, "merchant", 120) || str(row.title),
-      note: checkText(input?.note, "note", 300) || str(row.notes) || `Planned expense: ${str(row.title)}`,
-      tags: parseJsonStrings(row.tags_json),
-      occurred_on: input?.occurred_on,
-      op_id: input?.op_id,
-    },
-    { operation: "plan_payment", target: id },
-    actor,
-    accounts,
-  );
-  // Idempotent op_id replay: return existing planned expense without double-adding paid_minor
-  if (txRes.deduped) {
-    return {
-      planned: plannedView(row, names),
-      transaction_id: txRes.transaction.id,
-      variance_minor: num(row.paid_minor) - est,
-      closed_task_id: null,
-    };
+  const noMoneyKey = opId ? planFinalizationKey(opId) : null;
+  async function replay() {
+    if (!opId || !noMoneyKey) return null;
+    const [posted, finalized] = await ws.many([
+      { sql: "SELECT id FROM money_transactions WHERE op_id = ?", args: [opId] },
+      { sql: "SELECT value FROM money_meta WHERE key = ?", args: [noMoneyKey] },
+    ]);
+    if (finalized?.[0]) {
+      if (posted?.[0] || finalized[0].value !== id || hasAmount || input?.partial === true) throw unverifiedEffect(id);
+      return result(await readPlan(ws, id), null, null);
+    }
+    if (!posted?.[0]) return null;
+    const tx = str(posted[0].id);
+    await requireCompletedLink(ws, tx, { operation: "plan_payment", target: id });
+    return result(await readPlan(ws, id), tx, null);
   }
-
-  const nextPaid = prevPaid + payMinor;
-  const nextStatus: MoneyPlannedStatus = isPartial ? "partial" : "paid";
-  const at = now();
-  await commitParentEffect(ws, txRes.transaction.id, "plan_payment", id, payMinor, {
-    sql: `UPDATE money_planned_expenses
-     SET paid_minor = ?, actual_minor = ?, status = ?, revision = revision + 1, updated_at = ?
-     WHERE id = ?`,
-    args: [nextPaid, nextPaid, nextStatus, at, id],
-  });
-
-  let closedTaskId: string | null = null;
-  if (nextStatus === "paid") {
-    const taskId = row.task_id ? str(row.task_id) : null;
-    if (taskId) {
-      const taskRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [taskId]);
-      if (taskRow && ACTIVE_TASK_STATUSES.has(str(taskRow.status))) {
-        await setStatus(
+  const previous = await replay();
+  if (previous) return previous;
+  const explicit = hasAmount ? parseMinor(input?.amount_minor, input?.amount, "amount") : null;
+  for (let attempt = 0; ; attempt++) {
+    if (row.status === "paid") throw new HttpError(409, "already_paid", `Planned expense ${id} is already paid.`);
+    if (row.status === "cancelled") throw new HttpError(409, "cancelled", `Planned expense ${id} is cancelled.`);
+    const prevPaid = num(row.paid_minor);
+    const est = num(row.estimated_minor);
+    const remaining = Math.max(0, est - prevPaid);
+    if (remaining === 0 && (row.status !== "partial" || explicit !== null || input?.partial === true)) {
+      throw new HttpError(
+        409,
+        "nothing_remaining",
+        `Planned expense ${id} is fully covered. Omit the amount and finalize without another payment.`,
+      );
+    }
+    const amount = explicit ?? remaining;
+    const nextPaid = prevPaid + amount;
+    const partial = input?.partial === true && nextPaid < est;
+    const transition = await planTransition(
+      ws,
+      row,
+      partial ? null : "complete",
+      actor,
+      settings.user.timezone || "UTC",
+    );
+    // A historical partial can already be fully funded. Close it using its existing progress,
+    // never a fabricated zero/full-estimate receipt. A keyed retry stays a read even after Undo.
+    if (remaining === 0) {
+      const at = now();
+      if (opId && noMoneyKey) {
+        transition.guard.sql +=
+          " AND NOT EXISTS (SELECT 1 FROM money_meta WHERE key = ?) AND NOT EXISTS (SELECT 1 FROM money_transactions WHERE op_id = ?)";
+        transition.guard.args.push(noMoneyKey, opId);
+        transition.writes.push({ sql: "INSERT INTO money_meta (key, value) VALUES (?, ?)", args: [noMoneyKey, id] });
+      }
+      try {
+        const updated = await changePlan(
           ws,
-          taskId,
-          num(taskRow.revision),
-          "complete",
-          actor === "web" ? "web" : "bot",
-          undefined,
-          settings.user.timezone || "UTC",
-        )
-          .then(() => {
-            closedTaskId = taskId;
-          })
-          .catch(() => undefined);
+          id,
+          transition.guard,
+          {
+            sql: `UPDATE money_planned_expenses SET status = 'paid', actual_minor = paid_minor,
+                revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *`,
+            args: [at, id],
+          },
+          [
+            ...transition.writes,
+            moneyAuditStatement(
+              "planned_expense",
+              id,
+              actor,
+              "finalize_covered",
+              `Finalized ${str(row.title)} without an additional payment`,
+              at,
+            ),
+          ],
+        );
+        return result(updated, null, transition.closedTaskId);
+      } catch (err) {
+        if (err instanceof HttpError && err.code === "plan_changed") {
+          const won = await replay();
+          if (won) return won;
+        }
+        throw err;
       }
     }
-    const remId = row.reminder_id ? str(row.reminder_id) : null;
-    if (remId) await completeReminder(ws, remId, settings.user.timezone || "UTC").catch(() => undefined);
+    const account = String(
+      (input?.account_id !== undefined
+        ? input.account_id
+        : input?.account !== undefined
+          ? input.account
+          : row.account_id) ?? "",
+    ).trim();
+    try {
+      const posted = await logDomainTransaction(
+        ws,
+        settings,
+        {
+          kind: "expense",
+          amount_minor: amount,
+          account: account || undefined,
+          category: str(row.category) || "Other",
+          merchant: checkText(input?.merchant, "merchant", 120) || planMerchant(row),
+          note: checkText(input?.note, "note", 300) || str(row.notes) || `Planned expense: ${str(row.title)}`,
+          tags: parseJsonStrings(row.tags_json),
+          occurred_on: input?.occurred_on,
+          op_id: opId,
+        },
+        {
+          operation: "plan_payment",
+          target: id,
+          guard: transition.guard,
+          advance: (at) => ({
+            sql: `UPDATE money_planned_expenses SET paid_minor = ?, actual_minor = ?, status = ?,
+                  revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *`,
+            args: [nextPaid, nextPaid, partial ? "partial" : "paid", at, id],
+          }),
+          linkedWrites: transition.writes,
+          audit: (at) =>
+            moneyAuditStatement(
+              "planned_expense",
+              id,
+              actor,
+              partial ? "partial_pay" : "paid",
+              `${partial ? "Partially paid" : "Completed"} ${str(row.title)} (${formatMinor(amount, str(row.currency) || "BDT")})`,
+              at,
+            ),
+        },
+        actor,
+        accounts,
+      );
+      return result(
+        posted.advancedParent ?? (await readPlan(ws, id)),
+        posted.transaction.id,
+        posted.deduped ? null : transition.closedTaskId,
+      );
+    } catch (err) {
+      if (!(err instanceof DbError && err.guard)) throw err;
+      // Only rebase an explicit installment, once, after other progress. Don't reinterpret an
+      // old final/default payment, changed terms, or a now-too-large partial as a fresh charge.
+      if (attempt || !partial || explicit === null) throw planChanged(id);
+      const fresh = await readPlan(ws, id);
+      if (
+        fresh.status !== "partial" ||
+        num(fresh.paid_minor) <= prevPaid ||
+        explicit > est - num(fresh.paid_minor) ||
+        [
+          "title",
+          "estimated_minor",
+          "account_id",
+          "category",
+          "currency",
+          "notes",
+          "tags_json",
+          "target_month",
+          "due_date",
+          "task_id",
+          "reminder_id",
+        ].some((k) => fresh[k] !== row[k])
+      ) {
+        throw planChanged(id);
+      }
+      row = fresh;
+    }
   }
-
-  await logMoneyAudit(
-    ws,
-    "planned_expense",
-    id,
-    actor,
-    nextStatus === "paid" ? "paid" : "partial_pay",
-    `${nextStatus === "paid" ? "Completed" : "Partially paid"} ${str(row.title)} (${formatMinor(payMinor, str(row.currency) || "BDT")})`,
-  );
-  const updated = await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [id]);
-  return {
-    planned: plannedView(updated ?? row, names),
-    transaction_id: txRes.transaction.id,
-    variance_minor: nextPaid - est,
-    closed_task_id: closedTaskId,
-  };
 }
 
 export async function cancelPlannedExpense(
@@ -1218,36 +1376,29 @@ export async function cancelPlannedExpense(
   actor = "web",
   tz = "UTC",
 ): Promise<MoneyPlannedExpenseView> {
-  const row = await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [id]);
-  if (!row) throw new HttpError(404, "not_found", `Planned expense ${id} was not found.`);
-  const status = str(row.status);
-  if (status === "paid") {
+  const row = await readPlan(ws, id);
+  if (row.status === "paid") {
     throw new HttpError(409, "already_paid", `Planned expense ${id} is already paid and cannot be cancelled.`);
   }
   const accounts = await listAccounts(ws, { includeArchived: true });
   const names = new Map(accounts.map((a) => [a.id, a.name]));
-  if (status === "cancelled") {
-    return plannedView(row, names);
-  }
-  await ws.run(
-    "UPDATE money_planned_expenses SET status = 'cancelled', revision = revision + 1, updated_at = ? WHERE id = ?",
-    [now(), id],
+  if (row.status === "cancelled") return plannedView(row, names);
+  const transition = await planTransition(ws, row, "drop", actor, tz);
+  const at = now();
+  const updated = await changePlan(
+    ws,
+    id,
+    transition.guard,
+    {
+      sql: "UPDATE money_planned_expenses SET status = 'cancelled', revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+      args: [at, id],
+    },
+    [
+      ...transition.writes,
+      moneyAuditStatement("planned_expense", id, actor, "cancel", `Cancelled planned expense ${str(row.title)}`, at),
+    ],
   );
-  const taskId = row.task_id ? str(row.task_id) : null;
-  if (taskId) {
-    const taskRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [taskId]);
-    if (taskRow && ACTIVE_TASK_STATUSES.has(str(taskRow.status))) {
-      await setStatus(ws, taskId, num(taskRow.revision), "drop", actor === "web" ? "web" : "bot", undefined, tz).catch(
-        () => undefined,
-      );
-    }
-  }
-  const remId = row.reminder_id ? str(row.reminder_id) : null;
-  if (remId) await completeReminder(ws, remId, tz).catch(() => undefined);
-
-  await logMoneyAudit(ws, "planned_expense", id, actor, "cancel", `Cancelled planned expense ${str(row.title)}`);
-  const updated = await ws.one("SELECT * FROM money_planned_expenses WHERE id = ?", [id]);
-  return plannedView(updated ?? row, names);
+  return plannedView(updated, names);
 }
 
 /** Moves unfinished planned expenses from a past month to the target month (e.g. Month-End Rollover). */

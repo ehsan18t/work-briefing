@@ -834,6 +834,7 @@ test("dedicated parent and compound bill/savings operations certify only their c
   assert.equal((await listBills(db, settings))[0]?.next_due_date, "2026-12-12");
   const { planned } = await savePlannedExpense(db, settings, { title: "Service", amount: 100 });
   const partial = await completePlannedExpense(db, settings, planned.id, { amount: 25, partial: true });
+  assert.ok(partial.transaction_id);
   assert.deepEqual(proofs(partial.transaction_id), [
     { operation: "plan_payment", target_id: planned.id, detail_id: null },
   ]);

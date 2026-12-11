@@ -252,7 +252,7 @@ export const api = {
     return res.text();
   },
   moneyPayPlanned: (id: string, data: Record<string, unknown> = {}) =>
-    call<{ planned: MoneyPlannedExpenseView; transaction_id: string; variance_minor: number }>(
+    call<{ planned: MoneyPlannedExpenseView; transaction_id: string | null; variance_minor: number; message?: string }>(
       "POST",
       `/api/money/planned/${id}/pay`,
       data,

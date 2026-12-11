@@ -395,6 +395,9 @@ export async function executeMoneyIntent(
         intent,
         "telegram",
       );
+      if (!res.transaction_id) {
+        return { html: `<b>${escHtml(res.planned.title)}</b>: no additional payment was posted.` };
+      }
       return {
         html: `<b>Paid planned expense:</b> ${escHtml(res.planned.title)} (${escHtml(formatMinor(res.planned.paid_minor, res.planned.currency))}) [<code>${escHtml(res.transaction_id)}</code>]${res.closed_task_id ? ` · closed ${escHtml(res.closed_task_id)}` : ""}`,
         buttons: [[{ text: "↩ Undo", callback_data: `tx:undo:${res.transaction_id}` }]],
