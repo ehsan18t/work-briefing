@@ -62,6 +62,7 @@ import {
   fmtMoney,
   LogTransactionModal,
   maskMoneyText,
+  PayBillModal,
   RecordIouModal,
   SaveAccountModal,
   SaveBillModal,
@@ -165,8 +166,6 @@ export function MoneyPage() {
     setPlanPaymentKey(newOpId());
   };
   const [payBillItem, setPayBillItem] = useState<MoneyBillView | null>(null);
-  const [payBillAmt, setPayBillAmt] = useState<number | string>("");
-  const [payBillAcc, setPayBillAcc] = useState<string | null>(null);
   const [settleIouItem, setSettleIouItem] = useState<MoneyIouView | null>(null);
   const [settleIouAmt, setSettleIouAmt] = useState<number | string>("");
   const [settleIouAcc, setSettleIouAcc] = useState<string | null>(null);
@@ -269,29 +268,6 @@ export function MoneyPage() {
         return;
       }
       notifications.show({ color: "teal", message: "Account assigned." });
-    },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
-  });
-
-  const payBillMut = useMutation({
-    mutationFn: () => {
-      if (!payBillItem) throw new Error("No bill selected");
-      return api.moneyPayBill(payBillItem.id, {
-        ...(payBillAmt !== "" ? { amount: Number(payBillAmt) } : {}),
-        account_id: payBillAcc ?? "",
-      });
-    },
-    onSuccess: (res) => {
-      invalidate();
-      notifications.show({
-        color: "teal",
-        title: `Paid ${res.bill.name}`,
-        message:
-          res.price_jump_pct && !hidden
-            ? `Next due ${res.bill.next_due_date}. Note: ${res.price_jump_pct > 0 ? "+" : ""}${res.price_jump_pct}% vs previous.`
-            : `Next due ${res.bill.next_due_date}.`,
-      });
-      setPayBillItem(null);
     },
     onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
   });
@@ -530,7 +506,8 @@ export function MoneyPage() {
       </div>
     );
   }
-  if (summary.error || !summary.data) {
+  // Keep an open receipt draft mounted if only a background refresh of cached data failed.
+  if (!summary.data || (summary.error && !payBillItem && !logOpen)) {
     return (
       <div className="wb-page">
         <PageHeader title="Money" />
@@ -957,16 +934,7 @@ export function MoneyPage() {
                         <Text size="sm" fw={600}>
                           {fmtMoney(b.expected_amount_minor, cur, hidden)}
                         </Text>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          color="teal"
-                          onClick={() => {
-                            setPayBillItem(b);
-                            setPayBillAmt(hidden ? "" : b.expected_amount_minor ? b.expected_amount_minor / 100 : "");
-                            setPayBillAcc(b.account_id);
-                          }}
-                        >
+                        <Button size="compact-xs" variant="light" color="teal" onClick={() => setPayBillItem(b)}>
                           Pay
                         </Button>
                       </Group>
@@ -1397,11 +1365,7 @@ export function MoneyPage() {
                           color="teal"
                           variant="light"
                           leftSection={<IconCheck size={13} />}
-                          onClick={() => {
-                            setPayBillItem(b);
-                            setPayBillAmt(hidden ? "" : b.expected_amount_minor ? b.expected_amount_minor / 100 : "");
-                            setPayBillAcc(b.account_id);
-                          }}
+                          onClick={() => setPayBillItem(b)}
                         >
                           Mark paid
                         </Button>
@@ -1738,14 +1702,18 @@ export function MoneyPage() {
       </Tabs>
 
       {/* Modals */}
-      <LogTransactionModal
-        opened={logOpen}
-        onClose={() => setLogOpen(false)}
-        accounts={d.accounts}
-        categories={d.categories}
-        currency={cur}
-        hidden={hidden}
-      />
+      {logOpen && (
+        <LogTransactionModal
+          onClose={(checkLedger) => {
+            setLogOpen(false);
+            if (checkLedger && tab !== "transactions") setTab("transactions");
+          }}
+          accounts={d.accounts}
+          categories={d.categories}
+          currency={cur}
+          hidden={hidden}
+        />
+      )}
       <AffordabilityModal
         opened={affordOpen}
         onClose={() => setAffordOpen(false)}
@@ -1811,38 +1779,16 @@ export function MoneyPage() {
         </Stack>
       </Modal>
 
-      {/* Pay Bill Modal */}
-      <Modal
-        opened={Boolean(payBillItem)}
-        onClose={() => setPayBillItem(null)}
-        title={`Pay ${payBillItem?.name ?? "bill"}`}
-        size="sm"
-      >
-        <Stack gap="sm">
-          <NumberInput
-            label={`Amount paid (${cur})`}
-            placeholder="Enter amount"
-            min={1}
-            value={payBillAmt}
-            onChange={setPayBillAmt}
-          />
-          <Select
-            label="Pay from account (optional)"
-            clearable
-            data={accSelectData}
-            value={payBillAcc}
-            onChange={setPayBillAcc}
-          />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setPayBillItem(null)}>
-              Cancel
-            </Button>
-            <Button color="teal" onClick={() => payBillMut.mutate()} loading={payBillMut.isPending}>
-              Confirm paid
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+      {payBillItem && (
+        <PayBillModal
+          key={payBillItem.id}
+          bill={payBillItem}
+          onClose={() => setPayBillItem(null)}
+          accountOptions={accSelectData}
+          currency={cur}
+          hidden={hidden}
+        />
+      )}
 
       {/* Pay Planned Expense Modal */}
       <Modal

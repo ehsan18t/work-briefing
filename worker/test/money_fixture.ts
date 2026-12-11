@@ -72,7 +72,7 @@ export function workspace(seedV12?: (db: DatabaseSync) => void): { db: Db; sql: 
   return { db, sql, settings };
 }
 
-export async function moneyWorker(t: TestContext, db: Db, sql: DatabaseSync) {
+export async function moneyWorker(t: Pick<TestContext, "mock">, db: Db, sql: DatabaseSync) {
   // Exercise the real HTTP routing, session/key lookup, CSRF and tools/call dispatch.
   // The two disjoint schemas share one local SQLite fixture; no outbound fetch is allowed.
   for (const m of migrations.control) for (const statement of m.statements) sql.exec(statement);
@@ -92,13 +92,14 @@ export async function moneyWorker(t: TestContext, db: Db, sql: DatabaseSync) {
     .prepare("INSERT INTO sessions(hash,user_id,created_at,expires_at) VALUES(?,'owner','now','9999-01-01')")
     .run(await sha256(session));
   const env = { CONTROL_DB_URL: "https://control.invalid", TURSO_GROUP_TOKEN: "fixture" } as Env;
+  const request = (req: Request) => worker.fetch(req, env, {} as ExecutionContext);
   function rest(method: string, path: string, data?: object) {
     const req = new Request(`https://app.invalid/api/money/${path}`, {
       method,
       headers: { Cookie: `wb_session=${session}`, "Content-Type": "application/json", "X-Requested-With": "briefing" },
       ...(data ? { body: JSON.stringify(data) } : {}),
     });
-    return worker.fetch(req, env, {} as ExecutionContext);
+    return request(req);
   }
   async function api(method: string, path: string, data?: object) {
     const res = await rest(method, path, data);
@@ -120,5 +121,5 @@ export async function moneyWorker(t: TestContext, db: Db, sql: DatabaseSync) {
     assert.equal(result.isError, false, JSON.stringify(result.content));
     return result.structuredContent;
   }
-  return { rest, api, mcp, rpc };
+  return { rest, api, mcp, rpc, request, session };
 }

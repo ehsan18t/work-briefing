@@ -20,11 +20,13 @@ import { useEffect, useState } from "react";
 import type {
   MoneyAccountView,
   MoneyAffordabilityResult,
+  MoneyBillView,
   MoneyCategoryView,
   MoneySavingsGoalView,
 } from "../../../../shared/types";
 import { api } from "../../api";
 import { useMoneyIntent } from "./useMoneyIntent";
+import { useMoneyPosting } from "./useMoneyPosting";
 
 export function fmtMoney(minor: number, currency = "BDT", hidden = false): string {
   if (hidden) return "••••";
@@ -63,16 +65,125 @@ function useInvalidateMoney() {
   };
 }
 
+export function PayBillModal({
+  bill,
+  onClose,
+  accountOptions,
+  currency,
+  hidden,
+}: {
+  bill: MoneyBillView;
+  onClose: () => void;
+  accountOptions: { value: string; label: string }[];
+  currency: string;
+  hidden: boolean;
+}) {
+  // The parent supplies the bill the user clicked, not a live query result that can advance underneath them.
+  const defaultAmount = bill.expected_amount_minor / 100;
+  const [amount, setAmount] = useState<number | string>(!hidden && defaultAmount ? defaultAmount : "");
+  const [account, setAccount] = useState(bill.account_id);
+  const invalidate = useInvalidateMoney();
+  const posting = useMoneyPosting({
+    post: async (body) => {
+      const res = await api.moneyPayBill(bill.id, body);
+      // An empty/truncated acknowledgment is not a receipt, even if its HTTP status was 2xx.
+      const stale = res?.already_handled === true && res.transaction_id === null;
+      const paid = !res?.already_handled && typeof res?.transaction_id === "string" && !!res.transaction_id;
+      if (res?.bill?.id !== bill.id || !res.bill.next_due_date || (!stale && !paid)) {
+        throw new Error("The server did not return a payment receipt.");
+      }
+      return res;
+    },
+    invalidate,
+    onClose,
+    onReceipt: (res) => {
+      if (res.already_handled) {
+        notifications.show({
+          color: "blue",
+          title: "Bill already handled",
+          message: `No new payment recorded for ${bill.name} due ${bill.next_due_date}. Next due ${res.bill.next_due_date}.`,
+        });
+        return;
+      }
+      notifications.show({
+        color: "teal",
+        title: `Paid ${res.bill.name}`,
+        message:
+          res.price_jump_pct && !hidden
+            ? `Next due ${res.bill.next_due_date}. Note: ${res.price_jump_pct > 0 ? "+" : ""}${res.price_jump_pct}% vs previous.`
+            : `Next due ${res.bill.next_due_date}.`,
+      });
+    },
+    onError: (err) =>
+      notifications.show({
+        color: "red",
+        title: "Payment not confirmed",
+        message: maskMoneyText(err.message, currency, hidden),
+      }),
+  });
+  const amountPaid = amount === "" ? defaultAmount : Number(amount);
+
+  return (
+    <Modal
+      opened
+      onClose={posting.close}
+      closeButtonProps={{ disabled: posting.pending }}
+      title={`Pay ${bill.name}`}
+      size="sm"
+    >
+      <Stack gap="sm">
+        <Text size="sm">Due {bill.next_due_date}</Text>
+        {posting.uncertain && (
+          <Alert color="orange">
+            This payment may already be recorded. Retry the same payment here, or close and check the bill before paying
+            again.
+          </Alert>
+        )}
+        <NumberInput
+          label={`Amount paid (${currency})`}
+          placeholder={defaultAmount ? "Use bill amount" : "Enter amount"}
+          min={0.01}
+          decimalScale={2}
+          value={amount}
+          disabled={posting.locked}
+          onChange={setAmount}
+        />
+        <Select
+          label="Pay from account (optional)"
+          clearable
+          data={accountOptions}
+          value={account}
+          disabled={posting.locked}
+          onChange={setAccount}
+        />
+        <Group justify="flex-end">
+          <Button variant="default" disabled={posting.pending} onClick={posting.close}>
+            {posting.uncertain ? "Close and check bill" : "Cancel"}
+          </Button>
+          <Button
+            color="teal"
+            loading={posting.pending}
+            disabled={!(amountPaid > 0)}
+            onClick={() =>
+              posting.submit({ amount: amountPaid, account_id: account ?? "", expected_due_date: bill.next_due_date })
+            }
+          >
+            {posting.uncertain ? "Retry payment" : "Confirm paid"}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 export function LogTransactionModal({
-  opened,
   onClose,
   accounts,
   categories,
   currency,
   hidden,
 }: {
-  opened: boolean;
-  onClose: () => void;
+  onClose: (checkLedger: boolean) => void;
   accounts: MoneyAccountView[];
   categories: MoneyCategoryView[];
   currency: string;
@@ -97,26 +208,21 @@ export function LogTransactionModal({
     .filter((c) => !c.archived && (kind === "income" ? c.kind === "income" : c.kind === "expense"))
     .map((c) => c.name);
 
-  const mut = useMutation({
-    mutationFn: () =>
-      api.moneyLogTransaction({
-        kind,
-        amount: Number(amount),
-        ...(kind === "transfer" && fee !== "" && Number(fee) > 0 ? { fee: Number(fee) } : {}),
-        ...(account ? { account_id: account } : {}),
-        ...(kind === "transfer" && toAccount ? { to_account_id: toAccount } : {}),
-        ...(kind !== "transfer" ? { category: category || "Other" } : {}),
-        merchant,
-        note,
-        tags,
-        ...(occurredOn ? { occurred_on: occurredOn } : {}),
-        ...(budgetMonth ? { budget_month: budgetMonth } : {}),
-        ...(kind === "expense" && splitPeople.length > 0
-          ? { split_with: splitPeople.map((person) => ({ person })) }
-          : {}),
-      }),
-    onSuccess: (res) => {
-      invalidate();
+  const posting = useMoneyPosting({
+    post: async (body) => {
+      const res = await api.moneyLogTransaction(body);
+      if (
+        !res?.transaction?.id ||
+        res.transaction.kind !== body.kind ||
+        !Number.isFinite(res.transaction.amount_minor)
+      ) {
+        throw new Error("The server did not return a transaction receipt.");
+      }
+      return res;
+    },
+    invalidate,
+    onClose,
+    onReceipt: (res) => {
       notifications.show({
         color: "teal",
         title: `Logged ${res.transaction.kind}`,
@@ -128,26 +234,50 @@ export function LogTransactionModal({
       if (res.duplicate_warning) {
         notifications.show({ color: "yellow", title: "Possible duplicate", message: res.duplicate_warning });
       }
-      setAmount("");
-      setFee("");
-      setAccount(null);
-      setToAccount(null);
-      setMerchant("");
-      setNote("");
-      setTags([]);
-      setOccurredOn("");
-      setBudgetMonth("");
-      setSplitPeople([]);
-      onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Could not log", message: err.message }),
+    onError: (err) =>
+      notifications.show({
+        color: "red",
+        title: "Transaction not confirmed",
+        message: maskMoneyText(err.message, currency, hidden),
+      }),
   });
+  const submit = () =>
+    posting.submit({
+      kind,
+      amount: Number(amount),
+      ...(kind === "transfer" && fee !== "" && Number(fee) > 0 ? { fee: Number(fee) } : {}),
+      ...(account ? { account_id: account } : {}),
+      ...(kind === "transfer" && toAccount ? { to_account_id: toAccount } : {}),
+      ...(kind !== "transfer" ? { category: category || "Other" } : {}),
+      merchant,
+      note,
+      tags,
+      ...(occurredOn ? { occurred_on: occurredOn } : {}),
+      ...(budgetMonth ? { budget_month: budgetMonth } : {}),
+      ...(kind === "expense" && splitPeople.length > 0
+        ? { split_with: splitPeople.map((person) => ({ person })) }
+        : {}),
+    });
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Log transaction" size="md">
+    <Modal
+      opened
+      onClose={posting.close}
+      closeButtonProps={{ disabled: posting.pending }}
+      title="Log transaction"
+      size="md"
+    >
       <Stack gap="sm">
+        {posting.uncertain && (
+          <Alert color="orange">
+            This transaction may already be recorded. Retry the same transaction here, or close and check the ledger
+            before starting another.
+          </Alert>
+        )}
         <SegmentedControl
           fullWidth
+          disabled={posting.locked}
           value={kind}
           onChange={(v) => {
             const next = v as "expense" | "income" | "transfer" | "refund";
@@ -163,6 +293,7 @@ export function LogTransactionModal({
         />
         <Group grow>
           <NumberInput
+            disabled={posting.locked}
             label={`Amount (${currency})`}
             placeholder="0"
             min={0.01}
@@ -173,6 +304,7 @@ export function LogTransactionModal({
           />
           {kind === "transfer" && (
             <NumberInput
+              disabled={posting.locked}
               label={`Fee (${currency}, optional)`}
               placeholder="e.g. 92.50"
               min={0}
@@ -183,6 +315,7 @@ export function LogTransactionModal({
           )}
         </Group>
         <Select
+          disabled={posting.locked}
           label={kind === "transfer" ? "From account" : "Account (leave empty for Unassigned)"}
           placeholder={kind === "transfer" ? "Pick source account" : "Unassigned — label later"}
           clearable
@@ -193,6 +326,7 @@ export function LogTransactionModal({
         />
         {kind === "transfer" && (
           <Select
+            disabled={posting.locked}
             label="To account (defaults to Cash for withdrawals)"
             placeholder="Pick destination account"
             clearable
@@ -204,6 +338,7 @@ export function LogTransactionModal({
         )}
         {kind !== "transfer" && (
           <Select
+            disabled={posting.locked}
             label={kind === "income" ? "Income source" : "Category"}
             searchable
             data={catOptions}
@@ -212,6 +347,7 @@ export function LogTransactionModal({
           />
         )}
         <TextInput
+          disabled={posting.locked}
           label={kind === "income" ? "Payer / Source name" : "Merchant / Where"}
           placeholder={kind === "income" ? "e.g. Sazim, Client X" : "e.g. Unimart, Uber, ATM"}
           value={merchant}
@@ -219,6 +355,7 @@ export function LogTransactionModal({
         />
         <Group grow>
           <TextInput
+            disabled={posting.locked}
             label="Date (optional)"
             type="date"
             value={occurredOn}
@@ -226,6 +363,7 @@ export function LogTransactionModal({
           />
           {kind === "income" && (
             <TextInput
+              disabled={posting.locked}
               label="Budget month (optional)"
               placeholder="YYYY-MM (auto next mo for late salary)"
               value={budgetMonth}
@@ -235,6 +373,7 @@ export function LogTransactionModal({
         </Group>
         {kind === "expense" && (
           <TagsInput
+            disabled={posting.locked}
             label="Split equally with people (optional)"
             description="Deducts full bill from your account, counts only your share as spend, and creates IOUs for friends"
             placeholder="Type a name and press Enter"
@@ -242,14 +381,25 @@ export function LogTransactionModal({
             onChange={setSplitPeople}
           />
         )}
-        <TagsInput label="Tags (optional)" placeholder="e.g. eid, trip, medical" value={tags} onChange={setTags} />
-        <TextInput label="Note (optional)" value={note} onChange={(e) => setNote(e.currentTarget.value)} />
+        <TagsInput
+          disabled={posting.locked}
+          label="Tags (optional)"
+          placeholder="e.g. eid, trip, medical"
+          value={tags}
+          onChange={setTags}
+        />
+        <TextInput
+          disabled={posting.locked}
+          label="Note (optional)"
+          value={note}
+          onChange={(e) => setNote(e.currentTarget.value)}
+        />
         <Group justify="flex-end" mt="xs">
-          <Button variant="default" onClick={onClose}>
-            Cancel
+          <Button variant="default" disabled={posting.pending} onClick={posting.close}>
+            {posting.uncertain ? "Close and check ledger" : "Cancel"}
           </Button>
-          <Button onClick={() => mut.mutate()} loading={mut.isPending} disabled={!(Number(amount) > 0)}>
-            Save
+          <Button onClick={submit} loading={posting.pending} disabled={!(Number(amount) > 0)}>
+            {posting.uncertain ? "Retry transaction" : "Save"}
           </Button>
         </Group>
       </Stack>
