@@ -51,9 +51,16 @@ class Names:
         self.sender_aliases = {
             a.lower().strip() for a in aliases if isinstance(a, str) and a.strip()
         } if isinstance(aliases, list) else set()
-        calls = [str(user.get("name", "")), *(str(a) for a in aliases)]
-        words = {w for c in calls for w in _normal(c).split()}
-        self.called = {w for w in words if len(w) >= 4}
+        self.called: set[str] = set()
+        for call in (user.get("name"), *self.sender_aliases):
+            name = _normal(call) if isinstance(call, str) else ""
+            if name:
+                # Keep longer name tokens, but only match short names as a complete phrase.
+                self.called.update([w for w in name.split() if len(w) >= 4] or [name])
+
+    def named_in(self, statement: str) -> bool:
+        text = f" {_normal(statement)} "
+        return any(f" {name} " in text for name in self.called)
 
     def is_me(self, name: str) -> bool:
         low = name.lower().strip()
@@ -985,8 +992,8 @@ def apply(
             note(prefix, entry["type"], str(entry["title"]).strip(), entry, "", link)
         for entry in good["waiting_on_others"]:
             # Meeting notes list everyone's promises: mine are the ones that name me.
-            if all(s.startswith("transcript:") for s in entry["sources"]) and not (
-                names.called & set(_normal(" ".join(texts[a] for a in entry["evidence"] if a in texts)).split())
+            if all(s.startswith("transcript:") for s in entry["sources"]) and not any(
+                names.named_in(texts[a]) for a in entry["evidence"] if a in texts
             ):
                 continue
             note("W", "waiting", str(entry["what"]).strip(), entry, str(entry["who"]),
