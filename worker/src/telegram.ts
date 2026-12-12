@@ -833,7 +833,7 @@ async function executeIntent(
           parsedTime = localDateTimeToUtcIso(remindAt, tz);
           const rem = await addReminder(ws, tz, {
             title,
-            remind_at: parsedTime,
+            remind_at: remindAt,
             task_id: task.id,
             repeat_rule: safeRepeat,
           });
@@ -1048,7 +1048,7 @@ async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: u
       const next = tomorrow
         ? localDateTimeToUtcIso(`${addCalendarDays(localParts(Date.now(), tz).day, 1)} 09:00`, tz)
         : new Date(Date.now() + Number(match[4]) * 60_000).toISOString();
-      const changed = await snoozeSentReminder(ws, match[1], due.toISOString(), sent.toISOString(), next);
+      const changed = await snoozeSentReminder(ws, match[1], due.toISOString(), sent.toISOString(), next, tz);
       answerText = changed ? `${tomorrow ? "Moved" : "Snoozed"} to ${formatLocalTime(next, tz)}` : "Already handled";
     } else if (data.startsWith("task:done:")) {
       const tid = data.slice("task:done:".length);
