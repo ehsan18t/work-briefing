@@ -35,6 +35,7 @@ PAGE_ROWS = 500
 CHUNK_STATEMENTS = 2000
 CHUNK_BYTES = 4_000_000
 MERGE_ATTEMPTS = 4
+CALENDAR_EPOCH = "SELECT value FROM sync_state WHERE key = 'calendar_epoch'"
 
 
 def _quoted(names: Sequence[str]) -> str:
@@ -390,6 +391,13 @@ def _write_back(
                 if e["kept"]:
                     result.kept_remote[e["table"]] = result.kept_remote.get(e["table"], 0) + 1
 
+        # Only the Worker rotates this marker. Check before even recovering a
+        # pending receipt; an account switch also rotates the remote journal token.
+        epoch = base.execute(CALENDAR_EPOCH).fetchone()
+        if epoch != local.execute(CALENDAR_EPOCH).fetchone():
+            raise journal.StaleSnapshot("The calendar account marker changed in this copy. Pull a fresh snapshot.")
+        if require_idle and remote.execute(CALENDAR_EPOCH) != ([{"value": epoch[0]}] if epoch else []):
+            raise journal.StaleSnapshot(journal.STALE)
         checkpoint = journal.Checkpoint(remote, base, local, require_idle, guard, guard_args, apply)
         base_ids = {r[0] for r in base.execute("SELECT id FROM tasks")}
         _renumber_collisions(remote, local, base, base_ids, result)

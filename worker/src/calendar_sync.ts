@@ -1,8 +1,9 @@
 // Lightweight live Google Calendar sync in the Worker (every 5 min + pre-alert verification).
 // Prevents false-positive meeting alerts on reschedules/cancellations and notifies on schedule changes.
 
+import { sha256 } from "./crypto.ts";
 import { type Db, DbError, type Stmt, str } from "./db.ts";
-import { accessToken } from "./google.ts";
+import { accessToken, CALENDAR_PREFIX, CURRENT_CALENDAR } from "./google.ts";
 import { HttpError } from "./http.ts";
 import { parseIso } from "./ranking.ts";
 import { formatLocalTime, localDateTimeToUtcIso, localParts } from "./reminders.ts";
@@ -273,6 +274,10 @@ function upsertCalendarStmt(
 ): Stmt {
   const itemTs = utcStamp(payload.start, nowIso, tz);
   const serialized = JSON.stringify(payload);
+  // A recurring RSVP is keyed by thread, independently from its occurrence.
+  if (threadId && sourceKey.startsWith("calendar@")) {
+    threadId = `${sourceKey.split(":", 2).join(":")}:series:${threadId}`;
+  }
   const modToken = `live-${itemTs}-${payload.status}-${payload.my_rsvp}`;
   return {
     sql: `INSERT INTO raw_items (source_key, source_type, thread_id, container, item_timestamp, modified_token, payload_json, processed, fetched_at, queued)
@@ -423,14 +428,15 @@ export async function syncCalendarLive(
   const [existingRows = [], allContainers = [], connected = []] = await ws.many([
     {
       sql: `SELECT source_key, container, payload_json FROM raw_items
-            WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
+            WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR} AND item_timestamp >= ? AND item_timestamp <= ?
             ORDER BY item_timestamp ASC`,
       args: [new Date(nowMs - 24 * 3_600_000).toISOString(), new Date(nowMs + 5 * 86_400_000).toISOString()],
     },
-    { sql: "SELECT DISTINCT container FROM raw_items WHERE source_type = 'calendar'" },
-    { sql: `SELECT 1 WHERE ${CONNECTED}`, args: [generation] },
+    { sql: `SELECT DISTINCT container FROM raw_items WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR}` },
+    { sql: `SELECT ${CALENDAR_PREFIX} AS prefix WHERE ${CONNECTED}`, args: [generation] },
   ]);
   if (!connected.length) return;
+  const prefix = str(connected[0]?.prefix);
   const prevByKey = new Map<string, CalendarPayload>();
   const existingContainers = new Set<string>(allContainers.map((r) => str(r.container)));
   for (const r of existingRows) {
@@ -449,6 +455,7 @@ export async function syncCalendarLive(
 
   for (const calId of calIds) {
     if (budgetLeft(budget) < 3) break;
+    const calendarKey = prefix ? `${prefix}${await sha256(calId)}:` : `calendar:${calId}:`;
     const hadExistingForCal = existingContainers.has(calId);
     const seenKeys = new Set<string>();
     let pageToken = "";
@@ -481,7 +488,7 @@ export async function syncCalendarLive(
       for (const event of data.items ?? []) {
         const eventId = String(event.id ?? "");
         if (!eventId) continue;
-        const sourceKey = `calendar:${calId}:${eventId}`;
+        const sourceKey = `${calendarKey}${eventId}`;
         seenKeys.add(sourceKey);
         const prev = prevByKey.get(sourceKey) ?? null;
         if (String(event.status || "") === "cancelled" && !prev && !event.summary) continue;
@@ -521,14 +528,14 @@ export async function syncCalendarLive(
       const windowEnd = nowMs + 3.5 * 86_400_000;
       for (const [sourceKey, prev] of prevByKey.entries()) {
         if (vanishedChecked >= 4 || budgetLeft(budget) < 4) break;
-        if (!sourceKey.startsWith(`calendar:${calId}:`) || seenKeys.has(sourceKey)) continue;
+        if (!sourceKey.startsWith(calendarKey) || seenKeys.has(sourceKey)) continue;
         if (prev.status === "cancelled" || prev.my_rsvp === "declined" || MARKER_EVENTS.has(prev.event_type)) continue;
         if (!prev.start || prev.start.length <= 10) continue;
         const prevMs = parseIso(prev.start);
         if (Number.isNaN(prevMs) || prevMs < nowMs || prevMs > windowEnd) continue;
         vanishedChecked++;
 
-        const eventId = sourceKey.slice(`calendar:${calId}:`.length);
+        const eventId = sourceKey.slice(calendarKey.length);
         spendBudget(budget, 1);
         const evRes = await fetch(`${CAL_API}/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -641,10 +648,13 @@ export async function verifyCalendarEventLive(
   nowMs: number,
   budget?: SubrequestBudget,
   expectedGeneration?: number,
+  container?: string,
 ): Promise<{ stillValid: boolean; payload: CalendarPayload }> {
   const fallback = cached as CalendarPayload;
   const stale = { stillValid: false, payload: fallback };
-  const match = /^calendar:([^:]+):(.+)$/.exec(sourceKey);
+  const match = /^calendar(?:@[a-f0-9]{32})?:([^:]+):(.+)$/.exec(sourceKey);
+  const scoped = sourceKey.startsWith("calendar@");
+  if (scoped && (!container || match?.[1] !== (await sha256(container)))) return stale;
   const minBudget = tokenCache.access ? 5 : 7;
   const access =
     settings.calendar.enabled && match?.[1] && match[2] && budgetLeft(budget) >= minBudget
@@ -659,7 +669,8 @@ export async function verifyCalendarEventLive(
     return (await currentConnection(ws, generation).catch(() => false)) ? { stillValid: true, payload } : stale;
   }
   if (!access || !match?.[1] || !match[2]) return checked(fallback);
-  const [, calId, eventId] = match;
+  const calId = scoped ? String(container) : match[1];
+  const eventId = match[2];
   const { token } = access;
   const tz = settings.user.timezone;
   const userEmail = settings.user.email || user.email;
