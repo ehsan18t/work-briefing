@@ -32,6 +32,23 @@ import { now, type User } from "./users.ts";
 
 const MARKER_EVENTS = new Set(["workingLocation", "birthday", "outOfOffice", "focusTime"]);
 const MAX_REMINDERS_PER_TICK = 6;
+const RECURRING_PAGE_SIZE = 32;
+const RECURRING_CURSOR = "reminders:recurring-scan";
+const READ_CURSOR = "SELECT value FROM meta WHERE key = ?";
+
+// The batch is not transactional. Keep the starting key and its candidates in
+// one snapshot, including an empty final page that must clear its own key.
+function recurringPage(fromCheckpoint: boolean): string {
+  const page = `SELECT id, remind_at, sent_at, repeat_rule, recurrence_anchor
+    FROM (${REMINDER_WITH_ANCHOR})
+    WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
+      AND (remind_at, id) > (SELECT COALESCE(json_extract(start, '$[0]'), ''),
+        COALESCE(json_extract(start, '$[1]'), '') FROM scan)
+    ORDER BY remind_at, id LIMIT ${RECURRING_PAGE_SIZE}`;
+  if (!fromCheckpoint) return `WITH scan(start) AS (SELECT ?) ${page}`;
+  return `WITH scan(start) AS (SELECT (${READ_CURSOR})), candidates AS (${page})
+    SELECT scan.start, candidates.* FROM scan LEFT JOIN candidates ON true ORDER BY remind_at, id`;
+}
 
 export function isWeekdayDay(day: string): boolean {
   const wd = new Date(`${day}T12:00:00Z`).getUTCDay();
@@ -89,6 +106,7 @@ async function sendReminderAlert(
   tz: string,
   r: ReturnType<typeof reminderView>,
   nowIso: string,
+  budget?: SubrequestBudget,
 ): Promise<void> {
   const lines = [`<b>Reminder</b>: ${escHtml(r.title)}`];
   if (r.notes) lines.push(escHtml(r.notes));
@@ -118,6 +136,7 @@ async function sendReminderAlert(
     await sendTelegram(env, chatId, lines.join("\n"), [row]);
   } catch (err) {
     // Revert sent_at so the next cron tick can retry after transient Telegram failures.
+    spendBudget(budget, 1);
     await ws
       .run("UPDATE reminders SET sent_at = NULL WHERE id = ? AND remind_at = ? AND sent_at = ? AND done_at IS NULL", [
         r.id,
@@ -137,34 +156,66 @@ async function processDueReminders(
   nowMs: number,
   nowIso: string,
   dueRows: Row[],
-  sentRecurringRows: Row[],
+  firstPage: Row[],
+  savedCursor: string | null,
   budget?: SubrequestBudget,
 ): Promise<void> {
   let sent = 0;
-  // 1. Auto-advance unacknowledged recurring reminders whose next cycle has arrived (O(1), never loops).
-  for (const row of sentRecurringRows) {
-    if (sent >= MAX_REMINDERS_PER_TICK || budgetLeft(budget) < 3) break;
-    const r = reminderView(row);
-    if (!r.repeat_rule) continue;
-    const anchor = str(row.recurrence_anchor);
-    const fireIso = latestDueRecurringIso(r.remind_at, r.repeat_rule, tz, nowMs, anchor);
-    if (!fireIso) continue;
-    spendBudget(budget, 1);
-    const claim = {
-      sql: `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
-       WHERE id = ? AND remind_at = ? AND sent_at = ? AND repeat_rule = ? AND done_at IS NULL RETURNING *`,
-      args: [fireIso, nowIso, nowIso, r.id, r.remind_at, r.sent_at, r.repeat_rule],
-    };
-    const updated = anchor
-      ? await ws.all(claim.sql, claim.args)
-      : (await ws.tx([claim, rememberLegacyAnchor(r.id, r.remind_at, tz)]))[0];
-    if (!updated?.[0]) continue;
-    sent++;
-    try {
+  // Bound both CPU and subrequests. A busy workspace resumes after the last
+  // examined key, never past a due occurrence we lacked budget to claim.
+  let cursor = savedCursor;
+  let page = firstPage;
+  scan: for (let n = 1; ; n++) {
+    for (const row of page) {
+      if (sent >= MAX_REMINDERS_PER_TICK) break scan;
+      const r = reminderView(row);
+      const anchor = str(row.recurrence_anchor);
+      const fireIso = r.repeat_rule && latestDueRecurringIso(r.remind_at, r.repeat_rule, tz, nowMs, anchor);
+      // Claim, dispatch, and possible failed-send release.
+      if (fireIso && budgetLeft(budget) < 3) break scan;
+      cursor = JSON.stringify([r.remind_at, r.id]);
+      if (!fireIso) continue;
       spendBudget(budget, 1);
-      await sendReminderAlert(ws, env, chatId, tz, reminderView(updated[0]), nowIso);
-    } catch (err) {
-      console.error("recurring reminder send failed", err instanceof Error ? err.message : "unknown");
+      const claim = {
+        sql: `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
+       WHERE id = ? AND remind_at = ? AND sent_at = ? AND repeat_rule = ? AND done_at IS NULL RETURNING *`,
+        args: [fireIso, nowIso, nowIso, r.id, r.remind_at, r.sent_at, r.repeat_rule],
+      };
+      const updated = anchor
+        ? await ws.all(claim.sql, claim.args)
+        : (await ws.tx([claim, rememberLegacyAnchor(r.id, r.remind_at, tz)]))[0];
+      if (!updated?.[0]) continue;
+      sent++;
+      try {
+        spendBudget(budget, 1);
+        await sendReminderAlert(ws, env, chatId, tz, reminderView(updated[0]), nowIso, budget);
+      } catch (err) {
+        console.error("recurring reminder send failed", err instanceof Error ? err.message : "unknown");
+      }
+    }
+    if (page.length < RECURRING_PAGE_SIZE) {
+      cursor = null;
+      break;
+    }
+    // Leave room for checkpointing and a pending one-time reminder.
+    if (n >= 4 || sent >= MAX_REMINDERS_PER_TICK || budgetLeft(budget) < (dueRows.length ? 5 : 2)) break;
+    spendBudget(budget, 1);
+    page = await ws.all(recurringPage(false), [cursor, nowIso]);
+  }
+
+  // A concurrent tick may have advanced the scan since the initial batch.
+  const reserve = dueRows.length && sent < MAX_REMINDERS_PER_TICK && budgetLeft(budget) >= 3 ? 3 : 0;
+  if (cursor !== savedCursor && budgetLeft(budget) > reserve) {
+    spendBudget(budget, 1);
+    if (cursor) {
+      await ws.run(`INSERT OR REPLACE INTO meta(key, value) SELECT ?, ? WHERE (${READ_CURSOR}) IS ?`, [
+        RECURRING_CURSOR,
+        cursor,
+        RECURRING_CURSOR,
+        savedCursor,
+      ]);
+    } else {
+      await ws.run("DELETE FROM meta WHERE key = ? AND value = ?", [RECURRING_CURSOR, savedCursor]);
     }
   }
 
@@ -183,7 +234,7 @@ async function processDueReminders(
     sent++;
     try {
       spendBudget(budget, 1);
-      await sendReminderAlert(ws, env, chatId, tz, reminderView(claimed), nowIso);
+      await sendReminderAlert(ws, env, chatId, tz, reminderView(claimed), nowIso, budget);
     } catch (err) {
       console.error("reminder send failed", err instanceof Error ? err.message : "unknown");
     }
@@ -456,7 +507,7 @@ export async function tickNotificationsForUser(
   const toIso = new Date(nowMs + (maxOffset + 3) * 60_000).toISOString();
   const recentLogSince = new Date(nowMs - 4 * 86_400_000).toISOString();
 
-  // Combine all per-minute reads into ONE Turso HTTP subrequest.
+  // Combine the initial per-minute reads into ONE Turso HTTP subrequest.
   const stmts = [
     {
       sql: `SELECT * FROM reminders
@@ -465,10 +516,8 @@ export async function tickNotificationsForUser(
       args: [nowIso],
     },
     {
-      sql: `${REMINDER_WITH_ANCHOR}
-            WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
-            ORDER BY remind_at ASC LIMIT 20`,
-      args: [nowIso],
+      sql: recurringPage(true),
+      args: [RECURRING_CURSOR, nowIso],
     },
     {
       sql: `SELECT source_key, container, item_timestamp, payload_json, generation FROM raw_items
@@ -494,7 +543,18 @@ export async function tickNotificationsForUser(
   const existingDedupKeys = new Set(logRows.map((r) => str(r.dedup_key)));
 
   // 1. Custom timed reminders ALWAYS fire (even during quiet hours).
-  await processDueReminders(ws, env, chatId, tz, nowMs, nowIso, dueRows, sentRecurringRows, budget);
+  await processDueReminders(
+    ws,
+    env,
+    chatId,
+    tz,
+    nowMs,
+    nowIso,
+    dueRows,
+    sentRecurringRows[0]?.id === null ? [] : sentRecurringRows,
+    str(sentRecurringRows[0]?.start) || null,
+    budget,
+  );
 
   // 2. Meeting reminders ALWAYS fire (even outside work hours / quiet hours).
   await processMeetingReminders(
