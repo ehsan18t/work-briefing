@@ -93,21 +93,38 @@ export async function transactionEffects(ws: Db, row: Row) {
   return checkTransactionEffects(row, proofs, contributions);
 }
 
-// Never propagate an account from, or to, a row on the sole strength of a copied split-group ID.
+// Read the eligible shares *before* overwriting their accounts, under the same write lock.
+// A timestamp or final account cannot distinguish independently assigned siblings in a batch.
 export function assignSplitShares(
-  root: string,
-  group: string,
+  row: Row,
   account: string | null,
   at: string,
-  unassignedOnly = false,
-): Stmt {
+  unassignedOnly: boolean,
+  bulkGuard?: Stmt,
+): { receivables: Stmt; shares?: Stmt } {
+  const origins = `SELECT t.id, t.iou_id FROM money_transactions t
+    JOIN money_domain_receipts s ON s.tx_id = t.id AND s.operation = 'split_share'
+      AND s.detail_id = t.iou_id AND s.target_id = t.split_group_id
+    JOIN money_domain_receipts r ON r.target_id = s.target_id AND r.operation = 'split_root'
+    JOIN money_transactions root ON root.id = r.tx_id AND root.split_group_id = r.target_id
+    WHERE root.deleted_at IS NULL AND root.iou_id IS NULL AND t.deleted_at IS NULL
+      AND t.split_group_id = ? AND ${row.iou_id ? "t" : "root"}.id = ?
+      AND t.account_id IS NOT ? ${unassignedOnly ? "AND t.account_id IS NULL" : ""}`;
+  const args = [str(row.split_group_id), str(row.id), account];
+  const receivables = {
+    sql: `UPDATE money_ious SET account_id = ?, revision = revision + 1, updated_at = ?
+          WHERE direction = 'owed_to_me' AND account_id IS NOT ?
+            AND (source_tx_id, id) IN (${origins})
+            ${bulkGuard ? `AND EXISTS (SELECT 1 FROM money_transactions WHERE ${bulkGuard.sql})` : ""}`,
+    args: [account, at, account, ...args, ...(bulkGuard?.args ?? [])],
+  };
+  if (row.iou_id) return { receivables };
   return {
-    sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
-          WHERE deleted_at IS NULL AND split_group_id = ? AND id IN (
-            SELECT s.tx_id FROM money_domain_receipts s JOIN money_domain_receipts r ON r.target_id = s.target_id
-            WHERE r.tx_id = ? AND r.operation = 'split_root' AND s.operation = 'split_share'
-              AND s.detail_id = money_transactions.iou_id)
-            ${unassignedOnly ? "AND changes() = 1 AND account_id IS NULL" : ""}`,
-    args: [account, at, group, root],
+    receivables,
+    shares: {
+      sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
+            WHERE (id, iou_id) IN (${origins}) ${bulkGuard ? "AND changes() = 1" : ""}`,
+      args: [account, at, ...args],
+    },
   };
 }
