@@ -279,6 +279,8 @@ def sync_jira(
                 if str(p.get("shorthand", "")).strip()
             ]
         if not proj_keys:
+            host = jira_identity.origin(base_url).removeprefix("https://")
+            print(f"       [jira] Skipping {host}: set Jira project keys or a project shorthand.")
             return {"inserted": 0, "updated": 0, "unchanged": 0}
         raw_targets = [{
             "base_url": base_url,
@@ -300,19 +302,23 @@ def sync_jira(
     for target in raw_targets:
         base_url = str(target.get("base_url") or "").strip().rstrip("/")
         proj_keys = [str(k).strip().upper() for k in (target.get("project_keys") or []) if str(k).strip()]
-        if not (base_url and proj_keys):
+        if not base_url:
+            continue
+        host = jira_identity.origin(base_url).removeprefix("https://")
+        if not proj_keys:
+            print(f"       [jira] Skipping {host}: set Jira project keys or a project shorthand.")
             continue
         api_token = str(target.get("token") or "").strip()
         if not api_token:
             token_env = str(target.get("token_env") or default_token_env).strip()
             api_token = os.environ.get(token_env, "").strip()
         if not api_token:
-            print(f"       [jira] Info: no API token set for {base_url}, skipping.")
+            print(f"       [jira] Info: no API token set for {host}, skipping.")
             total["complete"] = False
             continue
         email = str(target.get("email") or default_email).strip()
         if not email:
-            print(f"       [jira] Info: jira.email / user.email is empty for {base_url}, skipping.")
+            print(f"       [jira] Info: jira.email / user.email is empty for {host}, skipping.")
             total["complete"] = False
             continue
         ran_any = True
