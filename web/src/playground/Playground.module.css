@@ -12,8 +12,7 @@
   padding-inline: var(--wb-gutter);
 }
 
-.toolbar,
-.description {
+.toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -28,23 +27,21 @@
 
 .controls {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--mantine-spacing-sm);
   min-width: 0;
-  flex: 0 1 28rem;
+  flex: 0 1 38rem;
 }
 
-@media (max-width: 30em) {
+@media (max-width: 38em) {
   .controls {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .controls > :last-child {
-    grid-column: 1 / -1;
-  }
-
-  .description {
-    gap: 0;
+@media (max-width: 19.99em) {
+  .controls {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -54,7 +51,7 @@
 
 .main,
 .example {
-  padding-block: var(--mantine-spacing-sm) var(--wb-bottom);
+  padding-block: var(--mantine-spacing-lg) var(--wb-bottom);
 }
 
 .example {

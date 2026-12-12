@@ -1,0 +1,7 @@
+.back,
+.segment {
+  min-block-size: var(--wb-target);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}

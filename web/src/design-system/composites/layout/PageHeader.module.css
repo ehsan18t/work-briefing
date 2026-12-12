@@ -1,0 +1,16 @@
+.header,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+}
+
+.header {
+  justify-content: space-between;
+  margin-block-end: var(--mantine-spacing-md);
+}
+
+.actions {
+  min-width: 0;
+}
