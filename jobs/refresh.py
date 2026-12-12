@@ -218,32 +218,67 @@ def claim(db: Hrana, run_id: str, debug: bool, only_queued: bool = False) -> tup
     """
     gh_id, gh_url = gh_links()
     now = utc_now()
-    if not run_id:
+    stmts = []
+    if run_id:
+        active = db.execute("SELECT id, claim_gen FROM runs WHERE id = ?", (run_id,))
+        if not active:
+            return None
+    else:
         active = db.execute(
-            "SELECT id, state, heartbeat_at FROM runs WHERE state IN ('queued', 'dispatched', 'running') "
+            "SELECT id, claim_gen, state, heartbeat_at FROM runs WHERE state IN ('queued', 'dispatched', 'running') "
             "ORDER BY created_at LIMIT 1"
         )
         if active and active[0]["state"] == "running" and (active[0]["heartbeat_at"] or "") >= stale_before():
             return None
-        if active:
-            run_id = active[0]["id"]
-        elif only_queued:
-            return None
-        else:
-            run_id = str(uuid.uuid4())
-            trigger = "schedule" if env("GITHUB_EVENT_NAME") == "schedule" else "github"
-            db.execute(
-                "INSERT INTO runs(id, trigger, state, debug, created_at) VALUES (?, ?, 'queued', ?, ?)",
-                (run_id, trigger, int(debug), now),
-            )
-    rows = db.execute(
-        "UPDATE runs SET state = 'running', claim_gen = claim_gen + 1, claimed_at = ?, heartbeat_at = ?, "
-        "stage = 'starting', job_version = ?, debug = ?, problem = '', "
-        "gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) "
-        "WHERE id = ? AND (state IN ('queued', 'dispatched') OR (state = 'running' AND heartbeat_at < ?)) "
-        "RETURNING claim_gen",
-        (now, now, JOB_VERSION, int(debug), gh_id, gh_url, run_id, stale_before()),
+    if active:
+        run_id = active[0]["id"]
+        generation = active[0]["claim_gen"]
+    elif only_queued:
+        return None
+    else:
+        run_id = str(uuid.uuid4())
+        generation = 0
+        trigger = "schedule" if env("GITHUB_EVENT_NAME") == "schedule" else "github"
+        stmts.append((
+            "INSERT INTO runs(id, trigger, state, debug, created_at) "
+            "SELECT ?, ?, 'queued', ?, ? WHERE NOT EXISTS "
+            "(SELECT 1 FROM runs WHERE state IN ('queued', 'dispatched', 'running')) ON CONFLICT(id) DO NOTHING",
+            (run_id, trigger, int(debug), now),
+        ))
+
+    # Hrana can replay the entire transaction after commit. Only the winning update
+    # records its attempt; a replay must observe that same, still-running generation.
+    key = "refresh_claim:" + run_id
+    receipt = f"{generation + 1}:{uuid.uuid4().hex}"
+    owned = (
+        "SELECT claim_gen FROM runs WHERE id = ? AND state = 'running' AND claim_gen = ? "
+        "AND EXISTS (SELECT 1 FROM meta WHERE key = ? AND value = ?)",
+        (run_id, generation + 1, key, receipt),
     )
+    stmts.extend([
+        (
+            "UPDATE runs SET state = 'running', claim_gen = claim_gen + 1, claimed_at = ?, heartbeat_at = ?, "
+            "stage = 'starting', job_version = ?, debug = ?, problem = '', "
+            "gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) "
+            "WHERE id = ? AND claim_gen = ? AND (state IN ('queued', 'dispatched') "
+            "OR (state = 'running' AND heartbeat_at < ?))",
+            (now, now, JOB_VERSION, int(debug), gh_id, gh_url, run_id, generation, stale_before()),
+        ),
+        ("INSERT OR REPLACE INTO meta(key, value) SELECT ?, ? WHERE changes() = 1", (key, receipt)),
+        (
+            "DELETE FROM meta WHERE key GLOB 'refresh_claim:*' "
+            "AND key NOT IN (SELECT 'refresh_claim:' || id FROM runs WHERE state = 'running')",
+            (),
+        ),
+        owned,
+    ])
+    try:
+        rows = db.transaction(stmts)[-1]
+    except DatabaseError:
+        # Even the final acknowledgement can be lost. Never hide an unproven failure.
+        rows = db.execute(*owned)
+        if not rows:
+            raise
     return (run_id, int(rows[0]["claim_gen"])) if rows else None
 
 

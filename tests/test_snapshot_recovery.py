@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from jobs import manual, refresh, snapshot
 from jobs.hrana import DatabaseError, GuardFailed
-from test_hosted import add_task, workspace
+from test_hosted import FakeHrana, add_task, workspace
 
 
 def local_sql(path, sql, params=()):
@@ -161,8 +161,10 @@ class Recovery(unittest.TestCase):
         local = self.pull()
         local_sql(local, "INSERT INTO notes(id,type,title,first_seen) VALUES ('I-001','info','Local','now')")
         real = self.remote.transaction
+        competitor = FakeHrana(self.root / "remote.db")
+        self.addCleanup(competitor.conn.close)
         def before_tx(stmts, *args):
-            refresh.claim(self.remote, "", False)
+            refresh.claim(competitor, "", False)
             return real(stmts, *args)
         with patch.object(self.remote, "transaction", before_tx), self.assertRaisesRegex(SystemExit, "active"):
             self.cli("a", "push")
