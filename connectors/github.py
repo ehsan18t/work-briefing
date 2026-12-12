@@ -8,6 +8,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from http.client import IncompleteRead
 from typing import Any
@@ -169,6 +170,16 @@ def _infer_project_for_repo(
     return "General"
 
 
+def pr_aliases(keys: Iterable[str]) -> dict[str, str | None]:
+    """Keep stored spelling, including the task kind. None means manual repair is needed."""
+    aliases: dict[str, str | None] = {}
+    for key in keys:
+        folded = key.lower()
+        if aliases.setdefault(folded, key) != key:
+            aliases[folded] = None
+    return aliases
+
+
 def sync_github(
     db: WorkspaceDB,
     config: dict[str, Any],
@@ -214,6 +225,7 @@ def sync_github(
         "inserted": 0, "updated": 0, "unchanged": 0, "repos_checked": 0, "complete": True,
     }
 
+    aliases = pr_aliases(db.get_existing_source_keys("github"))
     for entry in repos_raw:
         if isinstance(entry, dict):
             repo_full = str(entry.get("repo", "")).strip()
@@ -276,8 +288,19 @@ def sync_github(
                 )
                 is_author = bool(username and author.lower() == username)
 
-                source_key = f"github:{repo_full}#{num}"
+                candidate = f"github:{repo_full}#{num}"
+                source_key = aliases.setdefault(candidate.lower(), candidate)
+                if source_key is None:
+                    print(f"       [github] Skipping ambiguous stored aliases for {candidate}; manual repair required.")
+                    continue
+                thread = source_key.removeprefix("github:")
+                stored_repo = thread.rsplit("#", 1)[0]
                 prev = db.get_raw_item_payload(source_key)
+                # The action token includes the URL as well as the repository spelling.
+                url = pr.get("html_url", "")
+                previous_url = (prev or {}).get("url")
+                if previous_url and previous_url.lower() == (url or "").lower():
+                    url = previous_url
                 prev_review = (prev or {}).get("my_review", "none")
                 if prev_review == "requested" and live_state in ("OPEN", "DRAFT"):
                     prev_review = "none"
@@ -319,7 +342,7 @@ def sync_github(
                         print(f"       [github] ERROR reading the timeline of {tag}: {exc}")
 
                 payload: dict[str, Any] = {
-                    "repo": repo_full,
+                    "repo": stored_repo,
                     "number": num,
                     "project": project,
                     "title": pr.get("title", ""),
@@ -329,7 +352,7 @@ def sync_github(
                     "my_review": my_review_state,
                     "requested_reviewers": req_reviewers,
                     "my_request_at": request_at,
-                    "url": pr.get("html_url", ""),
+                    "url": url,
                     "updated_at": localtime.local_stamp(updated_at) if updated_at else "",
                 }
                 if my_review_requested and prior_review in ("CHANGES_REQUESTED", "COMMENTED", "APPROVED"):
@@ -360,15 +383,15 @@ def sync_github(
                 res = db.upsert_raw_item(
                     source_key=source_key,
                     source_type="github",
-                    thread_id=f"{repo_full}#{num}",
-                    container=repo_full,
+                    thread_id=thread,
+                    container=stored_repo,
                     item_timestamp=updated_at or now.replace(microsecond=0).isoformat(),
                     modified_token=mod_hash,
                     payload=payload,
                     mark_unprocessed=False,
                 )
                 stats[res] += 1
-                about.save(db, f"{repo_full}#{num}".lower(), pr.get("body") or "")
+                about.save(db, thread.lower(), pr.get("body") or "")
 
             if stop_paging or len(prs) < 100:
                 break
