@@ -1,0 +1,88 @@
+.bar {
+  background: var(--wb-surface);
+  border-block-end: 1px solid var(--wb-rule);
+  padding-block-start: env(safe-area-inset-top);
+}
+
+.toolbar,
+.main,
+.example {
+  max-width: calc(var(--wb-measure) + 2 * var(--wb-gutter));
+  margin-inline: auto;
+  padding-inline: var(--wb-gutter);
+}
+
+.toolbar,
+.description {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-md);
+  padding-block: var(--mantine-spacing-md);
+}
+
+.symbol {
+  color: var(--wb-accent);
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--mantine-spacing-sm);
+  min-width: 0;
+  flex: 0 1 28rem;
+}
+
+@media (max-width: 30em) {
+  .controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .controls > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .description {
+    gap: 0;
+  }
+}
+
+.controls > * {
+  min-width: 0;
+}
+
+.main,
+.example {
+  padding-block: var(--mantine-spacing-sm) var(--wb-bottom);
+}
+
+.example {
+  padding-block-start: max(var(--mantine-spacing-md), env(safe-area-inset-top));
+}
+
+.open {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  min-block-size: var(--wb-target);
+}
+
+.main:has(.frame) {
+  max-width: none;
+}
+
+.frame {
+  max-inline-size: 100%;
+  overflow: auto;
+}
+
+.frame iframe {
+  border: none;
+  display: block;
+  margin-inline: auto;
+  height: 80dvh;
+  outline: 1px solid var(--wb-edge);
+  outline-offset: -1px;
+}

@@ -1,0 +1,87 @@
+.button,
+.target {
+  min-inline-size: var(--wb-target);
+  min-block-size: var(--wb-target);
+  transition:
+    background-color var(--wb-hover) var(--wb-ease),
+    transform var(--wb-press) var(--wb-ease);
+}
+
+.button {
+  height: auto;
+  max-inline-size: 100%;
+  padding-block: var(--mantine-spacing-xs);
+}
+
+.buttonLabel {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: var(--mantine-line-height-sm);
+}
+
+.field {
+  min-inline-size: 0;
+  --input-height-sm: var(--wb-target);
+  --input-height-md: var(--wb-target);
+  --input-bd-focus: var(--wb-focus);
+  --input-bg: var(--wb-surface);
+}
+
+.field:not([data-error], [data-success]) {
+  --input-bd: var(--wb-edge);
+}
+
+.control {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-size: var(--mantine-font-size-md);
+}
+
+.control:focus-visible,
+.control:has(input:focus-visible) {
+  outline: var(--wb-ring);
+  outline-offset: var(--wb-offset);
+}
+
+.label {
+  margin-block-end: calc(var(--mantine-spacing-xs) / 2);
+  font-weight: 600;
+}
+
+.choice,
+.choiceLabel {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--wb-target);
+}
+
+.choiceLabel {
+  overflow-wrap: anywhere;
+}
+
+.mark:not(:checked, :indeterminate, :disabled) {
+  border-color: var(--wb-edge);
+}
+
+.track {
+  transition-duration: var(--wb-toggle);
+}
+
+.choice:has(:enabled:not(:checked)) .track {
+  box-shadow: inset 0 0 0 1px var(--wb-edge);
+}
+
+.choice:has(:enabled:not(:checked)) .thumb {
+  background-color: var(--wb-text);
+}
+
+.choice:has(:enabled:checked) .thumb {
+  background-color: var(--wb-on-accent);
+}
+
+.option {
+  min-block-size: var(--wb-target);
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
