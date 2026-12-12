@@ -12,7 +12,7 @@ from googleapiclient.discovery import build
 def get_credentials(config: dict[str, Any]) -> Credentials:
     """
     Loads OAuth2 credentials from token.json, refreshes automatically when expired,
-    and triggers a browser login only on first run or when config scopes change.
+    and starts a browser login if the cache is missing, damaged or needs reauthorization.
     The hosted job passes `auth.broker` instead, a callable returning broker credentials.
     """
     auth_cfg = config["auth"]
@@ -22,11 +22,22 @@ def get_credentials(config: dict[str, Any]) -> Credentials:
     token_path = Path(auth_cfg["token_file"])
     scopes: list[str] = list(auth_cfg["scopes"])
 
-    creds: Credentials | None = None
-    if token_path.exists():
+    try:
         # Passing scopes here would overwrite the granted ones and hide a scope change.
         creds = Credentials.from_authorized_user_file(str(token_path))
-        if creds and not creds.has_scopes(scopes):
+        scopes_match = creds.has_scopes(scopes)
+    except FileNotFoundError:
+        creds = None
+    except OSError:
+        raise OSError(
+            "Cannot read the OAuth token cache. Check its path and permissions, then retry."
+        ) from None
+    except (ValueError, AttributeError, TypeError):
+        # Non-object JSON and malformed expiry/scopes can fail inside Google's parser.
+        print("[auth] Damaged OAuth token cache, starting fresh login...")
+        creds = None
+    else:
+        if not scopes_match:
             print("[auth] Scopes changed in config.yaml, re-authorizing...")
             creds = None
 
