@@ -16,6 +16,7 @@ export function useSchedule(state: PreviewState) {
     workshop: {
       ref: workshop,
       value: day,
+      "aria-description": day ? dayjs(day).format("D MMMM YYYY") : undefined,
       onChange: setDay,
       error: state === "error" && !day ? "Choose a workshop date." : null,
       getDayProps: (date: string) => ({
@@ -31,6 +32,8 @@ export function useSchedule(state: PreviewState) {
     registration: {
       ref: registration,
       value: range,
+      "aria-description":
+        range[0] && range[1] ? range.map((date) => dayjs(date).format("D MMMM YYYY")).join(" to ") : undefined,
       onChange: setRange,
       getDayProps: (date: string) => ({
         "aria-pressed": range.includes(date),

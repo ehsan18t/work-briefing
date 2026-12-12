@@ -152,6 +152,7 @@ export function Interaction({ state }: { state: PreviewState }) {
               </Text>
               <Progress
                 aria-label="Sections included"
+                classNames={{ root: styles.track, section: styles.fill }}
                 value={Math.round((draft.selection.length * 100) / entries.length)}
               />
             </Stack>
