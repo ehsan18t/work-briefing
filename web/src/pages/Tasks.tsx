@@ -10,6 +10,7 @@ import { api } from "../api";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, PageHeader } from "../components/ui";
 import { PRIORITY_META } from "../format";
+import { isWorkTask, useScopeMode } from "../presentation";
 
 const route = getRouteApi("/tasks");
 /** How many recent tasks the page holds for instant search. */
@@ -20,37 +21,45 @@ function indexTask(t: TaskView): Indexed {
 }
 
 export function TasksPage() {
+  const workOnly = useScopeMode() === "work";
   const search = route.useSearch();
+  const routeQuery = workOnly ? "" : (search.q ?? "");
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (hash === "task-search") searchInput.current?.focus({ preventScroll: true });
   }, [hash]);
-  const [q, setQ] = useState(search.q ?? "");
+  const [q, setQ] = useState(routeQuery);
   useEffect(() => {
-    setQ(search.q ?? "");
-  }, [search.q]);
+    setQ(routeQuery);
+  }, [routeQuery]);
   const [debounced] = useDebouncedValue(q.trim(), 300);
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
-  const [scopeFilter, setScopeFilter] = useState<string>("ALL");
+  const [scopeChoice, setScopeFilter] = useState<string>("ALL");
+  const scopeFilter = workOnly ? "work" : scopeChoice;
   const status = search.status ?? "active";
   // The recent tasks load once per status; typing filters them in the browser, with no round trip.
-  const all = useQuery({ queryKey: ["tasks", "", status], queryFn: () => api.tasks("", status, LOADED) });
+  const all = useQuery({
+    queryKey: ["tasks", "recent", status, workOnly],
+    queryFn: () => api.tasks("", status, LOADED, { scope: workOnly ? "work" : "ALL" }),
+  });
+  const scoped = useMemo(() => (workOnly ? all.data?.tasks.filter(isWorkTask) : all.data?.tasks), [all.data, workOnly]);
   const index = useMemo(() => {
     const map = new Map<string, Indexed>();
-    for (const t of all.data?.tasks ?? []) map.set(t.id, indexTask(t));
+    for (const t of scoped ?? []) map.set(t.id, indexTask(t));
     return map;
-  }, [all.data]);
+  }, [scoped]);
   const local = useMemo(
-    () => (all.data ? rank(q, all.data.tasks, (t) => index.get(t.id) ?? indexTask(t)) : undefined),
-    [q, all.data, index],
+    () => (scoped ? rank(q, scoped, (t) => index.get(t.id) ?? indexTask(t)) : undefined),
+    [q, scoped, index],
   );
   // Only when the list was cut off can older tasks be missing, so then the server searches them too.
   const truncated = Boolean(all.data?.next_cursor);
-  const needsRemote = truncated && (debounced !== "" || scopeFilter !== "ALL" || priorityFilter !== "ALL");
+  const hasFilters = (!workOnly && scopeFilter !== "ALL") || priorityFilter !== "ALL";
+  const needsRemote = truncated && (debounced !== "" || hasFilters);
   const remote = useQuery({
-    queryKey: ["tasks", debounced, status, scopeFilter, priorityFilter],
+    queryKey: ["tasks", "older", debounced, status, scopeFilter, priorityFilter],
     queryFn: () => api.tasks(debounced, status, 200, { scope: scopeFilter, priority: priorityFilter }),
     enabled: needsRemote,
   });
@@ -84,16 +93,18 @@ export function TasksPage() {
           value={q}
           onChange={(e) => setQ(e.currentTarget.value)}
         />
-        <Select
-          aria-label="Filter by scope"
-          value={scopeFilter}
-          onChange={(v) => setScopeFilter(v || "ALL")}
-          data={[
-            { value: "ALL", label: "All scopes" },
-            { value: "work", label: "Work" },
-            { value: "personal", label: "Personal" },
-          ]}
-        />
+        {!workOnly && (
+          <Select
+            aria-label="Filter by scope"
+            value={scopeFilter}
+            onChange={(v) => setScopeFilter(v || "ALL")}
+            data={[
+              { value: "ALL", label: "All scopes" },
+              { value: "work", label: "Work" },
+              { value: "personal", label: "Personal" },
+            ]}
+          />
+        )}
         <Select
           aria-label="Filter by priority"
           leftSection={<IconFilter size={16} stroke={1.8} />}
@@ -127,7 +138,7 @@ export function TasksPage() {
       )}
       {all.error && (
         <Alert color="red" title="Tasks unavailable">
-          <Text size="sm">{all.error.message}</Text>
+          <Text size="sm">{workOnly ? "Could not load work tasks." : all.error.message}</Text>
           <Button variant="light" color="red" size="xs" mt="xs" onClick={() => all.refetch()}>
             Try again
           </Button>
@@ -156,7 +167,7 @@ export function TasksPage() {
             !searchingOlder && (
               <EmptyState
                 message={
-                  q.trim() || priorityFilter !== "ALL" || scopeFilter !== "ALL"
+                  q.trim() || hasFilters
                     ? "No tasks match your search and filters."
                     : status === "closed"
                       ? "No closed tasks yet."
@@ -165,7 +176,7 @@ export function TasksPage() {
                         : "No tasks yet."
                 }
                 action={
-                  q.trim() || priorityFilter !== "ALL" || scopeFilter !== "ALL" ? (
+                  q.trim() || hasFilters ? (
                     <Button
                       size="xs"
                       variant="light"

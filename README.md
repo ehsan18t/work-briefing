@@ -23,7 +23,7 @@ Work Briefing can run in two modes:
 
 ### Daily Focus, Tasks, and Personal Life
 * **Unified Today View:** Organizes work into clear sections (**Focus**, **Personal**, **Direct asks**, **PR reviews**, **Jira & my PRs**, **Later & stale**, **Waiting & FYI**) with upcoming meetings in an Agenda panel.
-* **Work and Personal Scopes:** Keep personal errands, shopping/medicine lists, and daily reminders alongside work tasks. Toggle **Work only** when screen-sharing to hide personal tasks and lists.
+* **Work and Personal Scopes:** Keep personal errands, shopping/medicine lists, and daily reminders alongside work tasks. When screen-sharing, choose **Work only**. Today, All tasks, search, and task details then show only tasks marked as work, including their current notes and checklists. Personal and mixed views (including Agenda, Context, Money, Settings, source evidence and history) stay hidden across navigation and reload until you choose **Exit work only**. This is a display preference in this browser, not an access restriction or a change to stored data.
 * **Checklists and Pinned Lists (`P-xxx`):** Add interactive markdown checklists to any task or standalone personal list, with progress counts (`3/5`) and one-click ticking.
 * **Recurrence:** Repeat tasks and reminders on `daily`, `weekdays`, `weekly`, or `monthly` schedules. Completing a recurring task advances its date and resets its checklist.
 * **Priorities and Planning:** Set `urgent`, `high`, `medium`, or `low` priority overrides, plan dates, bulk-reschedule lower-priority tasks, and inspect tasks in place without losing your scroll position.

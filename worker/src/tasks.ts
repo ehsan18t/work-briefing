@@ -114,6 +114,12 @@ function normRepeat(raw: unknown): RepeatRule {
   return VALID_REPEATS.has(s) ? (s as RepeatRule) : "";
 }
 
+// Calendar owns RSVP occurrences. Ignore legacy task rules in both the UI and completion
+// without rewriting the stored value or changing the source event.
+function taskRepeat(row: Row): RepeatRule {
+  return str(row.kind) === "rsvp" ? "" : normRepeat(row.repeat_rule);
+}
+
 export function nextRecurrenceDate(baseYmd: string, rule: Exclude<RepeatRule, "">, todayYmd: string): string {
   const start = baseYmd >= todayYmd ? baseYmd : todayYmd;
   const [y, m, d] = start.split("-").map(Number);
@@ -165,7 +171,7 @@ export function view(row: Row, ranked?: Ranked): TaskView {
     title: str(row.title),
     project: str(row.project),
     scope: normScope(row.scope),
-    repeat_rule: normRepeat(row.repeat_rule),
+    repeat_rule: taskRepeat(row),
     kind: str(row.kind) || "task",
     origin: str(row.origin),
     status: str(row.status),
@@ -905,6 +911,8 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
   }
   if (input.repeat_rule !== undefined) {
     const repeatRule = checkRepeat(input.repeat_rule);
+    if (repeatRule && str(row.kind) === "rsvp")
+      throw new HttpError(422, "invalid", "An invite's recurrence comes from the calendar. Plan it instead.");
     sets.push("repeat_rule = ?");
     args.push(repeatRule);
     changes.repeat_rule = repeatRule || null;
@@ -969,7 +977,7 @@ export function taskStatusWrites(
   const note = outcome === undefined ? "" : checkText(outcome, "outcome", 300);
 
   // Completing a recurring task advances its date(s), resets status to open, and resets checklist items.
-  const repeat = normRepeat(row.repeat_rule);
+  const repeat = taskRepeat(row);
   if (action === "complete" && repeat) {
     const today = dayIn(Date.now(), tz);
     const curDue = row.due_date === null ? null : dueDay(str(row.due_date), tz) || null;
