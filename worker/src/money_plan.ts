@@ -210,10 +210,28 @@ async function changeBill(
   update: Stmt,
   audit: Stmt,
   expectedDue?: string,
-  options?: { invalidateEstimates?: boolean; deferUntil?: string | undefined },
+  options?: { preserveSchedule?: boolean; invalidateEstimates?: boolean; deferUntil?: string | undefined },
 ) {
   try {
     const writes = [update, audit];
+    // Only unrelated edits may carry a valid payment head to the new revision.
+    // Skip, snooze and manual schedule changes break the chain even within one second.
+    const revision = num(row.revision);
+    writes.push(
+      options?.preserveSchedule
+        ? {
+            sql: `UPDATE money_meta SET value = ? || substr(value, instr(value, ':'))
+                  WHERE key = ? AND value = ? || (
+                    SELECT id FROM money_transactions WHERE bill_id = ? AND deleted_at IS NULL
+                    ORDER BY created_at DESC, rowid DESC LIMIT 1
+                  )`,
+            args: [String(revision + 1), `bill-head:${row.id}`, `${revision}:`, str(row.id)],
+          }
+        : {
+            sql: "INSERT INTO money_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            args: [`bill-head:${row.id}`, `${revision + 1}:invalidated`],
+          },
+    );
     if (options?.deferUntil) {
       // One marker per bill. Any later revision (edit, payment, skip, undo) supersedes it.
       writes.push({
@@ -499,6 +517,14 @@ export async function saveBill(
       moneyAuditStatement("bill", idStr, actor, "update", `Updated bill ${name}`, at),
       undefined,
       {
+        preserveSchedule:
+          status === existing.status &&
+          cycle === existing.cycle &&
+          dueDay === num(existing.due_day) &&
+          softDueDay === existingSoftDay &&
+          softDaysBefore === existingSoftBefore &&
+          nextDueDate === existing.next_due_date &&
+          nextSoftDueDate === existing.next_soft_due_date,
         invalidateEstimates:
           expectedMinor !== num(existing.expected_amount_minor) || amountKind !== str(existing.amount_kind),
       },
