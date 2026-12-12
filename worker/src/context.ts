@@ -14,17 +14,31 @@ function stripQuotes(s: string): string {
   return t;
 }
 
+// Only a calendar day is an occurrence, never a document edit timestamp.
+function occurrenceDay(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000-")) return "";
+  const day = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value ? value : "";
+}
+
+function sourceTitleDay(title: string): string {
+  // The Drive meeting title convention used by transcript extraction. Don't guess
+  // from ambiguous ranges, text in a summary, or the model's rewritten title.
+  const stamps = title.match(/\b\d{4}\/\d{2}\/\d{2}\b/g);
+  return stamps?.length === 1 ? occurrenceDay((stamps[0] ?? "").replaceAll("/", "-")) : "";
+}
+
 /** Lightweight parser for the predictable extracted_yaml stored on transcripts. */
 export function parseMeetingYaml(
   fileId: string,
   fallbackTitle: string,
-  modifiedTime: string,
+  _modifiedTime: string,
   yaml: string,
 ): MeetingMemory {
   const out: MeetingMemory = {
     file_id: fileId,
     title: fallbackTitle,
-    date: modifiedTime.slice(0, 10),
+    date: sourceTitleDay(fallbackTitle),
     summary: "",
     decisions: [],
     my_action_items: [],
@@ -61,8 +75,10 @@ export function parseMeetingYaml(
       const val = stripQuotes(top[2] ?? "");
       section = key;
       if (key === "meeting_title" && val) out.title = val;
-      else if (key === "meeting_date" && val && val !== "null") out.date = val;
-      else if (key === "summary" && val && val !== "|" && val !== ">") out.summary = val;
+      else if (key === "meeting_date") {
+        const day = stripQuotes((top[2] ?? "").replace(/(?:^|\s+)#.*$/, ""));
+        if (day && !/^(?:null|~)$/i.test(day)) out.date = occurrenceDay(day);
+      } else if (key === "summary" && val && val !== "|" && val !== ">") out.summary = val;
       continue;
     }
 
@@ -168,30 +184,28 @@ export async function searchMeetings(
   const limit = Math.trunc(Math.min(Math.max(opts?.limit ?? 15, 1), 50));
   const since = (opts?.since ?? "").trim();
   const terms = queryTerms(opts?.q ?? "");
-  const eligible = `SELECT file_id, title, modified_time, extracted_yaml
+  const eligible = `SELECT file_id, title, extracted_yaml
      FROM transcripts
-     WHERE status != 'auto_skipped' AND COALESCE(extracted_yaml, '') != ''
-       ${since ? "AND modified_time >= ?" : ""}`;
-  const args = since ? [since] : [];
-  const parse = (r: Row) => parseMeetingYaml(str(r.file_id), str(r.title), str(r.modified_time), str(r.extracted_yaml));
-  if (!terms.length) {
-    const rows = await ws.all(`${eligible} ORDER BY modified_time DESC, file_id LIMIT ?`, [...args, limit]);
-    return rows.map(parse);
-  }
+     WHERE status != 'auto_skipped' AND COALESCE(extracted_yaml, '') != ''`;
 
-  // The match lives in parsed YAML, not just the source title. Scan by stable file ID,
+  // Even blank queries need the parsed occurrence date. Scan by stable file ID,
   // keeping only the best results across pages. Stable sort preserves ID order on ties.
   const pageSize = 120;
   const minHits = Math.ceil(terms.length / 2);
-  const best: { m: MeetingMemory; titleHits: number; totalHits: number; modified: string }[] = [];
+  const best: { m: MeetingMemory; titleHits: number; totalHits: number }[] = [];
   let after: string | undefined;
   for (;;) {
     const rows: Row[] = await ws.all(
       `${eligible} AND file_id ${after === undefined ? "IS NOT NULL" : "> ?"} ORDER BY file_id LIMIT ?`,
-      after === undefined ? [...args, pageSize] : [...args, after, pageSize],
+      after === undefined ? [pageSize] : [after, pageSize],
     );
     for (const row of rows) {
-      const m = parse(row);
+      const m = parseMeetingYaml(str(row.file_id), str(row.title), "", str(row.extracted_yaml));
+      if (since && (!m.date || m.date < since)) continue;
+      if (!terms.length) {
+        best.push({ m, titleHits: 0, totalHits: 0 });
+        continue;
+      }
       const hay = [
         m.title,
         m.date,
@@ -203,16 +217,10 @@ export async function searchMeetings(
       ].join(" ");
       const totalHits = matchScore(hay, terms);
       if (totalHits >= minHits) {
-        best.push({ m, titleHits: matchScore(m.title, terms), totalHits, modified: str(row.modified_time) });
+        best.push({ m, titleHits: matchScore(m.title, terms), totalHits });
       }
     }
-    best.sort(
-      (a, b) =>
-        b.totalHits - a.totalHits ||
-        b.titleHits - a.titleHits ||
-        b.m.date.localeCompare(a.m.date) ||
-        b.modified.localeCompare(a.modified),
-    );
+    best.sort((a, b) => b.totalHits - a.totalHits || b.titleHits - a.titleHits || b.m.date.localeCompare(a.m.date));
     if (best.length > limit) best.length = limit;
     if (rows.length < pageSize) break;
     after = str(rows.at(-1)?.file_id);
