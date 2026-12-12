@@ -1856,10 +1856,12 @@ export async function deleteTransaction(
       reversed.push(`IOU ${iouId} cancelled`);
     } else {
       const txAmt = num(effects.iou.amount_minor);
+      // Forgiveness may have committed since the pre-read. Reverse cash without reopening a written-off IOU.
       stmts.push({
         sql: `UPDATE money_ious
-              SET remaining_minor = MIN(principal_minor, remaining_minor + ?),
-                  status = CASE WHEN MIN(principal_minor, remaining_minor + ?) >= principal_minor THEN 'open' ELSE 'partial' END,
+              SET remaining_minor = CASE WHEN status = 'forgiven' THEN 0 ELSE MIN(principal_minor, remaining_minor + ?) END,
+                  status = CASE WHEN status = 'forgiven' THEN 'forgiven'
+                                WHEN remaining_minor + ? >= principal_minor THEN 'open' ELSE 'partial' END,
                   revision = revision + 1, updated_at = ?
               WHERE id = ?`,
         args: [txAmt, txAmt, at, iouId],
