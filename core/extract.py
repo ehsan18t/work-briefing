@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
@@ -41,6 +42,13 @@ class Report:
     unprocessed: int = 0
 
 
+def _short_name_phrase(text: str) -> str:
+    # Combining marks (including Bengali vowel signs) belong to the name, not a word boundary.
+    letters = (c if c.isalnum() or c == "_" or unicodedata.category(c).startswith("M") else " "
+               for c in unicodedata.normalize("NFC", text.lower()))
+    return " ".join("".join(letters).split())
+
+
 class Names:
     def __init__(self, db: WorkspaceDB, config: dict[str, Any]):
         user = config.get("user", {})
@@ -51,9 +59,23 @@ class Names:
         self.sender_aliases = {
             a.lower().strip() for a in aliases if isinstance(a, str) and a.strip()
         } if isinstance(aliases, list) else set()
-        calls = [str(user.get("name", "")), *(str(a) for a in aliases)]
-        words = {w for c in calls for w in _normal(c).split()}
-        self.called = {w for w in words if len(w) >= 4}
+        self.called: set[str] = set()
+        self.short_names: set[str] = set()
+        for call in (user.get("name"), *self.sender_aliases):
+            words = _normal(call).split() if isinstance(call, str) else []
+            long_words = [w for w in words if len(w) >= 4]
+            if long_words:
+                self.called.update(long_words)
+            elif words:
+                self.short_names.add(_short_name_phrase(call))
+
+    def named_in(self, statement: str) -> bool:
+        if self.called.intersection(_normal(statement).split()):
+            return True
+        if not self.short_names:
+            return False
+        text = f" {_short_name_phrase(statement)} "
+        return any(f" {name} " in text for name in self.short_names)
 
     def is_me(self, name: str) -> bool:
         low = name.lower().strip()
@@ -985,8 +1007,8 @@ def apply(
             note(prefix, entry["type"], str(entry["title"]).strip(), entry, "", link)
         for entry in good["waiting_on_others"]:
             # Meeting notes list everyone's promises: mine are the ones that name me.
-            if all(s.startswith("transcript:") for s in entry["sources"]) and not (
-                names.called & set(_normal(" ".join(texts[a] for a in entry["evidence"] if a in texts)).split())
+            if all(s.startswith("transcript:") for s in entry["sources"]) and not any(
+                names.named_in(texts[a]) for a in entry["evidence"] if a in texts
             ):
                 continue
             note("W", "waiting", str(entry["what"]).strip(), entry, str(entry["who"]),
