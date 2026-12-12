@@ -300,14 +300,15 @@ export async function getMoneySummary(
   const monthEnd = `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
   const cardBillByAcc = new Map<string, number>();
   let unpaidNonCardBills = 0;
+  let requiredSavings = 0;
   for (const b of bills) {
-    if (b.pay_to_account_id && savingsAccIds.has(b.pay_to_account_id)) continue;
     let scheduled = 0;
     for (const _date of unpaidBillDates(b, monthEnd)) scheduled += b.expected_amount_minor;
     if (b.pay_to_account_id && creditCardIds.has(b.pay_to_account_id)) {
       cardBillByAcc.set(b.pay_to_account_id, (cardBillByAcc.get(b.pay_to_account_id) ?? 0) + scheduled);
     } else {
       unpaidNonCardBills += scheduled;
+      if (b.pay_to_account_id && savingsAccIds.has(b.pay_to_account_id)) requiredSavings += scheduled;
     }
   }
   // Reserve max(actual card debt, scheduled card bill) per credit card so card spending is ALWAYS reflected in Safe-to-Spend
@@ -357,7 +358,8 @@ export async function getMoneySummary(
   }
   const goalSavedThisMonth = num(savedMonthRows[0]?.total);
   const savedThisMonthMinor = Math.max(0, goalSavedThisMonth + netUnlinkedSavingsTransfers);
-  const remainingSavingsTarget = Math.max(0, monthlyTarget.target_minor - savedThisMonthMinor);
+  // Required deposits are bills, not savings already made or money available for a trade-off.
+  const remainingSavingsTarget = Math.max(0, monthlyTarget.target_minor - savedThisMonthMinor - requiredSavings);
 
   // 9. Strict Safe-to-Spend formula
   const safeToSpend =
@@ -670,39 +672,71 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
 
   const nonConsList = [...NON_CONSUMPTION_CATEGORIES].map(() => "?").join(", ");
   const nonConsArgs = [...NON_CONSUMPTION_CATEGORIES];
-  const [accRows = [], billRows = [], plannedRows = [], pastIncomeRows = [], targetRows = [], futureIncomeRows = []] =
-    await ws.many([
-      { sql: "SELECT id, name, type FROM money_accounts" },
-      { sql: "SELECT * FROM money_bills WHERE status IN ('active', 'trial') ORDER BY next_due_date ASC" },
-      { sql: "SELECT * FROM money_planned_expenses WHERE status IN ('planned', 'partial')" },
-      {
-        sql: `SELECT budget_month, SUM(amount_minor) AS total
+  const liquidTypes = [...LIQUID_ACCOUNT_TYPES];
+  const savingsTypes = [...SAVINGS_ACCOUNT_TYPES];
+  const [
+    accRows = [],
+    billRows = [],
+    plannedRows = [],
+    pastIncomeRows = [],
+    targetRows = [],
+    futureIncomeRows = [],
+    savedRows = [],
+  ] = await ws.many([
+    { sql: "SELECT id, name, type, archived FROM money_accounts" },
+    { sql: "SELECT * FROM money_bills WHERE status IN ('active', 'trial') ORDER BY next_due_date ASC" },
+    { sql: "SELECT * FROM money_planned_expenses WHERE status IN ('planned', 'partial')" },
+    {
+      sql: `SELECT budget_month, SUM(amount_minor) AS total
               FROM money_transactions
               WHERE deleted_at IS NULL AND kind = 'income' AND LOWER(category) NOT IN (${nonConsList})
               GROUP BY budget_month ORDER BY budget_month DESC LIMIT 3`,
-        args: nonConsArgs,
-      },
-      {
-        sql: "SELECT month, savings_target_minor, currency FROM money_monthly_targets WHERE month >= ? AND month <= ?",
-        args: [startMonth, endMonth],
-      },
-      {
-        sql: `SELECT budget_month, SUM(amount_minor) AS total FROM money_transactions
+      args: nonConsArgs,
+    },
+    {
+      sql: "SELECT month, savings_target_minor, currency FROM money_monthly_targets WHERE month >= ? AND month <= ?",
+      args: [startMonth, endMonth],
+    },
+    {
+      sql: `SELECT budget_month, SUM(amount_minor) AS total FROM money_transactions
               WHERE deleted_at IS NULL AND kind = 'income' AND budget_month >= ? AND budget_month <= ?
                 AND LOWER(category) NOT IN (${nonConsList})
               GROUP BY budget_month`,
-        args: [startMonth, endMonth, ...nonConsArgs],
-      },
-    ]);
+      args: [startMonth, endMonth, ...nonConsArgs],
+    },
+    // Mirror summary progress: contributions plus net liquid/savings transfers not linked to a contribution.
+    {
+      sql: `WITH contributions AS (
+                SELECT month, tx_id, amount_minor FROM money_savings_contributions
+                WHERE deleted_at IS NULL AND month BETWEEN ? AND ?
+              ), accounts AS (
+                SELECT id, CASE WHEN type IN (${liquidTypes.map(() => "?")}) THEN 1
+                                WHEN type IN (${savingsTypes.map(() => "?")}) THEN -1 END AS side
+                FROM money_accounts WHERE archived = 0
+              )
+              SELECT month, MAX(0, SUM(amount_minor)) AS saved FROM (
+                SELECT month, amount_minor FROM contributions
+                UNION ALL
+                SELECT t.budget_month, src.side * t.amount_minor
+                FROM money_transactions t
+                JOIN accounts src ON src.id = t.account_id
+                JOIN accounts dst ON dst.id = t.to_account_id AND dst.side = -src.side
+                WHERE t.kind = 'transfer' AND t.deleted_at IS NULL AND t.budget_month BETWEEN ? AND ?
+                  AND NOT EXISTS (SELECT 1 FROM contributions c WHERE c.month = t.budget_month AND c.tx_id = t.id)
+              ) GROUP BY month`,
+      args: [startMonth, endMonth, ...liquidTypes, ...savingsTypes, startMonth, endMonth],
+    },
+  ]);
 
   checkTargetUnits(targetRows, settings);
   const names = new Map(accRows.map((a) => [str(a.id), str(a.name)]));
   const savingsAccIds = new Set(
-    accRows.filter((a) => SAVINGS_ACCOUNT_TYPES.has(str(a.type) as never)).map((a) => str(a.id)),
+    accRows.filter((a) => !num(a.archived) && SAVINGS_ACCOUNT_TYPES.has(str(a.type) as never)).map((a) => str(a.id)),
   );
   const bills = billRows.map((r) => billView(r, names, today));
   const planned = plannedRows.map((r) => plannedView(r, names));
   const targetByMonth = new Map(targetRows.map((r) => [str(r.month), num(r.savings_target_minor)]));
+  const savedByMonth = new Map(savedRows.map((r) => [str(r.month), num(r.saved)]));
   const incomeByMonth = new Map(futureIncomeRows.map((r) => [str(r.budget_month), num(r.total)]));
   const avgIncome =
     pastIncomeRows.length > 0
@@ -710,16 +744,17 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
       : 0;
 
   // Pre-expand all active/trial bill occurrences across [startMonth, endMonth] (overdue lands in startMonth).
-  // Skip savings/DPS bills so they are never double-counted alongside savings_target_minor.
+  const requiredByMonth = new Map<string, number>();
   const billsByMonth = new Map<string, MoneyForecastMonth["bill_items"]>();
   for (const b of bills) {
-    if (b.pay_to_account_id && savingsAccIds.has(b.pay_to_account_id)) continue;
+    const required = b.pay_to_account_id && savingsAccIds.has(b.pay_to_account_id);
     for (const due of unpaidBillDates(b, endMonthLastDay)) {
       let bucket = monthOf(due);
       if (bucket < startMonth) bucket = startMonth;
       const list = billsByMonth.get(bucket) ?? [];
       list.push({ id: b.id, name: b.name, due_date: due, amount_minor: b.expected_amount_minor });
       billsByMonth.set(bucket, list);
+      if (required) requiredByMonth.set(bucket, (requiredByMonth.get(bucket) ?? 0) + b.expected_amount_minor);
     }
   }
 
@@ -735,7 +770,10 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
 
     const billsMinor = billItems.reduce((s, x) => s + x.amount_minor, 0);
     const plannedMinor = plannedItems.reduce((s, x) => s + x.remaining_minor, 0);
-    const targetMinor = targetByMonth.get(m) ?? defaultTarget;
+    const targetMinor = Math.max(
+      0,
+      (targetByMonth.get(m) ?? defaultTarget) - (savedByMonth.get(m) ?? 0) - (requiredByMonth.get(m) ?? 0),
+    );
     const projectedFree = expectedIncome - billsMinor - plannedMinor - targetMinor;
 
     out.push({
