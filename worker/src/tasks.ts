@@ -1097,20 +1097,20 @@ export async function bulkReschedule(
   const stmts: Stmt[] = [];
   for (const t of pool) {
     stmts.push({
-      sql: "UPDATE tasks SET planned_date = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-      args: [toDate, at, t.id],
+      sql: `UPDATE tasks SET planned_date = ?, revision = revision + 1, updated_at = ?
+            WHERE id = ? AND revision = ? AND status = ? AND planned_date IS ? AND planned_date IS NOT ?
+            RETURNING *`,
+      args: [toDate, at, t.id, t.revision, t.status, t.planned_date, toDate],
     });
+    // Keep adjacent: changes() reflects only the preceding guarded update.
     stmts.push({
-      sql: "INSERT INTO task_history(task_id, at, actor, action, changes_json) VALUES (?, ?, ?, 'reschedule', ?)",
+      sql: `INSERT INTO task_history(task_id, at, actor, action, changes_json)
+            SELECT ?, ?, ?, 'reschedule', ? WHERE changes() = 1`,
       args: [t.id, at, actor, JSON.stringify({ planned_date: toDate })],
     });
   }
-  await ws.tx(stmts);
-  const refreshed = await ws.all(
-    `SELECT * FROM tasks WHERE id IN (${pool.map(() => "?").join(", ")})`,
-    pool.map((t) => t.id),
-  );
-  return { moved: refreshed.map((r) => view(r)), count: refreshed.length, to_date: toDate };
+  const moved = (await ws.tx(stmts)).flat().map((row) => view(row));
+  return { moved, count: moved.length, to_date: toDate };
 }
 
 export function pickSettingsUpdate(input: unknown): Settings {
