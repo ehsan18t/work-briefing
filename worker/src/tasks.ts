@@ -270,9 +270,9 @@ export async function brief(
     {
       sql:
         closedScope === "all"
-          ? "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?"
+          ? "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND julianday(completed_at) >= julianday(?)"
           : `SELECT scope, count(*) AS n FROM tasks
-             WHERE status IN ('completed', 'cancelled') AND completed_at >= ? GROUP BY scope`,
+             WHERE status IN ('completed', 'cancelled') AND julianday(completed_at) >= julianday(?) GROUP BY scope`,
       args: [new Date(at - 86_400_000).toISOString()],
     },
     {
@@ -280,20 +280,20 @@ export async function brief(
     },
     {
       sql: `SELECT id, type, title, link, first_seen FROM notes WHERE closed_at IS NULL
-            AND (type = 'info' OR (type IN ('announcement', 'learning') AND first_seen >= ?))
-            ORDER BY first_seen DESC LIMIT 100`,
+            AND (type = 'info' OR (type IN ('announcement', 'learning') AND julianday(first_seen) >= julianday(?)))
+            ORDER BY julianday(first_seen) DESC, id LIMIT 100`,
       args: [fyiCutoff],
     },
     {
       sql: `SELECT source_key, item_timestamp, payload_json FROM raw_items
-            WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
-            ORDER BY item_timestamp ASC LIMIT 120`,
+            WHERE source_type = 'calendar' AND julianday(item_timestamp) BETWEEN julianday(?) AND julianday(?)
+            ORDER BY julianday(item_timestamp), source_key LIMIT 120`,
       args: [calFrom, calUntil],
     },
     {
       sql: `SELECT id, type, title, who, due, link, closed_at FROM notes
-            WHERE closed_at IS NOT NULL AND closed_at >= ?
-            ORDER BY closed_at DESC LIMIT 60`,
+            WHERE closed_at IS NOT NULL AND julianday(closed_at) >= julianday(?)
+            ORDER BY julianday(closed_at) DESC, id LIMIT 60`,
       args: [closedNoteCutoff],
     },
     {
@@ -394,7 +394,13 @@ export type SearchOpts = {
 };
 
 /** Last activity: the newest of the source's activity, the task's own changes and its closing. */
-const ACTIVITY = "max(COALESCE(NULLIF(t.last_activity, ''), t.created_at), t.updated_at, COALESCE(t.completed_at, ''))";
+// Compare instants before taking the maximum: equivalent offset and Z strings sort differently.
+// SQLite's scalar max propagates NULL; -1 is outside the supported Julian day range.
+const ACTIVITY = `NULLIF(max(
+  COALESCE(julianday(t.last_activity), julianday(t.created_at), -1),
+  COALESCE(julianday(t.updated_at), -1),
+  COALESCE(julianday(t.completed_at), -1)
+), -1)`;
 
 function filters(opts: SearchOpts): { where: string[]; args: (string | number)[] } {
   const where: string[] = [];
@@ -443,7 +449,7 @@ function filters(opts: SearchOpts): { where: string[]; args: (string | number)[]
     ) {
       throw new HttpError(400, "bad_date", `${key} must be a date (YYYY-MM-DD) or an ISO time.`);
     }
-    where.push(`${ACTIVITY} ${op} ?`);
+    where.push(`${ACTIVITY} ${op} julianday(?)`);
     args.push(new Date(v).toISOString());
   }
   return { where, args };
