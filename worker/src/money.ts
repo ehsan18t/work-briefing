@@ -121,20 +121,32 @@ export function parseMinor(
     }
     minor = minorInput;
   } else if (majorInput !== undefined && majorInput !== null) {
+    let amount: string;
     if (typeof majorInput === "string") {
       const cleaned = majorInput.trim();
       if (!cleaned) throw new HttpError(422, "invalid", `${field} is required.`);
       // Only ungrouped decimals or complete Western (125,000) / South Asian (1,25,000) groups.
       const decimal = /^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d*)?|\.\d+)$/;
       if (!decimal.test(cleaned)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
-      const n = Number(cleaned.replace(/,/g, ""));
-      if (!Number.isFinite(n)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
-      minor = Math.round(Number(n.toPrecision(15)) * 100);
-    } else if (typeof majorInput === "number") {
-      if (!Number.isFinite(majorInput)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
-      minor = Math.round(Number(majorInput.toPrecision(15)) * 100);
+      amount = cleaned.replace(/,/g, "");
+      if (!Number.isFinite(Number(amount))) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
+    } else if (typeof majorInput === "number" && Number.isFinite(majorInput)) {
+      amount = String(majorInput);
     } else {
       throw new HttpError(422, "invalid", `${field} must be a valid number.`);
+    }
+
+    // Only JS numbers can render with an exponent: too small for a cent or far above the limit.
+    const negative = amount.startsWith("-");
+    if (amount.includes("e")) {
+      minor = Math.trunc(Number(amount));
+    } else {
+      const [whole, fraction = ""] = amount.split(".");
+      const cents = Number(`${whole}${fraction.slice(0, 2).padEnd(2, "0")}`);
+      // Compare discarded digits exactly. Like Math.round, half cents tie toward positive infinity.
+      const third = fraction[2] ?? "0";
+      const increment = third > "5" || (third === "5" && (!negative || /[1-9]/.test(fraction.slice(3))));
+      minor = increment ? cents + (negative ? -1 : 1) : cents;
     }
   }
   if (minor === null) throw new HttpError(422, "invalid", `${field} is required.`);
