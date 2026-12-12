@@ -80,7 +80,7 @@ test("monthly, quarterly and yearly cycles recover their anchor after short mont
   );
 });
 
-test("exclude savings and reserve only the larger of debt and all scheduled payments per card", async (t) => {
+test("include savings and reserve only the larger of debt and all scheduled payments per card", async (t) => {
   const { db, settings } = fixture(t);
   const bank = await saveAccount(db, settings, { name: "Bank", type: "bank" });
   for (const [name, type, opening_balance_minor] of [
@@ -98,9 +98,9 @@ test("exclude savings and reserve only the larger of debt and all scheduled paym
       pay_to_account_id: account.id,
     });
   }
-  assert.equal((await getMoneySummary(db, settings)).guardrails.unpaid_bills_this_month_minor, 1100 + 1300);
+  assert.equal((await getMoneySummary(db, settings)).guardrails.unpaid_bills_this_month_minor, 1100 + 1300 + 1100);
   const forecast = await getCashflowForecast(db, settings, 1);
-  assert.equal(forecast[0]?.bills_minor, 2 * 1100);
+  assert.equal(forecast[0]?.bills_minor, 3 * 1100);
 });
 
 test("month stepping preserves four-digit ISO ordering across year 0999", async (t) => {
