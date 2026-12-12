@@ -334,13 +334,24 @@ def finish(
         (state, problem[:300], utc_now(), json.dumps(sources), json.dumps(counts), run_id, gen),
     )]
     if log is not None:
-        # Saved even when the run was cancelled or expired meanwhile: it explains what happened.
-        stmts.append(("UPDATE runs SET log = ? WHERE id = ?", (log, run_id)))
+        # The Worker bumps the generation on cancellation or lease expiry. A successor
+        # finishing with an ordinary failure also has gen + 1, but sets stage to done.
+        recent = "SELECT id FROM runs ORDER BY created_at DESC, id DESC LIMIT ?"
+        stmts.insert(0, (
+            "UPDATE runs SET log = ? WHERE id = ? AND ("
+            "(claim_gen = ? AND state = 'running') OR "
+            "(claim_gen = ? AND stage <> 'done' AND (state = 'cancelled' OR "
+            "(state = 'failed' AND problem = 'The job stopped responding.')) "
+            f"AND id IN ({recent})))",
+            (log, run_id, gen, gen + 1, LOG_KEEP_RUNS),
+        ))
+        # Only the successful status transition immediately above can authorize pruning.
         stmts.append((
-            "UPDATE runs SET log = '' WHERE log <> '' AND id NOT IN (SELECT id FROM runs ORDER BY created_at DESC LIMIT ?)",
+            "UPDATE runs SET log = '' WHERE changes() = 1 AND log <> '' "
+            f"AND state NOT IN ('queued', 'dispatched', 'running') AND id NOT IN ({recent})",
             (LOG_KEEP_RUNS,),
         ))
-    db.many(stmts)
+    db.transaction(stmts)
 
 
 class Job:
