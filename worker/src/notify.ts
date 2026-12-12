@@ -16,7 +16,15 @@ import { type Db, type Row, str } from "./db.ts";
 import { CURRENT_CALENDAR } from "./google.ts";
 import { processMoneyCronAlerts } from "./money_telegram.ts";
 import { dueDay, parseIso } from "./ranking.ts";
-import { addCalendarDays, formatLocalTime, latestDueRecurringIso, localParts, reminderView } from "./reminders.ts";
+import {
+  addCalendarDays,
+  formatLocalTime,
+  latestDueRecurringIso,
+  localParts,
+  REMINDER_WITH_ANCHOR,
+  rememberLegacyAnchor,
+  reminderView,
+} from "./reminders.ts";
 import type { Settings } from "./settings.ts";
 import { brief } from "./tasks.ts";
 import { escHtml, formatTodayBriefHtml, type InlineButton, isSafeHttpUrl, sendTelegram } from "./telegram.ts";
@@ -138,15 +146,19 @@ async function processDueReminders(
     if (sent >= MAX_REMINDERS_PER_TICK || budgetLeft(budget) < 3) break;
     const r = reminderView(row);
     if (!r.repeat_rule) continue;
-    const fireIso = latestDueRecurringIso(r.remind_at, r.repeat_rule, tz, nowMs);
+    const anchor = str(row.recurrence_anchor);
+    const fireIso = latestDueRecurringIso(r.remind_at, r.repeat_rule, tz, nowMs, anchor);
     if (!fireIso) continue;
     spendBudget(budget, 1);
-    const updated = await ws.all(
-      `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
+    const claim = {
+      sql: `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
        WHERE id = ? AND remind_at = ? AND sent_at = ? AND repeat_rule = ? AND done_at IS NULL RETURNING *`,
-      [fireIso, nowIso, nowIso, r.id, r.remind_at, r.sent_at, r.repeat_rule],
-    );
-    if (!updated[0]) continue;
+      args: [fireIso, nowIso, nowIso, r.id, r.remind_at, r.sent_at, r.repeat_rule],
+    };
+    const updated = anchor
+      ? await ws.all(claim.sql, claim.args)
+      : (await ws.tx([claim, rememberLegacyAnchor(r.id, r.remind_at, tz)]))[0];
+    if (!updated?.[0]) continue;
     sent++;
     try {
       spendBudget(budget, 1);
@@ -453,7 +465,7 @@ export async function tickNotificationsForUser(
       args: [nowIso],
     },
     {
-      sql: `SELECT * FROM reminders
+      sql: `${REMINDER_WITH_ANCHOR}
             WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
             ORDER BY remind_at ASC LIMIT 20`,
       args: [nowIso],
