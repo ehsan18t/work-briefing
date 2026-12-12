@@ -794,17 +794,23 @@ async function executeIntent(
       );
       let remLine = "";
       const remindAt = asStr(intent.remind_at).trim();
-      if (remindAt) {
+      if (remindAt || (intent.remind_at != null && typeof intent.remind_at !== "string")) {
+        let parsedTime: string | undefined;
         try {
+          parsedTime = localDateTimeToUtcIso(remindAt, tz);
           const rem = await addReminder(ws, tz, {
             title,
-            remind_at: remindAt,
+            remind_at: parsedTime,
             task_id: task.id,
             repeat_rule: safeRepeat,
           });
           remLine = `\nReminder set for <b>${escHtml(formatLocalTime(rem.remind_at, tz))}</b> (<code>${rem.id}</code>).`;
-        } catch {
-          // Ignore malformed optional reminder time while keeping the task.
+        } catch (err) {
+          const invalidTime = !parsedTime && err instanceof HttpError && err.status === 422;
+          const outcome = invalidTime
+            ? "Reminder not set: invalid time."
+            : "Reminder unconfirmed. Check /reminders (up to 15 shown). Only retry if you confirm it's missing.";
+          remLine = `\n${outcome} Reminder only: <code>/ai remind me about ${task.id} at [date and time]</code>.`;
         }
       }
       const meta = [

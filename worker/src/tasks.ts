@@ -47,7 +47,7 @@ export type { Brief, TaskView };
 export const ACTIVE = ["open", "in_progress", "waiting", "suggested_done"];
 export const CLOSED = ["completed", "cancelled"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-/** Text-search candidates the database returns per query; the Worker ranks at most twice this. */
+/** Size of each disjoint text-search stream per ranking window. */
 const CANDIDATES = 250;
 /** Notes characters the Worker reads when ranking; the index itself covers all of them. */
 const RERANK_NOTES = 500;
@@ -456,35 +456,79 @@ function offsetOf(cursor: string | undefined): number {
   return n;
 }
 
-/** The text-match candidates, best first: exact substrings of every word, then rows sharing trigrams with the words. */
-async function candidates(ws: Db, q: Query, opts: SearchOpts): Promise<{ rows: Row[]; strict: Set<string> }> {
+/** Rank one stable window. Subtract strict hits from the gram stream in FTS, not just
+ * from the current batch: the same task can have very different ranks in the two. */
+async function candidates(ws: Db, q: Query, opts: SearchOpts, batch: number) {
   const { where, args } = filters(opts);
   const and = where.length ? ` AND ${where.join(" AND ")}` : "";
   const cols = `t.id, t.title, t.project, substr(t.notes, 1, ${RERANK_NOTES}) AS notes, t.source_id`;
   const long = [...new Set(q.words.filter((w) => w.length >= 3))];
   const stmts: Stmt[] = [];
+  const id = q.id ? taskId(q.id) : null;
+  const filter = id ? `${and} AND t.id <> ?` : and;
+  const params = [...args, ...(id ? [id] : []), batch * CANDIDATES];
+  const tail = `, t.id LIMIT ${CANDIDATES + 1} OFFSET ?`;
   if (long.length) {
     const fts = `SELECT ${cols} FROM task_search s JOIN tasks t ON t.rowid = s.rowid
-      WHERE task_search MATCH ?${and} ORDER BY bm25(task_search, 10, 5, 1, 3) LIMIT ${CANDIDATES}`;
-    stmts.push({ sql: fts, args: [long.map((w) => `"${w}"`).join(" AND "), ...args] });
-    const grams = [...new Set(long.flatMap(trigrams))];
-    stmts.push({ sql: fts, args: [grams.map((g) => `"${g}"`).join(" OR "), ...args] });
+      WHERE task_search MATCH ?${filter} ORDER BY bm25(task_search, 10, 5, 1, 3)${tail}`;
+    const strict = long.map((w) => `"${w}"`).join(" AND ");
+    const grams = [...new Set(long.flatMap(trigrams))].map((g) => `"${g}"`).join(" OR ");
+    stmts.push({ sql: fts, args: [strict, ...params] }, { sql: fts, args: [`(${grams}) NOT (${strict})`, ...params] });
   } else if (q.words.length) {
     // Words under three letters are below the trigram index; match them as title or project prefixes.
     const like = q.words.map(() => "(t.title LIKE ? OR t.project LIKE ? OR t.title LIKE ?)").join(" AND ");
     stmts.push({
-      sql: `SELECT ${cols} FROM tasks t WHERE ${like}${and} ORDER BY ${ACTIVITY} DESC LIMIT ${CANDIDATES}`,
-      args: [...q.words.flatMap((w) => [`${w}%`, `${w}%`, `% ${w}%`]), ...args],
+      sql: `SELECT ${cols} FROM tasks t WHERE ${like}${filter} ORDER BY ${ACTIVITY} DESC${tail}`,
+      args: [...q.words.flatMap((w) => [`${w}%`, `${w}%`, `% ${w}%`]), ...params],
     });
   }
-  if (q.id) {
-    stmts.push({ sql: `SELECT ${cols} FROM tasks t WHERE t.id = ?${and}`, args: [taskId(q.id), ...args] });
+  if (id && batch === 0) {
+    stmts.push({ sql: `SELECT ${cols} FROM tasks t WHERE t.id = ?${and}`, args: [id, ...args] });
   }
-  const results = stmts.length ? await ws.many(stmts) : [];
-  const strict = new Set(long.length ? (results[0] ?? []).map((r) => str(r.id)) : []);
-  const seen = new Set<string>();
-  const rows = results.flat().filter((r) => !seen.has(str(r.id)) && seen.add(str(r.id)));
-  return { rows, strict };
+  const results = await ws.many(stmts);
+  const more = results.some((r) => r.length > CANDIDATES);
+  const rows = results.flatMap((r) => r.slice(0, CANDIDATES));
+  const strictCount = long.length ? Math.min(results[0]?.length ?? 0, CANDIDATES) : 0;
+  const memo: Map<string, number>[] = [];
+  const ranked = rows
+    .map((r, i) => {
+      const doc = index({
+        id: str(r.id),
+        title: str(r.title),
+        project: str(r.project),
+        notes: str(r.notes),
+        source_id: str(r.source_id),
+      });
+      let s = score(q, doc, memo);
+      // Every word was found verbatim, perhaps deep in long notes the ranking does not read.
+      if (i < strictCount) s = Math.max(s, STRICT_FLOOR);
+      return { id: str(r.id), i, s };
+    })
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s || a.i - b.i);
+
+  return { ranked, more };
+}
+
+/** Keep numeric cursors in the first window. Later cursors name a window and a
+ * position in its ranked hits, independent of the requested page size. Ranking
+ * is local to each window; sparse queries may scan extra windows to distinguish
+ * a real next result from gram candidates that fail scoring. */
+async function textPage(ws: Db, q: Query, opts: SearchOpts, limit: number) {
+  const token = opts.cursor?.match(/^([1-9]\d{0,12}):(\d{1,3})$/);
+  let batch = Number(token?.[1] ?? 0);
+  let offset = offsetOf(token ? token[2] : opts.cursor);
+  if (offset >= 2 * CANDIDATES + (batch === 0 ? 1 : 0)) throw new HttpError(400, "bad_cursor", "Unknown cursor.");
+  const page: string[] = [];
+  while (true) {
+    const { ranked, more } = await candidates(ws, q, opts, batch);
+    const end = offset + limit - page.length;
+    page.push(...ranked.slice(offset, end).map((hit) => hit.id));
+    if (end < ranked.length) return { page, next: batch ? `${batch}:${end}` : String(end) };
+    if (!more) return { page, next: null };
+    batch++;
+    offset = 0;
+  }
 }
 
 /** "t12" back to the stored form "T-012". */
@@ -492,10 +536,6 @@ function taskId(key: string): string {
   return `T-${key.slice(1).padStart(3, "0")}`;
 }
 
-/**
- * Finds tasks across the whole workspace. With text, the database's trigram index finds candidates
- * and the Worker ranks them, so the Worker's CPU cost does not grow with the number of tasks.
- */
 export async function search(
   ws: Db,
   settings: Settings,
@@ -504,31 +544,13 @@ export async function search(
   // SQL limits, ranked slices, and the next cursor must use the same integer page size.
   const bounded = Math.min(Math.max(opts.limit ?? 200, 1), 500);
   const limit = Number.isFinite(bounded) ? Math.trunc(bounded) : 200;
-  const offset = offsetOf(opts.cursor);
   const q = parse((opts.q ?? "").slice(0, 200));
   let rows: Row[];
-  let more: boolean;
+  let next: string | null;
   if (q.words.length || q.id) {
-    const found = await candidates(ws, q, opts);
-    const memo: Map<string, number>[] = [];
-    const ranked = found.rows
-      .map((r, i) => {
-        const doc = index({
-          id: str(r.id),
-          title: str(r.title),
-          project: str(r.project),
-          notes: str(r.notes),
-          source_id: str(r.source_id),
-        });
-        let s = score(q, doc, memo);
-        // Every word was found verbatim, perhaps deep in long notes the ranking does not read.
-        if (found.strict.has(str(r.id))) s = Math.max(s, STRICT_FLOOR);
-        return { id: str(r.id), i, s };
-      })
-      .filter((x) => x.s > 0)
-      .sort((a, b) => b.s - a.s || a.i - b.i);
-    const page = ranked.slice(offset, offset + limit).map((x) => x.id);
-    more = ranked.length > offset + limit;
+    const result = await textPage(ws, q, opts, limit);
+    const page = result.page;
+    next = result.next;
     if (!page.length) return { tasks: [], next_cursor: null };
     // A context match may have reopened between candidate selection and this full-row read.
     const window = opts.closedBetween ? filters(opts) : null;
@@ -539,13 +561,14 @@ export async function search(
     const byId = new Map(full.map((r) => [str(r.id), r]));
     rows = page.map((id) => byId.get(id)).filter((r): r is Row => r !== undefined);
   } else {
+    const offset = offsetOf(opts.cursor);
     const { where, args } = filters(opts);
     rows = await ws.all(
       `SELECT t.* FROM tasks t ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY ${ACTIVITY} DESC, t.id LIMIT ${limit + 1} OFFSET ${offset}`,
       args,
     );
-    more = rows.length > limit;
+    next = rows.length > limit ? String(offset + limit) : null;
     rows = rows.slice(0, limit);
   }
   const tz = settings.user.timezone;
@@ -556,7 +579,7 @@ export async function search(
         ? view(row, rankWithPlan(rankTask(row), settings.ranking, today, tz))
         : view(row),
     ),
-    next_cursor: more ? String(offset + limit) : null,
+    next_cursor: next,
   };
 }
 
