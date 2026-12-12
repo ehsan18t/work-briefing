@@ -28,7 +28,7 @@ import {
   listReminders,
   localDateTimeToUtcIso,
   localParts,
-  snoozeReminder,
+  snoozeSentReminder,
   updateNotificationSettings,
 } from "./reminders.ts";
 import { addTask, brief, bulkReschedule, editTask, loadSettings, search, setStatus } from "./tasks.ts";
@@ -1001,19 +1001,24 @@ async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: u
         }
         answerText = rem.repeat_rule ? `Done! Next: ${formatLocalTime(rem.remind_at, tz)}` : "Marked done";
       }
-    } else if (data.startsWith("rem:snooze:")) {
-      const [, , rid, minsStr] = data.split(":");
-      if (rid) {
-        const rem = await snoozeReminder(ws, rid, tz, { minutes: Number(minsStr) || 15 });
-        answerText = `Snoozed to ${formatLocalTime(rem.remind_at, tz)}`;
+    } else if (data.startsWith("rem:at:") || data.startsWith("rem:snooze:") || data.startsWith("rem:tomorrow:")) {
+      const match = /^rem:at:(R-\d+):(-?\d+):(\d+):(15|60|am)$/.exec(data);
+      const due = new Date(Number(match?.[2]));
+      const sent = new Date(Number(match?.[3]));
+      if (!match?.[1] || !Number.isFinite(due.getTime()) || !Number.isFinite(sent.getTime())) {
+        // Legacy buttons have no occurrence identity. Leave Done available on the original message.
+        await tgCall(env, "answerCallbackQuery", {
+          callback_query_id: cbId,
+          text: "Outdated button. Check /reminders.",
+        });
+        return;
       }
-    } else if (data.startsWith("rem:tomorrow:")) {
-      const rid = data.slice("rem:tomorrow:".length);
-      const tomorrow = addCalendarDays(localParts(Date.now(), tz).day, 1);
-      const rem = await snoozeReminder(ws, rid, tz, {
-        remind_at: localDateTimeToUtcIso(`${tomorrow} 09:00`, tz),
-      });
-      answerText = `Moved to ${formatLocalTime(rem.remind_at, tz)}`;
+      const tomorrow = match[4] === "am";
+      const next = tomorrow
+        ? localDateTimeToUtcIso(`${addCalendarDays(localParts(Date.now(), tz).day, 1)} 09:00`, tz)
+        : new Date(Date.now() + Number(match[4]) * 60_000).toISOString();
+      const changed = await snoozeSentReminder(ws, match[1], due.toISOString(), sent.toISOString(), next);
+      answerText = changed ? `${tomorrow ? "Moved" : "Snoozed"} to ${formatLocalTime(next, tz)}` : "Already handled";
     } else if (data.startsWith("task:done:")) {
       const tid = data.slice("task:done:".length);
       const tRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [tid]);
