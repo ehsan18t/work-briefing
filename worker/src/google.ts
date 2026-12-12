@@ -128,40 +128,48 @@ export async function saveConnection(
   scopes: string,
   email: string,
   switching = false,
+  observed?: { email: string; generation: number },
 ) {
+  const expected = observed ?? (await connection(ws));
   const sealed = await seal(env.APP_KEY, `google:${user.id}`, refresh);
-  await ws.tx([
-    // Compare inside the transaction, before replacing the account. A same-account
-    // reconnect changes the token generation, not the calendar baseline.
-    {
-      sql: `INSERT INTO sync_state(key, value)
+  await ws.tx(
+    [
+      // Compare inside the transaction, before replacing the account. A same-account
+      // reconnect changes the token generation, not the calendar baseline.
+      {
+        sql: `INSERT INTO sync_state(key, value)
             SELECT 'calendar_epoch', lower(hex(randomblob(16))) FROM google_connection
             WHERE id = 1 AND email <> '' AND email <> ?
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      args: [email],
-    },
-    // A manual pull carries this receipt rather than a Google generation.
-    // Invalidate old pulls even if they changed only RSVP tasks, not sync_state.
-    {
-      sql: `INSERT INTO meta(key, value)
+        args: [email],
+      },
+      // A manual pull carries this receipt rather than a Google generation.
+      // Invalidate old pulls even if they changed only RSVP tasks, not sync_state.
+      {
+        sql: `INSERT INTO meta(key, value)
             SELECT 'snapshot_write_token', lower(hex(randomblob(16))) FROM google_connection
             WHERE id = 1 AND email <> '' AND email <> ?
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      args: [email],
-    },
+        args: [email],
+      },
+      {
+        sql: "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
+        args: [sealed, scopes, email, now()],
+      },
+      ...(switching
+        ? [
+            {
+              sql: `DELETE FROM sync_state WHERE key IN (${[...GOOGLE_CURSORS, ...GOOGLE_MARKERS].map(() => "?").join(", ")})`,
+              args: [...GOOGLE_CURSORS, ...GOOGLE_MARKERS],
+            },
+          ]
+        : []),
+    ],
     {
-      sql: "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
-      args: [sealed, scopes, email, now()],
+      sql: "EXISTS (SELECT 1 FROM google_connection WHERE id = 1 AND generation = ? AND email = ?)",
+      args: [expected.generation, expected.email],
     },
-    ...(switching
-      ? [
-          {
-            sql: `DELETE FROM sync_state WHERE key IN (${[...GOOGLE_CURSORS, ...GOOGLE_MARKERS].map(() => "?").join(", ")})`,
-            args: [...GOOGLE_CURSORS, ...GOOGLE_MARKERS],
-          },
-        ]
-      : []),
-  ]);
+  );
 }
 
 export async function disconnect(env: Env, ws: Db, user: User): Promise<void> {
