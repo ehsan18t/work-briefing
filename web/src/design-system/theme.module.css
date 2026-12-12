@@ -219,9 +219,9 @@
 }
 
 .remove:focus-visible {
-  outline: 2px solid var(--wb-accent);
-  outline-offset: -3px;
-  border-radius: var(--mantine-radius-sm);
+  /* Frame the glyph, not the 44px target that extends over the label. */
+  outline: var(--wb-ring);
+  outline-offset: calc((var(--mantine-spacing-md) - var(--wb-target)) / 2);
 }
 
 .search {
@@ -375,9 +375,12 @@
 
   .wrapper .control:is(:focus, :has(input:focus)),
   .row :is(.mark, .radio):focus-visible,
-  .row input:focus-visible + .track,
-  .remove:focus-visible {
+  .row input:focus-visible + .track {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  .remove:focus-visible {
+    outline-color: Highlight;
   }
 }
