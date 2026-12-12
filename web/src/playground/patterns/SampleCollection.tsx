@@ -7,7 +7,6 @@ import { ResponsiveDialog } from "../../design-system/composites/dialogs/Respons
 import type { PreviewState } from "../types/PreviewState";
 import { AddRow } from "./AddRow";
 import { usePatterns } from "./hooks/usePatterns";
-import styles from "./SampleCollection.module.css";
 import type { Dataset } from "./types/Dataset";
 
 export function SampleCollection({ dataset, state }: { dataset: Dataset; state: PreviewState }) {
@@ -22,7 +21,7 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
   if (sample.unavailable)
     return (
       <Alert
-        w="100%"
+        className="tw:w-full"
         icon={state === "empty" ? <IconInbox aria-hidden="true" /> : <IconAlertCircle aria-hidden="true" />}
         color={state === "empty" ? "lagoon" : "red"}
         title={state === "empty" ? `No ${label.toLowerCase()} yet` : "Sample unavailable"}
@@ -55,7 +54,7 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
         </Group>
       )}
       <div className="tw:w-full tw:min-w-0">
-        <Text role="status" size="sm" mb={sample.feedback ? "sm" : 0} c="var(--wb-success)">
+        <Text role="status" size="sm" mb={sample.feedback ? "sm" : 0} className="tw:text-success">
           {sample.feedback}
         </Text>
         <Collection
@@ -68,11 +67,11 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
         />
       </div>
       <DetailPanel opened={sample.inspecting} onClose={sample.details.close} title={sample.selected?.title ?? label}>
-        <dl className={styles.properties}>
-          <dt>{categoryLabel}</dt>
-          <dd>{sample.selected?.category}</dd>
-          <dt>{quantityLabel}</dt>
-          <dd>{sample.selected?.quantity}</dd>
+        <dl className="tw:m-0 tw:grid tw:grid-cols-[auto_minmax(0,1fr)] tw:items-baseline tw:gap-4">
+          <dt className="tw:text-body tw:text-muted">{categoryLabel}</dt>
+          <dd className="tw:m-0 tw:font-semibold">{sample.selected?.category}</dd>
+          <dt className="tw:text-body tw:text-muted">{quantityLabel}</dt>
+          <dd className="tw:m-0 tw:font-semibold">{sample.selected?.quantity}</dd>
         </dl>
       </DetailPanel>
       <ResponsiveDialog opened={sample.editing} onClose={sample.editor.close} title={`Add ${singular}`}>

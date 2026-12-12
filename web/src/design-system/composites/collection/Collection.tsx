@@ -20,7 +20,7 @@ import {
   IconSearchOff,
   IconTag,
 } from "@tabler/icons-react";
-import drawerStyles from "../dialogs/Dialog.module.css";
+import { dialogStyles } from "../dialogs/dialogStyles";
 import styles from "./Collection.module.css";
 import { useCollection } from "./hooks/useCollection";
 import { useSelection } from "./hooks/useSelection";
@@ -59,8 +59,8 @@ export function Collection(props: CollectionProps) {
     </>
   );
   return (
-    <section className={styles.collection} aria-label={label}>
-      <div className={styles.toolbar}>
+    <section className="tw:@container tw:wrap-anywhere" aria-label={label}>
+      <div className={`${styles.toolbar} tw:grid tw:grid-cols-1 tw:items-end tw:gap-3`}>
         <TextInput
           label="Search by name"
           type="search"
@@ -71,7 +71,7 @@ export function Collection(props: CollectionProps) {
           value={list.query}
           onChange={list.search}
         />
-        <div className={styles.filters}>{filters}</div>
+        <div className={`${styles.filters} tw:hidden tw:grid-cols-2 tw:items-end tw:gap-3`}>{filters}</div>
         <Button
           variant="default"
           className={styles.trigger}
@@ -88,8 +88,7 @@ export function Collection(props: CollectionProps) {
         onExitTransitionEnd={list.focusSearch}
         title="Filter and sort"
         position="bottom"
-        classNames={drawerStyles}
-        styles={{ content: { height: "auto" } }}
+        classNames={{ ...dialogStyles, content: `${dialogStyles.content} tw:h-auto` }}
         closeButtonProps={{ "aria-label": "Close filters" }}
       >
         <Stack>
@@ -97,7 +96,7 @@ export function Collection(props: CollectionProps) {
           <Button onClick={list.sheet.close}>Show results ({list.count})</Button>
         </Stack>
       </Drawer>
-      <Group justify="space-between" gap="xs" my="sm" className={styles.summary}>
+      <Group justify="space-between" gap="xs" my="sm" className="tw:border-b tw:border-rule tw:pb-3">
         <Text role="status" size="sm" c="dimmed">
           {list.count} of {rows.length} · {selection.count} selected
           {list.active && ` · ${categoryLabel}: ${list.active}`}
@@ -128,9 +127,9 @@ export function Collection(props: CollectionProps) {
       </Group>
       {list.visible.length ? (
         <Table withRowBorders={false} className={styles.table} layout="fixed" aria-label={label} tabularNums>
-          <Table.Thead className={styles.head}>
+          <Table.Thead className={`${styles.head} tw:text-caption tw:text-muted`}>
             <Table.Tr>
-              <Table.Th scope="col" className={styles.pick}>
+              <Table.Th scope="col" className="tw:w-target tw:px-0">
                 <VisuallyHidden>Select</VisuallyHidden>
               </Table.Th>
               <Table.Th scope="col" aria-sort={list.sort === "title" ? "ascending" : undefined}>
@@ -139,7 +138,7 @@ export function Collection(props: CollectionProps) {
               <Table.Th scope="col">{categoryLabel}</Table.Th>
               <Table.Th
                 scope="col"
-                className={styles.number}
+                className="tw:w-1/5 tw:text-end"
                 aria-sort={list.sort === "title" ? undefined : list.sort === "low" ? "ascending" : "descending"}
               >
                 {quantityLabel}
@@ -148,30 +147,42 @@ export function Collection(props: CollectionProps) {
           </Table.Thead>
           <Table.Tbody className={styles.body}>
             {list.visible.map((row) => (
-              <Table.Tr key={row.id} className={styles.row} data-selected={selection.selected.has(row.id) || undefined}>
-                <Table.Td className={styles.pick}>
+              <Table.Tr
+                key={row.id}
+                className={`${styles.row} tw:hover:bg-surface`}
+                data-selected={selection.selected.has(row.id) || undefined}
+              >
+                <Table.Td className="tw:w-target tw:px-0">
                   <Checkbox
                     value={row.id}
                     checked={selection.selected.has(row.id)}
                     onChange={selection.toggle}
                     label={<VisuallyHidden>Select {row.title}</VisuallyHidden>}
-                    classNames={{ body: styles.hit }}
+                    classNames={{ body: "tw:w-target tw:justify-center", label: "tw:p-0" }}
                   />
                 </Table.Td>
                 <Table.Th scope="row">
-                  <Anchor component="button" type="button" className={styles.name} value={row.id} onClick={list.show}>
+                  <Anchor
+                    component="button"
+                    type="button"
+                    className="tw:inline-flex tw:min-h-target tw:min-w-target tw:max-w-full tw:items-center tw:gap-2 tw:text-start tw:wrap-anywhere tw:font-semibold tw:text-ink"
+                    value={row.id}
+                    onClick={list.show}
+                  >
                     <span>{row.title}</span>
                     <IconChevronRight size={16} className="tw:shrink-0 tw:text-muted" aria-hidden="true" />
                   </Anchor>
                 </Table.Th>
                 <Table.Td>
-                  <span className={styles.context} aria-hidden="true">
+                  <span className={`${styles.context} tw:hidden tw:text-muted`} aria-hidden="true">
                     {categoryLabel}:{" "}
                   </span>
-                  <span className={styles.category}>{row.category}</span>
+                  <span className="tw:inline-block tw:max-w-full tw:rounded-control tw:bg-tint tw:px-2 tw:py-1 tw:text-caption tw:font-semibold tw:text-accent">
+                    {row.category}
+                  </span>
                 </Table.Td>
-                <Table.Td className={styles.number}>
-                  <span className={styles.context} aria-hidden="true">
+                <Table.Td className="tw:w-1/5 tw:text-end">
+                  <span className={`${styles.context} tw:hidden tw:text-muted`} aria-hidden="true">
                     {quantityLabel}:{" "}
                   </span>
                   {row.quantity}

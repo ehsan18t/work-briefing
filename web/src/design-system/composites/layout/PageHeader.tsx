@@ -1,6 +1,5 @@
 import { Text, Title } from "@mantine/core";
 import type { ReactNode } from "react";
-import styles from "./Layout.module.css";
 
 export function PageHeader({
   title,
@@ -12,16 +11,16 @@ export function PageHeader({
   actions: ReactNode;
 }) {
   return (
-    <header className={styles.header}>
+    <header className="tw:mb-4 tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
       <div>
-        <Title order={2} className={styles.heading}>
+        <Title order={2} className="tw:text-heading tw:font-heading tw:tracking-heading">
           {title}
         </Title>
-        <Text mt={4} size="sm" c="dimmed">
+        <Text size="sm" className="tw:mt-1 tw:text-muted">
           {description}
         </Text>
       </div>
-      {actions && <div className={styles.actions}>{actions}</div>}
+      {actions && <div className="tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:gap-2">{actions}</div>}
     </header>
   );
 }
