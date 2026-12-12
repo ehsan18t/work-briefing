@@ -474,13 +474,20 @@ def _group_reply(conn: sqlite3.Connection, names: Names, row: sqlite3.Row, ask: 
             if when == start or (not mine and ("@me" in text or "?" in text or _REQUEST_RE.search(text))):
                 ambiguous = True
         elif candidate is None or when < candidate[0]:
-            candidate = (when, mine, text)
+            candidate = (when, mine, text, other["thread_id"])
         elif when == candidate[0]:
-            candidate = (when, False, "")
+            candidate = (when, False, "", None)
     if ambiguous or not candidate or not candidate[1]:
         return False
-    return bool(re.fullmatch(r"(?:ok(?:ay)?|got it|acknowledged|noted|will do|done|on it)[.!]*",
-                             candidate[2].strip(), re.IGNORECASE))
+    _, _, text, thread = candidate
+    if not re.fullmatch(r"(?:ok(?:ay)?|got it|acknowledged|noted|will do|done|on it)[.!]*", text.strip(), re.IGNORECASE):
+        return False
+    # A second message in the candidate's thread ties it to a different exchange,
+    # even if that exchange began before the session window or the group was renamed.
+    return not thread or conn.execute(
+        "SELECT 1 FROM raw_items WHERE source_type = 'chat' AND thread_id = ? "
+        "AND source_key GLOB ? LIMIT 1 OFFSET 1", (thread, prefix + "?*"),
+    ).fetchone() is None
 
 
 def unanswered(db: WorkspaceDB, names: Names, sources: list[str]) -> tuple[str, str, str]:
@@ -494,10 +501,13 @@ def unanswered(db: WorkspaceDB, names: Names, sources: list[str]) -> tuple[str, 
         for row in rows:
             p = json.loads(row["payload_json"])
             who, text = names.sender(p.get("sender") or ""), names.text(p.get("text") or "")
-            direct = "DIRECT_MESSAGE" in (row["container"] or "")
+            container = row["container"] or ""
+            direct = container.endswith("(DIRECT_MESSAGE)") or (
+                container.startswith("DIRECT_MESSAGE:") and not container.endswith(("(GROUP_CHAT)", "(SPACE)"))
+            )
             if who == "me" or not (direct or "@me" in text):
                 continue
-            if not direct and is_unthreaded(row["container"] or ""):
+            if not direct and is_unthreaded(container) and not container.endswith("(SPACE)"):
                 answered = _group_reply(conn, names, row, p)
             else:
                 column = "container" if direct else "thread_id"

@@ -36,6 +36,21 @@ class GroupMentionReplies(Base):
         self.message(3)
         self.assert_waiting(key, False)
 
+    def test_ack_in_another_existing_thread_is_not_standalone(self):
+        self.message(1, "The team lunch is at noon.", "Ben", thread="lunch")
+        key = self.mention(2, thread="report")
+        self.message(3, "Got it!", thread="lunch")
+        self.assert_waiting(key)
+        self.message(4, "Sending the report now", thread="report")
+        self.assert_waiting(key, False)
+
+    def test_group_label_with_dm_text_still_requires_a_direct_mention_and_matching_reply(self):
+        label = "DIRECT_MESSAGE archive (GROUP_CHAT)"
+        self.assert_waiting(self.message(1, "Please send the report today", "Ana", container=label), False)
+        key = self.mention(container=label, space="B")
+        self.message(2, "Lunch is at noon.", container=label, space="B")
+        self.assert_waiting(key)
+
     def test_ambiguous_or_unrelated_turns_do_not_count(self):
         for n, turn in enumerate((
             {"sender": "S. Doe Jr"}, {"text": "Got it, lunch at noon"}, {"text": "Done?"},
