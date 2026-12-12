@@ -131,7 +131,7 @@ def cmd_provision(p: Platform, args: argparse.Namespace) -> None:
 
 
 def _import_clashes(dst: sqlite3.Connection, src: sqlite3.Connection) -> list[str]:
-    """IDs present in both databases that refer to different tasks or notes."""
+    """IDs present in both databases that refer to different tasks, notes or patch records."""
     clashes: list[str] = []
     dst_tasks = {
         r[0]: (r[1], r[2], r[3])
@@ -149,6 +149,12 @@ def _import_clashes(dst: sqlite3.Connection, src: sqlite3.Connection) -> list[st
         existing = dst_notes.get(nid)
         if existing is not None and existing != (kind, first_seen, title):
             clashes.append(f"notes {nid}: remote={existing[2]!r}, local={title!r}")
+    # Probe by primary key rather than holding the entire patch history in memory.
+    patches = "SELECT id, batch_id, applied_at, backup_path, patch_yaml, summary_json FROM patch_logs"
+    for patch in src.execute(patches):
+        existing = dst.execute(patches + " WHERE id = ?", (patch[0],)).fetchone()
+        if existing is not None and tuple(existing) != tuple(patch):
+            clashes.append(f"patch_logs {patch[0]}")
     return clashes
 
 
