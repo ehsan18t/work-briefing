@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from connectors.github import pr_aliases
 from core import jira_identity, localtime
 from core.about import About, clear_title
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
@@ -192,24 +193,30 @@ def _project(title: str, config: dict[str, Any], repo: str = "") -> str:
     return "General"
 
 
+def _synced_repos(config: dict[str, Any]) -> set[str]:
+    github = config.get("github") or {}
+    repos = (github.get("repos") or []) if github.get("enabled", False) else []
+    return {str(r.get("repo", "") if isinstance(r, dict) else r).strip().lower() for r in repos}
+
+
 def _mail_reviews(
     mails: list[dict[str, Any]], config: dict[str, Any]
 ) -> tuple[dict[str, Wanted], dict[str, str]]:
     """Reviews requested in repositories that are not synced, from GitHub's notification emails."""
-    github = config.get("github") or {}
-    repos = (github.get("repos") or []) if github.get("enabled", False) else []
-    synced = {str(r.get("repo", "") if isinstance(r, dict) else r).strip().lower() for r in repos}
+    synced = _synced_repos(config)
     wanted: dict[str, Wanted] = {}
     closed: dict[str, str] = {}
+    aliases: dict[str, str] = {}
     for row in sorted(mails, key=lambda r: r["item_timestamp"]):
         sender, body = row["payload"].get("from") or "", (row["payload"].get("body") or "").strip()
         if not _MAIL_SENDER_RE.search(sender):
             continue
         if m := _REQUEST_RE.match(body):
             login, repo, number, title = m.groups()
-            source_id = f"review:{repo}#{number}"
             if repo.lower() in synced:
                 continue
+            key = f"review:{repo}#{number}"
+            source_id = aliases.setdefault(key.lower(), key)
             title = title.strip().removesuffix(".")
             author = sender.split("<")[0].strip().strip('"') or login
             wanted[source_id] = Wanted(
@@ -220,9 +227,10 @@ def _mail_reviews(
             )
             closed.pop(source_id, None)
         elif (m := _STATE_RE.match(body)) and (url := _PR_URL_RE.search(body)) and url.group(2) == m.group(2):
-            source_id = f"review:{url.group(1)}#{url.group(2)}"
             if url.group(1).lower() in synced:
                 continue
+            key = f"review:{url.group(1)}#{url.group(2)}"
+            source_id = aliases.setdefault(key.lower(), key)
             closed.pop(source_id, None)
             if m.group(1) != "Reopened":
                 closed[source_id] = m.group(1).lower()
@@ -275,13 +283,16 @@ def sync_structured(
     """`fresh`: sources read completely in this run. Others neither open nor close anything."""
     now = now or datetime.now(timezone.utc)
     prs = db.get_raw_items("github")
+    raw_aliases = pr_aliases(r["source_key"] for r in prs)
+    ambiguous = {key.removeprefix("github:") for key, alias in raw_aliases.items() if alias is None}
+    prs = [r for r in prs if r["source_key"].removeprefix("github:").lower() not in ambiguous]
     # A partial sync can write a raw row without reconciling tasks. If the next
     # read is unknown, also honor the last failure the user actually saw.
-    unknown = {r["source_key"]: r["payload"] for r in prs
+    unknown = {r["source_key"].lower(): r["payload"] for r in prs
                if r["payload"].get("ci_unavailable") and not r["payload"].get("ci_failing")}
     if unknown:
         for task in db.get_tasks("source_id LIKE 'github:%' AND status NOT IN ('completed', 'cancelled')"):
-            sid = task["source_id"]
+            sid = task["source_id"].lower()
             if sid in unknown and {"CI failing", _CI_STALE}.intersection(task["facts"].get("flags") or []):
                 unknown[sid]["ci_failing"] = True
 
@@ -299,6 +310,10 @@ def sync_structured(
     # Without a fresh Jira read the ticket's line cannot show the PR's problems.
     tickets = {w.refs[0] for w in jira_w.values()} if "jira" in fresh else set()
     mail_w, mail_c = _mail_reviews(db.get_raw_items("gmail"), config)
+    # A fresh read of a different repo cannot override mail with a retired repo's cached PR.
+    if "github" in config:
+        synced = _synced_repos(config)
+        prs = [r for r in prs if r["payload"]["repo"].lower() in synced]
     for name, (w, c) in (
         ("gmail", (mail_w, mail_c)),
         ("jira", (jira_w, jira_c)),
@@ -315,9 +330,18 @@ def sync_structured(
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = {t["source_id"]: t for t in db.get_tasks("source_id IS NOT NULL")}
+        aliases = pr_aliases(key for key in rows if key.startswith(("review:", "github:")))
+        for ref in ambiguous:
+            aliases[f"review:{ref}"] = aliases[f"github:{ref}"] = None
+        for key, alias in aliases.items():
+            if alias is None:
+                print(f"       [github] Skipping ambiguous aliases for {key}; manual repair required.")
         if "jira" in fresh:
             _legacy_tasks(conn, about.issues, rows, log)
         for sid, w in wanted.items():
+            sid = aliases.get(sid.lower(), sid)
+            if sid is None:
+                continue
             facts = {**w.facts, "token": w.token}
             row = rows.get(sid)
             if row is None:
@@ -372,6 +396,9 @@ def sync_structured(
                 )
                 log.append(f"{row['id']} reopened: {w.title}")
         for sid, reason in closed.items():
+            sid = aliases.get(sid.lower(), sid)
+            if sid is None:
+                continue
             row = rows.get(sid)
             if row and row["status"] not in CLOSED_STATUSES:
                 conn.execute(
@@ -380,7 +407,7 @@ def sync_structured(
                 )
                 log.append(f"{row['id']} closed ({reason}): {row['title']}")
         finished = {s.removeprefix("review:").lower() for s in mail_c} if "gmail" in fresh else set()
-        _close_asks(conn, db, log, stamp, fresh, finished, about.issues)
+        _close_asks(conn, db, log, stamp, fresh, finished - ambiguous, about.issues, prs)
         if log:
             db.log_undo_point(conn, "sync", backup, {"changes": len(log)})
     if not log:
@@ -422,16 +449,16 @@ def _legacy_tasks(conn: Any, issues: jira_identity.Issues, tasks: dict[str, dict
 
 
 def _close_asks(conn: Any, db: WorkspaceDB, log: list[str], stamp: str, fresh: set[str], finished: set[str],
-                issues: jira_identity.Issues) -> None:
+                issues: jira_identity.Issues, raw_prs: list[dict[str, Any]]) -> None:
     """Reviews and QA asked for in messages, once every PR or issue they name is finished."""
     prs = {
         f"{r['payload']['repo']}#{r['payload']['number']}".lower(): r["payload"]
-        for r in db.get_raw_items("github")
+        for r in raw_prs
     } if "github" in fresh else {}
     for t in db.get_tasks("source_id IS NULL AND COALESCE(scope, 'work') != 'personal' AND status NOT IN ('completed', 'cancelled')"):
         refs = set(t["refs"]) or find_refs(t["title"])
         if t["kind"] == "review":
-            refs = {r for r in refs if "#" in r}
+            refs = {r.lower() for r in refs if "#" in r}
             done = [
                 r in finished or r in prs and (prs[r]["live_state"] in ("MERGED", "CLOSED") or prs[r]["my_review"] == "APPROVED")
                 for r in refs

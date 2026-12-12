@@ -121,6 +121,7 @@ class ConnectorTransportTests(unittest.TestCase):
     def test_github_exhaustion_keeps_completed_page_but_marks_sync_incomplete(self, save, pacer):
         config = {"github": {"enabled": True, "token_env": "FIXTURE_GITHUB_TOKEN", "repos": ["org/repo"]}}
         db = Mock()
+        db.get_existing_source_keys.return_value = set()
         db.get_raw_item_payload.return_value = None
         db.upsert_raw_item.return_value = "inserted"
         self.gh.side_effect = [reply([{"number": n} for n in range(1, 101)])] + [TimeoutError() for _ in range(5)]
