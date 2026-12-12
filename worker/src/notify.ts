@@ -314,13 +314,15 @@ async function processMeetingReminders(
       const liveMeet = verified.payload.meet_link || meetLink;
       const liveCal = verified.payload.link || calLink;
       const isFirst = offset === firstOffset;
-      const startLabel = formatLocalTime(start, tz);
+      const startLabel = formatLocalTime(verified.live ? verified.payload.start : start, tz);
       const lines: string[] = [
         isFirst
           ? `<b>Meeting in ${offset} min:</b> ${escHtml(liveTitle)}`
           : `<b>Starting in ${offset} min:</b> ${escHtml(liveTitle)}`,
         `<i>${escHtml(startLabel)}</i>`,
       ];
+
+      if (!verified.live) lines.unshift("<b>Cached calendar time, not verified</b>");
 
       if (isFirst && cfg.meeting_context_on_first && budgetLeft(budget) >= 4) {
         const cleanQuery = liveTitle
