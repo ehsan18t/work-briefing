@@ -45,7 +45,7 @@ Work Briefing can run in two modes:
 * **Meeting Alerts That Never Miss:** Checked every minute via Cloudflare Cron. Fires configurable reminders (default: **10 minutes** and **1 minute** before start), even during quiet hours or outside work hours, with relevant open tasks and promises attached to the first alert.
 * **Zero False Positives on Reschedules:** Syncs Google Calendar live every 5 minutes directly from the Worker and re-verifies each meeting live right before an alert fires. Rescheduled, cancelled, or newly added meetings trigger an instant Telegram update instead of a stale reminder.
 * **Daily Digests and Custom Reminders (`R-xxx`):** Configurable morning digest, midday urgent/overdue nudge, end-of-day check-in (with one-tap rollover to tomorrow), and one-off or recurring timed reminders with snooze buttons.
-* **On-Demand Text and Voice Note Capture (`/ai`):** Use `/ai <message>` for one-shot natural-language commands, or send `/ai` alone to arm a 5-minute window for a voice note or text message (powered by `gemini-3.5-flash-lite`, cancelable with `/cancel`). Plain messages never spend Gemini quota.
+* **Telegram AI capture:** By default, plain text, voice notes, and photos go to Gemini Flash Lite and can use quota. Turn this off in **Settings → Telegram AI & Money alerts → Auto-parse plain Telegram messages**. With either setting, use `/ai <message>` or `/smart <message>` for one request, or send the command alone for a five-minute window for your next message. `/cancel` clears only that window, not Auto-AI.
 
 ### MCP Server for AI Assistants
 * Exposes **26 MCP tools** at `https://<your-worker>/mcp` authenticated with a per-user `Authorization: Bearer <key>` header. Works with any MCP client that supports custom HTTP headers.
