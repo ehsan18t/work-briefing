@@ -116,7 +116,7 @@ test("a failed delivery releases only its own occurrence for retry", async (t) =
   await f.tick();
   assert.equal(f.sent.length, 2);
   assert.equal((await getReminder(f.db, r.id)).sent_at, tickAt);
-  assert.deepEqual(f.errors, [["reminder send failed", "temporary"]]);
+  assert.deepEqual(f.errors, [["reminder send failed", { disposition: "retry", status: 503 }]]);
 });
 
 test("an older failed send cannot release a rescheduled occurrence claimed in the same tick", async (t) => {
@@ -132,7 +132,7 @@ test("an older failed send cannot release a rescheduled occurrence claimed in th
   assert.equal(f.sent.length, 2);
   assert.equal((await getReminder(f.db, r.id)).sent_at, tickAt);
   assert.equal((await getReminder(f.db, r.id)).remind_at, tickAt);
-  assert.deepEqual(f.errors, [["reminder send failed", "temporary"]]);
+  assert.deepEqual(f.errors, [["reminder send failed", { disposition: "superseded", status: 503 }]]);
 });
 
 test("only a still-sent recurring occurrence advances on the next cycle", async (t) => {
