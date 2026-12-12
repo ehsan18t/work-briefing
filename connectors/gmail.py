@@ -49,15 +49,16 @@ def _extract_headers(headers: list[dict[str, str]]) -> dict[str, str]:
     return out
 
 
-def _html_to_clean_text(html: str) -> str:
+def _html_to_clean_text(html: str, *, is_forward: bool = False) -> str:
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "head", "noscript"]):
         tag.decompose()
-    fallback = soup.get_text(separator="\n")
+    fallback = soup.get_text(separator="\n").strip()
+    if is_forward:
+        return fallback
     for quoted in soup.select("div.gmail_quote, div.gmail_extra, blockquote"):
         quoted.decompose()
-    cleaned = soup.get_text(separator="\n").strip()
-    return cleaned if cleaned else fallback.strip()
+    return soup.get_text(separator="\n").strip() or fallback
 
 
 def _strip_quoted_replies(text: str, *, is_forward: bool = False) -> str:
@@ -73,10 +74,8 @@ def _strip_quoted_replies(text: str, *, is_forward: bool = False) -> str:
                 # Require real prose before stripping; ignore divider lines like "________" or bare "FYI".
                 if len(re.sub(r"[^A-Za-z0-9]+", "", prefix)) >= 20:
                     candidate = prefix
-    non_quoted = [
-        line for line in candidate.splitlines() if not line.lstrip().startswith(">")
-    ]
-    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(non_quoted)).strip()
+        candidate = "\n".join(line for line in candidate.splitlines() if not line.lstrip().startswith(">"))
+    cleaned = re.sub(r"\n{3,}", "\n\n", candidate).strip()
     return cleaned if cleaned else text
 
 
@@ -98,7 +97,7 @@ def _extract_body(payload: dict[str, Any], *, is_forward: bool = False) -> str:
     if plain_parts:
         raw_text = "\n".join(plain_parts)
     elif html_parts:
-        raw_text = "\n".join(_html_to_clean_text(h) for h in html_parts)
+        raw_text = "\n".join(_html_to_clean_text(h, is_forward=is_forward) for h in html_parts)
     else:
         return ""
     return _strip_quoted_replies(raw_text, is_forward=is_forward)
