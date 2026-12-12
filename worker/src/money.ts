@@ -1372,6 +1372,9 @@ export async function editTransaction(
 
   // Guard linked payment/IOU amount edits so domain ledgers cannot silently desync
   if (amountChanged && amountMinor !== num(existing.amount_minor)) {
+    if (existing.bill_id) {
+      throw new HttpError(422, "linked_edit", "Bill payment amounts cannot be changed by editing a transaction.");
+    }
     if (existing.planned_expense_id || existing.iou_id || existing.split_group_id) {
       throw new HttpError(
         422,
