@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from http.client import IncompleteRead
 from typing import Any, Callable
 
 from google.auth.exceptions import TransportError
@@ -125,6 +126,22 @@ def _quota_403(exc: HttpError) -> bool:
     return any(hint in text for hint in (
         "ratelimitexceeded", "rate limit exceeded", "quota exceeded", "resource has been exhausted",
     ))
+
+
+def temporary_read_failure(exc: BaseException) -> bool:
+    """Only retry interrupted urllib reads, not incidental context or error text."""
+    seen: set[int] = set()
+    while isinstance(exc, urllib.error.URLError):
+        if isinstance(exc, urllib.error.HTTPError) or id(exc) in seen:
+            return False
+        seen.add(id(exc))
+        cause = exc.reason if isinstance(exc.reason, BaseException) else exc.__cause__
+        if cause is None:
+            return False
+        exc = cause
+    if isinstance(exc, socket.gaierror):
+        return exc.errno == socket.EAI_AGAIN
+    return isinstance(exc, (TimeoutError, ConnectionError, IncompleteRead))
 
 
 def _temporary_transport(exc: BaseException) -> bool:
