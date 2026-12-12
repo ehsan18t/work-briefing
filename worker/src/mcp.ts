@@ -713,6 +713,19 @@ async function handle(env: Env, user: User, raw: unknown): Promise<Record<string
   }
 }
 
+// A tool can fail after a sibling already finished. Keep that sibling's reply
+// instead of making the client retry the whole batch.
+async function handleBatchItem(env: Env, user: User, raw: unknown) {
+  try {
+    return await handle(env, user, raw);
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 401) throw err;
+    const id = (raw as Rpc | null)?.id;
+    if (id === undefined) return null;
+    return { jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error" } };
+  }
+}
+
 const MAX_MCP_BODY = 256_000;
 const MAX_MCP_BATCH = 20;
 
@@ -746,7 +759,7 @@ export async function handleMcp(req: Request, env: Env): Promise<Response> {
         400,
       );
     }
-    const out = (await Promise.all(msg.map((m) => handle(env, user, m)))).filter(Boolean);
+    const out = (await Promise.all(msg.map((m) => handleBatchItem(env, user, m)))).filter(Boolean);
     return out.length ? json(out) : new Response(null, { status: 202 });
   }
   const out = await handle(env, user, msg);
