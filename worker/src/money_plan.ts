@@ -2102,8 +2102,7 @@ export async function listSavingsGoals(
   const currentMonthlyTarget = targetRows[0]
     ? num(targetRows[0].savings_target_minor)
     : (settings.money?.default_monthly_savings_minor ?? 0);
-  const plannedPace = currentMonthlyTarget || settings.money?.default_monthly_savings_minor || 0;
-  return buildGoalsFromRows(goalRows, contribRows, names, curMonth, plannedPace);
+  return buildGoalsFromRows(goalRows, contribRows, names, curMonth, currentMonthlyTarget);
 }
 
 export async function saveSavingsGoal(

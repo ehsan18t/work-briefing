@@ -175,8 +175,7 @@ export async function getMoneySummary(
   const monthlyTarget = monthlyTargetRows[0]
     ? { target_minor: num(monthlyTargetRows[0].savings_target_minor), is_override: true }
     : { target_minor: settings.money?.default_monthly_savings_minor ?? 0, is_override: false };
-  const plannedPace = monthlyTarget.target_minor || settings.money?.default_monthly_savings_minor || 0;
-  const goals = buildGoalsFromRows(goalRows, goalContribRows, accountNames, month, plannedPace);
+  const goals = buildGoalsFromRows(goalRows, goalContribRows, accountNames, month, monthlyTarget.target_minor);
 
   const liquidIds = new Set(accounts.filter((a) => LIQUID_ACCOUNT_TYPES.has(a.type)).map((a) => a.id));
   const savingsAccIds = new Set(accounts.filter((a) => SAVINGS_ACCOUNT_TYPES.has(a.type)).map((a) => a.id));
