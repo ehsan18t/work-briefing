@@ -23,9 +23,12 @@ async function currentConnection(ws: Db, generation: number): Promise<boolean> {
   return Boolean(await ws.one(`SELECT 1 WHERE ${CONNECTED}`, [generation]));
 }
 
-async function commitCalendar(ws: Db, generation: number, statements: Stmt[]): Promise<boolean> {
+async function commitCalendar(ws: Db, generation: number, statements: Stmt[], guard?: Stmt): Promise<boolean> {
   try {
-    await ws.tx(statements, { sql: CONNECTED, args: [generation] });
+    await ws.tx(statements, {
+      sql: guard ? `${CONNECTED} AND (${guard.sql})` : CONNECTED,
+      args: [generation, ...(guard?.args ?? [])],
+    });
     return true;
   } catch (err) {
     if (err instanceof DbError && err.guard) return false;
@@ -326,6 +329,37 @@ function isImminentChange(change: CalendarChange, nowMs: number): boolean {
   );
 }
 
+// Only verification advances the cache before delivery. Store its intent, not a second copy
+// of the event. The current workspace row supplies the title and links at delivery time.
+const OUTBOX = "calendar-change:v1:";
+const MAX_PENDING = 64;
+type PendingChange = {
+  nonce: string;
+  generation: number;
+  recipient: string;
+  expires: number;
+  change: Exclude<CalendarChange, { kind: "new" }>;
+};
+
+function stillApplies(intent: PendingChange, payload: CalendarPayload): boolean {
+  if (payload.my_rsvp === "declined" || MARKER_EVENTS.has(payload.event_type)) return false;
+  return intent.change.kind === "cancelled"
+    ? payload.status === "cancelled"
+    : intent.change.kind === "rescheduled" &&
+        typeof intent.change.newStart === "string" &&
+        typeof payload.start === "string" &&
+        payload.status !== "cancelled" &&
+        normStamp(payload.start) === normStamp(intent.change.newStart);
+}
+
+function epochPrefix(sourceKey: string): string {
+  return sourceKey.match(/^calendar@[a-f0-9]{32}:/)?.[0] ?? "";
+}
+
+function discardChange(key: string, value: string): Stmt {
+  return { sql: "DELETE FROM meta WHERE key = ? AND value = ?", args: [key, value] };
+}
+
 export async function notifyCalendarChange(
   ws: Db,
   env: Env,
@@ -337,6 +371,7 @@ export async function notifyCalendarChange(
   generation: number,
   nowMs: number,
   budget?: SubrequestBudget,
+  pending?: { value: string; raw: string },
 ): Promise<void> {
   const tz = settings.user.timezone;
   const cfg = settings.notifications;
@@ -354,7 +389,31 @@ export async function notifyCalendarChange(
         : normStamp(change.start);
   const dedupKey = `calchange:${sourceKey}:${change.kind}:${stamp}`;
   spendBudget(budget, 1);
-  if (!(await claimCalendarAlert(ws, dedupKey, generation))) return;
+  const key = OUTBOX + sourceKey;
+  // A short lease, unlike a final receipt, can be reclaimed after a crash or failed release.
+  const lease = pending ? `${new Date(nowMs).toISOString()}|pending:${crypto.randomUUID()}` : "";
+  if (pending) {
+    const claimed = await ws.one(
+      `INSERT INTO notification_log(dedup_key,sent_at) SELECT ?, ? WHERE ${CONNECTED}
+         AND ${CALENDAR_PREFIX} = ?
+         AND EXISTS (SELECT 1 FROM meta WHERE key = ? AND value = ?)
+         AND EXISTS (SELECT 1 FROM raw_items WHERE source_key = ? AND source_type = 'calendar' AND payload_json = ?)
+       ON CONFLICT(dedup_key) DO UPDATE SET sent_at = excluded.sent_at
+         WHERE sent_at GLOB '*|pending:*' AND substr(sent_at, 1, 24) <= ? RETURNING dedup_key`,
+      [
+        dedupKey,
+        lease,
+        generation,
+        epochPrefix(sourceKey),
+        key,
+        pending.value,
+        sourceKey,
+        pending.raw,
+        new Date(nowMs - 5 * 60_000).toISOString(),
+      ],
+    );
+    if (!claimed) return;
+  } else if (!(await claimCalendarAlert(ws, dedupKey, generation))) return;
 
   const buttons: InlineButton[][] = [];
   const rowBtns: InlineButton[] = [];
@@ -384,12 +443,38 @@ export async function notifyCalendarChange(
     spendBudget(budget, 1);
     await sendTelegram(env, chatId, html, buttons);
   } catch (err) {
-    // Release dedup key only on transient Telegram failures so permanent 4xx errors never loop forever.
-    if (isTransientTelegramError(err)) {
-      spendBudget(budget, 1);
-      await releaseCalendarAlert(ws, dedupKey, generation);
+    if (!pending) {
+      if (isTransientTelegramError(err)) {
+        spendBudget(budget, 1);
+        await releaseCalendarAlert(ws, dedupKey, generation);
+      }
+      throw err;
     }
-    throw err;
+    const code = err instanceof HttpError ? (err.body?.telegram_error_code ?? err.body?.telegram_status) : null;
+    if (typeof code !== "number" || ![400, 401, 403, 404].includes(code)) {
+      spendBudget(budget, 1);
+      await ws.run(`DELETE FROM notification_log WHERE dedup_key = ? AND sent_at = ? AND ${CONNECTED}`, [
+        dedupKey,
+        lease,
+        generation,
+      ]);
+      return;
+    }
+  }
+  if (pending) {
+    spendBudget(budget, 1);
+    await commitCalendar(
+      ws,
+      generation,
+      [
+        {
+          sql: "UPDATE notification_log SET sent_at = ? WHERE dedup_key = ? AND sent_at = ?",
+          args: [now(), dedupKey, lease],
+        },
+        discardChange(key, pending.value),
+      ],
+      { sql: "EXISTS (SELECT 1 FROM notification_log WHERE dedup_key = ? AND sent_at = ?)", args: [dedupKey, lease] },
+    );
   }
 }
 
@@ -449,7 +534,7 @@ export async function syncCalendarLive(
 
   // Combine window rows + seeded container check in ONE Turso HTTP subrequest so quiet weeks never lose "new meeting" alerts.
   spendBudget(budget, 1);
-  const [existingRows = [], allContainers = [], connected = []] = await ws.many([
+  const [existingRows = [], allContainers = [], connected = [], outbox = []] = await ws.many([
     {
       sql: `SELECT source_key, container, payload_json FROM raw_items
             WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR} AND item_timestamp >= ? AND item_timestamp <= ?
@@ -458,6 +543,11 @@ export async function syncCalendarLive(
     },
     { sql: `SELECT DISTINCT container FROM raw_items WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR}` },
     { sql: `SELECT ${CALENDAR_PREFIX} AS prefix WHERE ${CONNECTED}`, args: [generation] },
+    {
+      sql: `SELECT m.key, m.value, r.payload_json, r.container FROM meta m
+            LEFT JOIN raw_items r ON r.source_key = substr(m.key, ${OUTBOX.length + 1}) AND r.source_type = 'calendar'
+            WHERE m.key GLOB '${OUTBOX}*' ORDER BY m.rowid LIMIT ${MAX_PENDING}`,
+    },
   ]);
   if (!connected.length) return;
   const prefix = str(connected[0]?.prefix);
@@ -474,6 +564,8 @@ export async function syncCalendarLive(
 
   const calIds = (settings.calendar.calendar_ids.length ? settings.calendar.calendar_ids : ["primary"]).slice(0, 4);
   const upsertsByKey = new Map<string, Stmt>();
+  const retryKeys = new Set(outbox.map((row) => str(row.key).slice(OUTBOX.length)));
+  const observed = new Map<string, CalendarPayload>();
   const pendingAlerts: { sourceKey: string; payload: CalendarPayload; change: CalendarChange }[] = [];
   let vanishedChecked = 0; // Global per-user cap across all calendars to stay within Workers 50-subrequest budget.
 
@@ -518,6 +610,7 @@ export async function syncCalendarLive(
         if (String(event.status || "") === "cancelled" && !prev && !event.summary) continue;
 
         const payload = buildCalendarPayload(event, userEmail, prev);
+        if (retryKeys.has(sourceKey)) observed.set(sourceKey, payload);
         const prevStartMs = prev?.start && prev.start.length > 10 ? parseIso(prev.start) : Number.NaN;
         const nextStartMs = payload.start.length > 10 ? parseIso(payload.start) : Number.NaN;
         const startChanged =
@@ -580,6 +673,7 @@ export async function syncCalendarLive(
         } else {
           continue;
         }
+        if (retryKeys.has(sourceKey)) observed.set(sourceKey, fresh);
         upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz));
         if (canAlert) {
           const diff = diffCalendarEvent(prev, fresh, nowMs, true);
@@ -654,7 +748,45 @@ export async function syncCalendarLive(
   for (const [k, stmt] of upsertsByKey.entries()) {
     if (!deferredKeys.has(k)) toCommit.push(stmt);
   }
-  if (toCommit.length) {
+  const recipient = outbox.length ? await sha256(chatId) : "";
+  for (const row of outbox) {
+    const key = str(row.key);
+    const sourceKey = key.slice(OUTBOX.length);
+    const value = str(row.value);
+    const raw = str(row.payload_json);
+    let intent: PendingChange;
+    let payload: CalendarPayload;
+    try {
+      intent = JSON.parse(value);
+      payload = JSON.parse(raw);
+    } catch {
+      toCommit.push(discardChange(key, value));
+      continue;
+    }
+    const latest = observed.get(sourceKey) ?? payload;
+    if (
+      !canAlert ||
+      !intent?.change ||
+      !Number.isFinite(intent.expires) ||
+      !payload ||
+      intent.generation !== generation ||
+      intent.recipient !== recipient ||
+      epochPrefix(sourceKey) !== prefix ||
+      !calIds.includes(str(row.container)) ||
+      intent.expires <= nowMs ||
+      !stillApplies(intent, payload) ||
+      !stillApplies(intent, latest)
+    ) {
+      toCommit.push(discardChange(key, value));
+      continue;
+    }
+    if (budgetLeft(budget) < 3 + Number(toCommit.length > 0)) continue;
+    await notifyCalendarChange(ws, env, chatId, settings, sourceKey, latest, intent.change, generation, nowMs, budget, {
+      value,
+      raw,
+    }).catch(() => undefined);
+  }
+  if (toCommit.length && budgetLeft(budget) >= 1) {
     spendBudget(budget, 1);
     await commitCalendar(ws, generation, toCommit);
   }
@@ -763,14 +895,46 @@ export async function verifyCalendarEventLive(
   if (fresh.status !== cached.status || moved || fresh.my_rsvp !== cached.my_rsvp || fresh.title !== cached.title) {
     spendBudget(budget, 1);
     const stmt = upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz);
-    if (!(await commitCalendar(ws, generation, [stmt]).catch(() => false))) return stale;
-    if (canAlert && budgetLeft(budget) >= 3) {
-      const diff = diffCalendarEvent(cached, fresh, nowMs, true);
-      if (diff) {
-        await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, generation, nowMs, budget).catch(
-          () => undefined,
-        );
-      }
+    const detected = canAlert ? diffCalendarEvent(cached, fresh, nowMs, true) : null;
+    const diff = detected?.kind === "new" ? null : detected;
+    const changes = [stmt];
+    const key = OUTBOX + sourceKey;
+    let value = "";
+    if (diff) {
+      const last =
+        diff.kind === "rescheduled"
+          ? Math.max(parseIso(diff.oldStart), parseIso(diff.newStart))
+          : parseIso(diff.oldStart);
+      value = JSON.stringify({
+        nonce: crypto.randomUUID(),
+        generation,
+        recipient: await sha256(chatId),
+        expires: Math.min(nowMs + 86_400_000, last + 10 * 60_000),
+        change: diff,
+      } satisfies PendingChange);
+      changes.push({ sql: "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", args: [key, value] });
+    }
+    // A late verification must not replace a newer move or its pending notification.
+    const guard = {
+      sql: `${CALENDAR_PREFIX} = ? AND EXISTS (SELECT 1 FROM raw_items WHERE source_type = 'calendar'
+            AND source_key = ? AND json_extract(payload_json,'$.start') IS ? AND json_extract(payload_json,'$.status') IS ?
+            AND json_extract(payload_json,'$.my_rsvp') IS ?)
+            ${diff ? `AND (SELECT count(*) FROM meta WHERE key GLOB '${OUTBOX}*' AND key <> ?) < ${MAX_PENDING}` : ""}`,
+      args: [
+        epochPrefix(sourceKey),
+        sourceKey,
+        cached.start ?? null,
+        cached.status ?? null,
+        cached.my_rsvp ?? null,
+        ...(diff ? [key] : []),
+      ],
+    };
+    if (!(await commitCalendar(ws, generation, changes, guard).catch(() => false))) return stale;
+    if (diff && budgetLeft(budget) >= 3) {
+      await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, generation, nowMs, budget, {
+        value,
+        raw: JSON.stringify(fresh),
+      }).catch(() => undefined);
     }
     return {
       stillValid: fresh.status !== "cancelled" && fresh.my_rsvp !== "declined" && !moved,
