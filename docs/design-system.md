@@ -12,7 +12,20 @@ Choose System, Light or Dark. Only the playground preference is stored, under
 frame, so a 390 px dialog or dropdown sees the right viewport rather than merely a narrow parent.
 Large frames scroll inside the preview. Open separately for a toolbar-free view, for example
 `/playground.html?preview&state=error`. Resize that window to review continuous transitions.
-Choosing another state or entering/leaving frame mode starts a new local draft.
+Choosing another example or state, or entering/leaving frame mode, starts a new local draft.
+
+| Example | What to try |
+| --- | --- |
+| Form | Edit the reference task, validate fields, submit and wait for local feedback. |
+| [Fields](ui-fields.md) | Search venues, edit multiple values, enter a budget, choose a day and a date range. |
+| [Actions](ui-interaction.md) | Change a weekly handoff, inspect progress, open presets, switch detail and preview. |
+| [Patterns](ui-collection.md) | Compare Sessions with Rooms, search, select across pages, inspect an item, add a row and confirm a reset. See [dialogs](ui-dialogs.md). |
+
+To open a specific starting point, use e.g. `/playground.html?example=patterns&state=error`.
+Example keys are `form`, `fields`, `actions`, `patterns`. States are `default`, `empty`, `long`,
+`error`, `loading`, `success`, `disabled` and `readonly`. Use Default to exercise real local changes;
+Loading holds the pending appearance for inspection. Use the controls themselves to examine
+focus, hover and press rather than toggling a simulated screenshot.
 
 In **Reference form**, clear the title, try saving, then enter a value. In Error choose a project:
 type “Sig”, use arrows and Enter, or tap Signal. An arbitrary search string is not a selection.
@@ -23,7 +36,7 @@ history or intentional persistence of inputs. Use invented data only, even in th
 
 Use Mantine directly. Register `theme` and `cssVariablesResolver` from
 `web/src/design-system/theme.ts` on a MantineProvider after importing
-`@mantine/core/styles.layer.css` and the shared `base.css`. See
+`@mantine/core/styles.layer.css`, `@mantine/dates/styles.layer.css` for dates and the shared `base.css`. See
 [`playground/main.tsx`](../web/src/playground/main.tsx) for the provider setup. Do not import
 the bootstrap into a feature. The development entry is the only consumer in this milestone.
 
@@ -57,3 +70,36 @@ Keep a single named component per TSX file; put handlers, state and effects in i
 Use existing Mantine APIs before adding wrappers. See [architecture and review checks](ui-checks.md)
 for the staged and CI rules and the hands-on review checklist. A static build cannot confirm
 keyboard behavior, touch, focus restoration, assistive technology output or motion.
+
+
+## Composing the examples
+
+- [PageHeader](../web/src/design-system/composites/layout/PageHeader.tsx) pairs a section title
+  and description with actions that wrap below them. Use a descriptive `title`, short `description`
+  and `actions` such as a named button. It renders an h2 under the page title; controls retain
+  their own native focus behavior. The gallery and both collection examples use this contract.
+- [FormSection](../web/src/design-system/composites/layout/FormSection.tsx) groups related fields
+  under a native fieldset, with a visible `legend` and programmatically associated `hint`. Pass
+  labeled controls as children. It uses a single column, never a separate focus trap.
+- [SampleCollection](../web/src/playground/patterns/SampleCollection.tsx) demonstrates how to
+  handle empty, unavailable, retry, loading and success around the same collection instance.
+  Empty and Error can recover: activate **Load examples** or **Retry**; focus moves to Add.
+  Disabled blocks edits and Read-only omits editing actions; filtering and inspection remain local.
+  Add validates the first invalid field before inserting a local row. Confirming Reset restores the
+  initial rows and clears filters, selection and paging. Cancel or Escape discards the open draft.
+- Adapt source records at the caller. [Sessions and rooms](../web/src/playground/patterns/constants/datasets.ts)
+  have different identifiers, names, grouping keys and quantities. Neither record shape belongs
+  in the design system. Use each named component’s module directly; no feature import, registry
+  of wrappers or additional request layer is required.
+
+## Handoff
+
+Review at 320, 390, 768 and 1440 CSS pixels, then resize an open editor and inspector around
+48em. Check the collection on either side of 38rem **of container width**. Try both schemes,
+System, 200% zoom and reduced motion. Confirm actual screen-reader names and table navigation,
+touch targets, date-range dismissal, the mobile filter sheet and keyboard focus after retry,
+clear, next/previous, cancel, save and reset. Verify that no full page scrolls horizontally;
+the intentionally wide fixed preview is independently scrollable.
+
+Do not start page assembly from these examples. The app shell, live queries, data mutations,
+boards and timelines remain out of scope. See [UI checks](ui-checks.md) before a migration.
