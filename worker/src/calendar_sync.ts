@@ -713,6 +713,8 @@ export async function verifyCalendarEventLive(
       const time = value as { date?: unknown; dateTime?: unknown } | null;
       if ((allDay ? time?.date : time?.dateTime) !== iso) return false;
       const format = allDay ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}/;
+      // parseIso assumes UTC for offsetless times, even when Calendar supplies a separate timeZone.
+      if (!allDay && !/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(iso)) return false;
       if (!format.test(iso) || !Number.isFinite(parseIso(iso))) return false;
       const day = iso.slice(0, 10);
       return new Date(day).toISOString().startsWith(day);

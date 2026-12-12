@@ -179,3 +179,35 @@ test("a moved start without an end still suppresses a reminder without replacing
   assert.deepEqual(f.claims(), []);
   assert.deepEqual(f.row(), f.original);
 });
+
+for (const boundary of ["start", "end", "both"]) {
+  test(`offsetless ${boundary} with a named zone cannot verify or replace the cached time`, async (t) => {
+    const f = fixture(t);
+    f.provider.response = () =>
+      Response.json({
+        ...event,
+        summary: "Unverified change",
+        start: boundary === "end" ? event.start : { dateTime: "2026-12-01T08:22:00", timeZone: "Asia/Dhaka" },
+        end: boundary === "start" ? event.end : { dateTime: "2026-12-01T08:42:00", timeZone: "Asia/Dhaka" },
+      });
+    await f.tick();
+    assert.equal(f.provider.reads, 1);
+    assert.equal(f.messages.length, 1);
+    assert.ok(f.messages[0]?.startsWith(`${warning}<b>Meeting in 10 min:</b> Plan &amp; review`));
+    assert.deepEqual(f.row(), f.original);
+  });
+}
+
+test("explicit numeric offsets verify the same instant", async (t) => {
+  const f = fixture(t);
+  f.provider.response = () =>
+    Response.json({
+      ...event,
+      summary: "Verified change",
+      start: { dateTime: "2026-12-01T14:22:00+06:00" },
+      end: { dateTime: "2026-12-01T14:42:00+06:00" },
+    });
+  await f.tick();
+  assert.match(f.messages[0] ?? "", /^<b>Meeting in 10 min:<\/b> Verified change/);
+  assert.notDeepEqual(f.row(), f.original);
+});
