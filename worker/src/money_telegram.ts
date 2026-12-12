@@ -604,9 +604,8 @@ export async function handleMoneyCallback(ws: Db, settings: Settings, data: stri
     const [, , id, expectedDue] = data.split(":");
     if (!id) return null;
     const res = await snoozeBill(ws, settings, id, 2, "telegram", expectedDue || undefined);
-    return res.already_handled
-      ? "Already handled"
-      : `Snoozed ${res.bill.name} (${res.bill.next_soft_due_date ? `soft -> ${res.bill.next_soft_due_date}` : `due -> ${res.bill.next_due_date}`})`;
+    if (res.already_handled) return "Already handled";
+    return `Snoozed ${res.bill.name} reminder until ${res.deferUntil ?? res.bill.next_soft_due_date} (due ${res.bill.next_due_date})`;
   }
   if (data.startsWith("bill:skip:")) {
     const [, , id, expectedDue] = data.split(":");
@@ -688,7 +687,7 @@ export async function processMoneyCronAlerts(
     const billsKey = `money:bills:${dedupDay}`;
     if (cfg.money_bill_alerts && !existingDedupKeys.has(billsKey)) {
       spendBudget(budget, 1);
-      const bills = await listBills(ws, settings);
+      const bills = await listBills(ws, settings, { digestOnly: true });
       const urgent = bills.filter((b) => b.urgency !== "ok");
       if (urgent.length > 0 && (await claim(billsKey))) {
         try {

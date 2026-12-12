@@ -148,21 +148,35 @@ export function billView(r: Row, accountNames: Map<string, string>, today: strin
   };
 }
 
+// Read the reminder alongside its bill, not via another digest subrequest.
+const snoozeColumn = "(SELECT value FROM money_meta WHERE key = 'bill-snooze:' || money_bills.id) AS snooze";
+
+function digestDeferred(row: Row, today: string): boolean {
+  const marker = str(row.snooze);
+  const until = marker.slice(0, 10);
+  return (
+    until > today &&
+    isValidIsoDate(until) &&
+    marker === `${until}:${row.revision}:${row.next_due_date}:${row.created_at}`
+  );
+}
+
 export async function listBills(
   ws: Db,
   settings: Settings,
-  opts?: { includeInactive?: boolean },
+  opts?: { includeInactive?: boolean; digestOnly?: boolean },
 ): Promise<MoneyBillView[]> {
   const [accRows = [], billRows = []] = await ws.many([
     { sql: "SELECT id, name FROM money_accounts" },
     {
-      sql: `SELECT * FROM money_bills ${opts?.includeInactive ? "" : "WHERE status IN ('active', 'trial', 'paused')"}
+      sql: `SELECT *${opts?.digestOnly ? `, ${snoozeColumn}` : ""} FROM money_bills ${opts?.includeInactive ? "" : "WHERE status IN ('active', 'trial', 'paused')"}
             ORDER BY CASE status WHEN 'active' THEN 1 WHEN 'trial' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END, next_due_date ASC`,
     },
   ]);
   const names = new Map(accRows.map((a) => [str(a.id), str(a.name)]));
   const today = todayInTz(settings.user.timezone || "UTC");
-  return billRows.map((r) => billView(r, names, today));
+  const rows = opts?.digestOnly ? billRows.filter((row) => !digestDeferred(row, today)) : billRows;
+  return rows.map((r) => billView(r, names, today));
 }
 
 // Pay, skip, snooze and edit must claim the same observed version of the bill schedule.
@@ -196,11 +210,21 @@ async function changeBill(
   update: Stmt,
   audit: Stmt,
   expectedDue?: string,
-  invalidateEstimates = false,
+  options?: { invalidateEstimates?: boolean; deferUntil?: string | undefined },
 ) {
   try {
     const writes = [update, audit];
-    if (invalidateEstimates) {
+    if (options?.deferUntil) {
+      // One marker per bill. Any later revision (edit, payment, skip, undo) supersedes it.
+      writes.push({
+        sql: "INSERT INTO money_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        args: [
+          `bill-snooze:${row.id}`,
+          `${options.deferUntil}:${num(row.revision) + 1}:${row.next_due_date}:${row.created_at}`,
+        ],
+      });
+    }
+    if (options?.invalidateEstimates) {
       // A manual change supersedes all older undo hints, even if the value later changes back.
       writes.push({
         sql: `DELETE FROM money_meta WHERE key IN (
@@ -474,7 +498,10 @@ export async function saveBill(
       },
       moneyAuditStatement("bill", idStr, actor, "update", `Updated bill ${name}`, at),
       undefined,
-      expectedMinor !== num(existing.expected_amount_minor) || amountKind !== str(existing.amount_kind),
+      {
+        invalidateEstimates:
+          expectedMinor !== num(existing.expected_amount_minor) || amountKind !== str(existing.amount_kind),
+      },
     );
     return billView(result.row, names, today);
   }
@@ -693,10 +720,7 @@ export async function payBill(
   };
 }
 
-/**
- * Snoozes a bill reminder by `days` (1..30) WITHOUT mutating the true hard deadline (`next_due_date`)
- * when today < next_due_date (preserving Safe-to-Spend & billing cycle integrity!).
- */
+/** Move only the soft reminder before the deadline; on or after it, defer only the digest. */
 export async function snoozeBill(
   ws: Db,
   settings: Settings,
@@ -704,11 +728,11 @@ export async function snoozeBill(
   days = 2,
   actor = "web",
   expectedDueDate?: string,
-): Promise<{ bill: MoneyBillView; already_handled?: boolean }> {
+): Promise<{ bill: MoneyBillView; already_handled?: boolean; deferUntil?: string }> {
   if (!Number.isInteger(days) || days < 1 || days > 30) {
     throw new HttpError(422, "invalid", "days must be a whole number between 1 and 30.");
   }
-  const row = await ws.one("SELECT * FROM money_bills WHERE id = ?", [id]);
+  const row = await ws.one(`SELECT *, ${snoozeColumn} FROM money_bills WHERE id = ?`, [id]);
   if (!row) throw new HttpError(404, "not_found", `Bill ${id} was not found.`);
   if (str(row.status) === "cancelled") {
     throw new HttpError(409, "cancelled", `Bill ${id} (${str(row.name)}) is cancelled.`);
@@ -716,30 +740,17 @@ export async function snoozeBill(
   const accounts = await listAccounts(ws, { includeArchived: true });
   const names = new Map(accounts.map((a) => [a.id, a.name]));
   const today = todayInTz(settings.user.timezone || "UTC");
-  if (expectedDueDate && str(row.next_due_date) !== expectedDueDate) {
+  if (expectedDueDate && (str(row.next_due_date) !== expectedDueDate || digestDeferred(row, today))) {
     return { bill: billView(row, names, today), already_handled: true };
   }
 
   const hardDue = str(row.next_due_date);
-  let nextDue = hardDue;
+  const deferUntil = today >= hardDue ? addCalendarDays(today, days) : undefined;
   let nextSoft = row.next_soft_due_date ? str(row.next_soft_due_date) : null;
-
-  if (today < hardDue) {
-    // Only snooze the soft deadline (clamped <= hardDue); never corrupt the hard deadline or month cycle!
+  if (!deferUntil) {
     const base = nextSoft && nextSoft >= today ? nextSoft : today;
-    const candidate = addCalendarDays(base, days);
-    nextSoft = candidate;
+    nextSoft = addCalendarDays(base, days);
     if (nextSoft > hardDue) nextSoft = hardDue;
-  } else {
-    // Already on/past hard deadline: clamp inside hardDue's month when still in that month so Safe-to-Spend & next cycle stay intact
-    let base = hardDue;
-    if (today > base) base = today;
-    nextDue = addCalendarDays(base, days);
-    if (monthOf(today) === monthOf(hardDue)) {
-      const monthEnd = clampDateForMonth(monthOf(hardDue), 31);
-      if (nextDue > monthEnd) nextDue = monthEnd;
-    }
-    if (nextSoft) nextSoft = nextDue;
   }
 
   const at = now();
@@ -747,13 +758,23 @@ export async function snoozeBill(
     ws,
     row,
     {
-      sql: "UPDATE money_bills SET next_due_date = ?, next_soft_due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
-      args: [nextDue, nextSoft, at, id],
+      sql: "UPDATE money_bills SET next_soft_due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+      args: [nextSoft, at, id],
     },
-    moneyAuditStatement("bill", id, actor, "snooze", `Snoozed ${str(row.name)} by ${days}d`, at),
+    moneyAuditStatement(
+      "bill",
+      id,
+      actor,
+      "snooze",
+      `Snoozed ${str(row.name)} reminder until ${deferUntil ?? nextSoft}`,
+      at,
+    ),
     expectedDueDate,
+    { deferUntil },
   );
-  return { bill: billView(result.row, names, today), ...(result.already_handled ? { already_handled: true } : {}) };
+  const bill = billView(result.row, names, today);
+  if (result.already_handled) return { bill, already_handled: true };
+  return deferUntil ? { bill, deferUntil } : { bill };
 }
 
 // ---- Flexible Planned Expenses (Date TBD, EMIs, Optional Personal Task/Reminder Link) ----
