@@ -141,19 +141,21 @@ export async function saveConnection(
 }
 
 export async function disconnect(env: Env, ws: Db, user: User): Promise<void> {
-  const row = await ws.one("SELECT refresh_token_enc FROM google_connection WHERE id = 1");
-  const enc = str(row?.refresh_token_enc);
+  const row = await ws.one("SELECT refresh_token_enc, generation FROM google_connection WHERE id = 1");
+  if (!row) return;
+  const enc = str(row.refresh_token_enc);
   if (enc) {
     try {
       const token = await open(env.APP_KEY, `google:${user.id}`, enc);
       await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: "POST" });
     } catch {
-      // Revocation is best effort; the stored token is removed either way.
+      // Revocation is best effort; still disconnect this generation locally.
     }
   }
-  // A new generation makes the broker refuse old runs and their late writes fail.
+  // Invalidate old runs without clearing a newer connection saved during revocation.
   await ws.run(
-    "UPDATE google_connection SET refresh_token_enc = NULL, scopes = '', generation = generation + 1, status = 'disconnected' WHERE id = 1",
+    "UPDATE google_connection SET refresh_token_enc = NULL, scopes = '', generation = generation + 1, status = 'disconnected' WHERE id = 1 AND generation = ?",
+    [num(row.generation)],
   );
 }
 
