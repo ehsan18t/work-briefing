@@ -20,13 +20,12 @@ import { type Capture, markCaptureSent } from "./money_capture.ts";
 import { moneyDb } from "./money_currency.ts";
 import { checkAffordability, getCashflowForecast, getMoneySummary, postLogSummary } from "./money_guard.ts";
 import {
-  cancelPlannedExpense,
+  applyMonthClose,
   completePlannedExpense,
   contributeToSavingsGoal,
   listBills,
   payBill,
   recordIou,
-  rolloverPlannedExpenses,
   saveBill,
   savePlannedExpense,
   saveSavingsGoal,
@@ -584,6 +583,9 @@ export async function executeMoneyIntent(
   }
 }
 
+// All fields are ASCII, so the Telegram byte cap is also a character cap.
+const MONTH_CLOSE = /^pe:(roll|drop):(PE-\d+):([1-9]\d*):(planned|partial):(\d{4}-\d{2}):(\d{4}-\d{2})$/;
+
 /** Handles money-specific Telegram inline button callbacks (`tx:undo:`, `bill:*:`, `pe:*:`) with cycle replay protection. */
 export async function handleMoneyCallback(ws: Db, settings: Settings, data: string): Promise<string | null> {
   ws = moneyDb(ws, settings, true);
@@ -618,18 +620,32 @@ export async function handleMoneyCallback(ws: Db, settings: Settings, data: stri
     );
     return res.already_handled ? "Already handled" : `Skipped ${res.bill.name} -> next due ${res.bill.next_due_date}`;
   }
-  if (data.startsWith("pe:roll:")) {
-    const id = data.slice("pe:roll:".length);
-    const res = await rolloverPlannedExpenses(ws, settings, { ids: [id] }, "telegram");
-    return res.moved.length ? `Moved ${res.moved[0]?.title ?? id} to ${res.to_month}` : "Already handled";
-  }
-  if (data.startsWith("pe:drop:")) {
-    const id = data.slice("pe:drop:".length);
+  if (data.startsWith("pe:roll:") || data.startsWith("pe:drop:")) {
+    const stale = "Already handled or expired. Check your planned expenses.";
+    const [, action, id, rev, status, from, to] = MONTH_CLOSE.exec(data) ?? [];
+    const revision = Number(rev);
+    if (
+      data.length > 64 ||
+      !id ||
+      !Number.isSafeInteger(revision) ||
+      !from ||
+      !to ||
+      (status !== "planned" && status !== "partial") ||
+      (action !== "roll" && action !== "drop")
+    )
+      return stale;
     try {
-      const p = await cancelPlannedExpense(ws, id, "telegram", settings.user.timezone || "UTC");
-      return `Cancelled planned spend: ${p.title}`;
+      const title = await applyMonthClose(ws, settings.user.timezone || "UTC", action, {
+        id,
+        revision,
+        status,
+        from,
+        to,
+      });
+      if (title === null) return stale;
+      return action === "roll" ? `Moved ${title} to ${to}` : `Cancelled planned spend: ${title}`;
     } catch (err) {
-      if (err instanceof HttpError && err.status === 409) return "Already handled";
+      if (err instanceof HttpError && err.status === 409) return stale;
       throw err;
     }
   }
@@ -751,12 +767,18 @@ export async function processMoneyCronAlerts(
           const buttons: InlineButton[][] = [];
           const unfinished = curSummary.previous_month_unfinished_planned;
           if (unfinished.length > 0) {
-            lines.push("", `<b>Unfinished planned spends from ${escHtml(prevMonth)}:</b>`);
+            const to = monthOf(dedupDay);
+            lines.push("", "<b>Unfinished planned spends:</b>");
             for (const p of unfinished.slice(0, 4)) {
-              lines.push(`• ${escHtml(p.title)} (~${escHtml(formatMinor(p.remaining_minor, cur))})`);
+              const from = p.target_month;
+              if (!from) continue;
+              lines.push(`• ${escHtml(from)} · ${escHtml(p.title)} (~${escHtml(formatMinor(p.remaining_minor, cur))})`);
+              const occurrence = `${p.id}:${p.revision}:${p.status}:${from}:${to}`;
+              const roll = `pe:roll:${occurrence}`;
+              if (roll.length > 64 || !MONTH_CLOSE.test(roll) || !Number.isSafeInteger(p.revision)) continue;
               buttons.push([
-                { text: `Roll ${p.title.slice(0, 14)} -> ${monthOf(dedupDay)}`, callback_data: `pe:roll:${p.id}` },
-                { text: "Drop", callback_data: `pe:drop:${p.id}` },
+                { text: `Roll ${p.title.slice(0, 14)} -> ${to}`, callback_data: roll },
+                { text: "Drop", callback_data: `pe:drop:${occurrence}` },
               ]);
             }
           }
