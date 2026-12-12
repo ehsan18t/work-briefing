@@ -49,7 +49,7 @@ def get_credentials(config: dict[str, Any]) -> Credentials:
                 print(f"[auth] Token refresh failed ({exc}), starting fresh login...")
                 creds = None
 
-        if not creds:
+        if not creds or not creds.valid:
             if not creds_path.exists():
                 raise FileNotFoundError(
                     f"OAuth credentials file not found at '{creds_path}'. "
@@ -58,6 +58,8 @@ def get_credentials(config: dict[str, Any]) -> Credentials:
                 )
             flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), scopes)
             creds = flow.run_local_server(port=0)
+            if not creds or not creds.valid:
+                raise RuntimeError("OAuth login returned invalid credentials. Please sign in again.")
 
         token_path.parent.mkdir(parents=True, exist_ok=True)
         token_path.write_text(creds.to_json(), encoding="utf-8")
