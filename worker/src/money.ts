@@ -1875,7 +1875,7 @@ export async function deleteTransaction(
   const splitGroupId = effects.split ? str(effects.split.target_id) : null;
   const peId = effects.plan ? str(effects.plan.target_id) : null;
   const billId = effects.bill ? str(effects.bill.target_id) : null;
-  const guardedUnsettledIouIds: string[] = [];
+  const originIds: string[] = [];
 
   if (effects.iou) {
     const iou = await ws.one("SELECT * FROM money_ious WHERE id = ?", [iouId]);
@@ -1886,14 +1886,7 @@ export async function deleteTransaction(
       throw new HttpError(409, "split_share", "Cannot delete a single share. Undo the original split instead.");
     }
     if (isOrigin) {
-      if (num(iou.remaining_minor) !== num(iou.principal_minor)) {
-        throw new HttpError(
-          409,
-          "has_settlements",
-          `Cannot delete ${id} while IOU ${iouId} has partial/full repayments. Undo the repayment transaction(s) first.`,
-        );
-      }
-      guardedUnsettledIouIds.push(iouId);
+      originIds.push(iouId);
       stmts.push({
         sql: "UPDATE money_ious SET remaining_minor = 0, status = 'forgiven', revision = revision + 1, updated_at = ? WHERE id = ?",
         args: [at, iouId],
@@ -1918,26 +1911,26 @@ export async function deleteTransaction(
   if (splitGroupId && effects.split?.operation === "split_root") {
     // A group label is not a membership list: only shares created with the root can be undone.
     const siblings = await ws.all(
-      `SELECT r.tx_id, r.detail_id, t.split_group_id, t.iou_id, i.source_tx_id, i.remaining_minor, i.principal_minor
+      `SELECT r.tx_id, r.detail_id, t.split_group_id, t.iou_id, i.source_tx_id
        FROM money_domain_receipts r JOIN money_transactions t ON t.id = r.tx_id
        LEFT JOIN money_ious i ON i.id = r.detail_id
        WHERE r.operation = 'split_share' AND r.target_id = ? AND t.deleted_at IS NULL`,
       [splitGroupId],
     );
+    // A missing share receipt must not silently leave a real IOU origin behind.
+    const linked = await ws.one(
+      `SELECT count(*) AS n FROM money_transactions t JOIN money_ious i ON i.id = t.iou_id AND i.source_tx_id = t.id
+       WHERE t.split_group_id = ? AND t.deleted_at IS NULL`,
+      [splitGroupId],
+    );
+    if (!siblings.length || num(linked?.n) !== siblings.length) throw unverifiedEffect(id);
     for (const sib of siblings) {
       const sibId = str(sib.tx_id);
       const sibIouId = str(sib.detail_id);
       if (sib.split_group_id !== splitGroupId || sib.iou_id !== sibIouId || sib.source_tx_id !== sibId) {
         throw unverifiedEffect(sibId);
       }
-      if (num(sib.remaining_minor) !== num(sib.principal_minor)) {
-        throw new HttpError(
-          409,
-          "has_settlements",
-          `Cannot undo split bill ${id} because ${sibIouId} already has repayments. Undo the repayment(s) first.`,
-        );
-      }
-      guardedUnsettledIouIds.push(sibIouId);
+      originIds.push(sibIouId);
       stmts.push(
         {
           sql: "UPDATE money_transactions SET deleted_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
@@ -1949,7 +1942,7 @@ export async function deleteTransaction(
         },
       );
     }
-    if (siblings.length > 0) reversed.push(`${siblings.length} split receivables`);
+    reversed.push(`${siblings.length} split receivables`);
   }
 
   if (effects.savings) {
@@ -2076,12 +2069,33 @@ export async function deleteTransaction(
 
   // Primary soft-delete + all reversals + audit log in ONE atomic guarded transaction
   const auditSummary = `Deleted ${id}${reversed.length ? ` (reversed: ${reversed.join(", ")})` : ""}`.slice(0, 300);
-  if (guardedUnsettledIouIds.length > 0) {
-    const ph = guardedUnsettledIouIds.map(() => "?").join(", ");
-    guardClauses.push(
-      `NOT EXISTS (SELECT 1 FROM money_ious WHERE id IN (${ph}) AND remaining_minor != principal_minor)`,
-    );
-    guardArgs.push(...guardedUnsettledIouIds);
+  if (originIds.length > 0) {
+    const ph = originIds.map(() => "?").join(", ");
+    // Forgiveness zeroes the balance even when some cash has already changed hands.
+    // Recheck live receipts under the write lock; a deleted repayment no longer counts.
+    const noPayments = `NOT EXISTS (
+      SELECT 1 FROM money_domain_receipts r JOIN money_transactions t ON t.id = r.tx_id
+      WHERE r.operation = 'iou_repayment' AND r.target_id IN (${ph}) AND t.deleted_at IS NULL)`;
+    // A second live ledger link without a repayment receipt is ambiguous, not proof of payment.
+    const proof = splitGroupId
+      ? "r.operation = 'split_share' AND r.detail_id = i.id AND r.target_id = t.split_group_id AND t.split_group_id = ?"
+      : "r.operation = 'iou_origin' AND r.target_id = i.id AND t.id = ?";
+    const verified = `(SELECT count(*) FROM money_ious i
+      JOIN money_transactions t ON t.id = i.source_tx_id AND t.iou_id = i.id AND t.deleted_at IS NULL
+      JOIN money_domain_receipts r ON r.tx_id = t.id
+      WHERE i.id IN (${ph}) AND ${proof}
+      AND ((i.status = 'open' AND i.remaining_minor = i.principal_minor)
+        OR (i.status = 'forgiven' AND i.remaining_minor = 0))) = ?
+      AND NOT EXISTS (SELECT 1 FROM money_transactions t JOIN money_ious i ON i.id = t.iou_id
+        WHERE t.iou_id IN (${ph}) AND t.id != i.source_tx_id AND t.deleted_at IS NULL)`;
+    const args = [...originIds, ...originIds, splitGroupId ?? id, originIds.length, ...originIds];
+    const check = await ws.one(`SELECT ${noPayments} AS unpaid, ${verified} AS verified`, args);
+    if (!num(check?.unpaid)) {
+      throw new HttpError(409, "has_settlements", `Cannot delete ${id}. Undo the linked IOU repayment(s) first.`);
+    }
+    if (!num(check?.verified)) throw unverifiedEffect(id);
+    guardClauses.push(noPayments, verified);
+    guardArgs.push(...args);
   }
   const guard: Stmt = { sql: guardClauses.join(" AND "), args: guardArgs };
 
