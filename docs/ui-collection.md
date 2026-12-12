@@ -23,7 +23,8 @@ generation when replacing its identity, not on each edit. Additions retain the c
 - Search matches names by trimmed case-insensitive substring. The category picker narrows
   results further. Name A–Z is the default order. Choose low/high quantity to sort numerically
   with name as the tie-breaker. Each change returns to page one. Clear filters resets search
-  and category, retains sort and selection, and focuses Search. A zero-match message offers recovery.
+  and category, retains sort and selection, and focuses Search. It appears when either filter is set.
+  A zero-match message offers recovery.
 - Above the compact layout, filters are inline. Below 38rem of available width, open **Filter
   and sort** to use a bottom sheet. Choices apply immediately; the results button, Escape or
   close dismisses the sheet without reverting them. Focus moves to the always-mounted search

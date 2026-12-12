@@ -25,3 +25,6 @@ Resize an open form or inspector across 48em. Only layout props change, not the 
 component or its key. Check the draft, scroll position and focused control, then Tab and
 Shift+Tab through the overlay. Dismiss by keyboard and touch, and verify focus returns.
 Use a long title, zoom and the software keyboard to check reachability.
+
+In the sample form, the category menu stays inside the dialog's focus boundary. Open
+the menu with the keyboard and verify Escape closes the list before the dialog.

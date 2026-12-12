@@ -5,3 +5,47 @@
   align-items: center;
   justify-content: center;
 }
+
+.sheet {
+  background: var(--wb-surface);
+}
+
+.segment,
+.tab {
+  color: var(--wb-muted);
+}
+
+.tab {
+  justify-content: center;
+  min-block-size: var(--wb-target);
+  transition: background-color var(--wb-hover) var(--wb-ease);
+}
+
+.segment[data-active],
+.tab[data-active] {
+  color: var(--wb-accent);
+  font-weight: 600;
+}
+
+.tab[data-active],
+.indicator {
+  background: var(--wb-tint);
+  box-shadow: none;
+}
+
+@media (forced-colors: active) {
+  .track {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid CanvasText;
+  }
+
+  .fill {
+    background: Highlight;
+  }
+
+  .segment[data-active],
+  .tab[data-active] {
+    border: 2px solid Highlight;
+  }
+}

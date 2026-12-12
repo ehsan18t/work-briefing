@@ -1,7 +1,6 @@
 .collection {
   container-type: inline-size;
   overflow-wrap: anywhere;
-  margin-block-start: var(--mantine-spacing-md);
 }
 
 .toolbar,
@@ -23,19 +22,56 @@
 }
 
 .hit {
-  position: relative;
   justify-content: center;
   inline-size: var(--wb-target);
 }
 
-.area {
-  position: absolute;
-  inset: 0;
+.hit label {
+  padding: 0;
+}
+
+.summary {
+  padding-block-end: var(--mantine-spacing-sm);
+  border-block-end: 1px solid var(--wb-rule);
+}
+
+.head {
+  color: var(--wb-muted);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.row {
+  transition: background-color var(--wb-hover) var(--wb-ease);
+}
+
+.row[data-selected] {
+  background: color-mix(in srgb, var(--wb-accent) 5%, var(--wb-canvas));
+}
+
+@media (hover: hover) {
+  .row:hover:not([data-selected]) {
+    background: var(--wb-surface);
+  }
+}
+
+.category {
+  display: inline-block;
+  max-width: 100%;
+  padding: calc(var(--mantine-spacing-xs) / 2) var(--mantine-spacing-xs);
+  color: var(--wb-accent);
+  background: var(--wb-tint);
+  border-radius: var(--mantine-radius-sm);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
 }
 
 .name {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  color: var(--wb-text);
   min-block-size: var(--wb-target);
+  min-inline-size: var(--wb-target);
   text-align: start;
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -43,6 +79,7 @@
 }
 
 .number {
+  inline-size: 20%;
   text-align: end;
 }
 
@@ -71,6 +108,7 @@
     grid-column: 2;
     text-align: start;
     min-inline-size: 0;
+    inline-size: auto;
   }
 
   .row > .pick {
