@@ -190,9 +190,27 @@ async function lostBillClaim(ws: Db, id: string, err: unknown, expectedDue?: str
   throw new HttpError(409, "bill_changed", `Bill ${id} or its payment details changed. Review it before trying again.`);
 }
 
-async function changeBill(ws: Db, row: Row, update: Stmt, audit: Stmt, expectedDue?: string) {
+async function changeBill(
+  ws: Db,
+  row: Row,
+  update: Stmt,
+  audit: Stmt,
+  expectedDue?: string,
+  invalidateEstimates = false,
+) {
   try {
-    const [updated] = await ws.tx([update, audit], billOccurrence(row));
+    const writes = [update, audit];
+    if (invalidateEstimates) {
+      // A manual change supersedes all older undo hints, even if the value later changes back.
+      writes.push({
+        sql: `DELETE FROM money_meta WHERE key IN (
+                SELECT 'bill-estimate:' || tx_id FROM money_domain_receipts
+                WHERE operation = 'bill_payment' AND target_id = ?
+              )`,
+        args: [str(row.id)],
+      });
+    }
+    const [updated] = await ws.tx(writes, billOccurrence(row));
     if (!updated?.[0]) throw new Error("Bill update did not return the claimed row.");
     return { row: updated[0], already_handled: false };
   } catch (err) {
@@ -455,6 +473,8 @@ export async function saveBill(
         ],
       },
       moneyAuditStatement("bill", idStr, actor, "update", `Updated bill ${name}`, at),
+      undefined,
+      expectedMinor !== num(existing.expected_amount_minor) || amountKind !== str(existing.amount_kind),
     );
     return billView(result.row, names, today);
   }
