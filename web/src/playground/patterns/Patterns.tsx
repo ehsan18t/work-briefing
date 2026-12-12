@@ -14,7 +14,7 @@ export function Patterns({ state }: { state: PreviewState }) {
         rightSection={<IconChevronDown size={18} aria-hidden="true" />}
         leftSectionPointerEvents="none"
         leftSection={<IconDatabase size={18} aria-hidden="true" />}
-        w="100%"
+        className="tw:w-full"
         maw={{ base: "100%", xs: "20rem" }}
         description="Switching resets local changes."
         data={datasets.map(({ label }) => label)}

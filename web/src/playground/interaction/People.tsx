@@ -1,7 +1,6 @@
 import { Avatar, Badge, Button, Drawer, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconUsers } from "@tabler/icons-react";
-import styles from "./Interaction.module.css";
 
 export function People() {
   const [opened, { open, close }] = useDisclosure();
@@ -16,7 +15,7 @@ export function People() {
         opened={opened}
         onClose={close}
         title="Example contributors"
-        classNames={{ content: styles.sheet, header: styles.sheet }}
+        classNames={{ content: "tw:bg-surface", header: "tw:bg-surface" }}
         closeButtonProps={{ "aria-label": "Close contributors", iconSize: 22 }}
       >
         <Stack>

@@ -8,7 +8,7 @@ export function ConfirmDialog({ opened, onClose, title, children, onConfirm, con
     <ResponsiveDialog opened={opened} onClose={onClose} title={title}>
       <Stack>
         <Group wrap="nowrap" align="flex-start" gap="sm">
-          <IconAlertTriangle size={20} color="var(--wb-danger)" className="tw:shrink-0" aria-hidden="true" />
+          <IconAlertTriangle size={20} className="tw:shrink-0 tw:text-danger" aria-hidden="true" />
           <div>{children}</div>
         </Group>
         <Group justify="flex-end">

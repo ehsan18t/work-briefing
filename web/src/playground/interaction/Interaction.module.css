@@ -1,23 +1,4 @@
-.back,
-.segment {
-  min-block-size: var(--wb-target);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sheet {
-  background: var(--wb-surface);
-}
-
-.segment,
 .tab {
-  color: var(--wb-muted);
-}
-
-.tab {
-  justify-content: center;
-  min-block-size: var(--wb-target);
   transition: background-color var(--wb-hover) var(--wb-ease);
 }
 
@@ -27,8 +8,7 @@
   font-weight: 600;
 }
 
-.tab[data-active],
-.indicator {
+.tab[data-active] {
   background: var(--wb-tint);
   box-shadow: none;
 }

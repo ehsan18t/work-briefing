@@ -47,10 +47,19 @@ than permanent outlines. Use icons to distinguish the project, team and reminder
 Use a 16/24 system face for body text and inputs, 14/20 labels, 13/18 secondary metadata,
 tabular numerals for aligned figures, and 18–20 px line icons with an accessible action label.
 The default spacing scale is 8/12/16/24/32 px, radius 8 px (12 px for fields) and minimum target 44 px at 100% font size.
-Use Mantine’s spacing, radius and typography props. For simple layout, use literal Tailwind v4
-utilities with the `tw:` prefix (e.g. `tw:flex tw:items-center`). Use `tw:text-muted` and
-`tw:text-accent` for Ledger colors that follow the active theme. Keep component states and
-container rules in local CSS Modules.
+Use Mantine for behavior, semantics, and control slots. Start styling with literal `tw:`
+utilities for layout, spacing, color, type, and ordinary responsive states. For example, put
+`tw:@container` on a form and `tw:grid tw:grid-cols-1 tw:@xl:grid-cols-2 tw:gap-6` on its
+field group. The second column appears at 36rem of **form width**, not viewport width.
+Reuse a short, named class string for repeated groups. Do not construct partial class names.
+
+Prefer Ledger aliases such as `tw:bg-surface`, `tw:text-ink`, `tw:border-rule`, `tw:text-muted`,
+`tw:text-accent`, `tw:min-h-target` and `tw:px-gutter` over literal color and size overrides.
+`tw:text-caption`, `tw:text-body` and `tw:text-field` select the 13, 14 and 16px sizes without
+changing inherited line height. Retain Mantine size props where they also set line height.
+Use CSS Modules for the remaining custom geometry, state-dependent Mantine overrides, and
+forced colors. Keep each declaration in one place; avoid `@apply` and competing utility and
+component declarations.
 
 The playground imports [Tailwind](../web/src/design-system/tailwind.css) after Mantine's
 layered styles. Only the playground and design system are scanned. Preflight is intentionally

@@ -32,12 +32,16 @@ import styles from "./Fields.module.css";
 import { useSchedule } from "./hooks/useSchedule";
 import { useVenue } from "./hooks/useVenue";
 
+const fieldGrid = "tw:mt-4 tw:grid tw:grid-cols-1 tw:@xl:grid-cols-2 tw:items-start tw:gap-4 tw:*:min-w-0";
+const calendarIcon = `${styles.calendarIcon} tw:box-content tw:rounded-control tw:bg-tint tw:p-1 tw:text-accent`;
+const calendarTarget = "tw:min-w-target tw:min-h-target tw:tabular-nums";
+const navigation = `${styles.target} ${calendarTarget}`;
 const chevron = <IconChevronDown size={18} aria-hidden="true" />;
 const modal = {
   withCloseButton: true,
   closeButtonProps: { "aria-label": "Close calendar", iconSize: 22 },
   xOffset: 0,
-  classNames: { body: styles.calendarBody, header: styles.calendarHeader },
+  classNames: { body: `${styles.calendarBody} tw:bg-surface`, header: "tw:bg-surface" },
 };
 const calendar = {
   ariaLabels: calendarLabels,
@@ -47,13 +51,13 @@ const calendar = {
   dropdownType: "modal" as const,
   leftSectionPointerEvents: "none" as const,
   classNames: {
-    day: styles.day,
-    calendarHeader: styles.nav,
-    calendarHeaderControl: styles.target,
-    calendarHeaderLevel: styles.target,
-    monthsListControl: styles.target,
-    yearsListControl: styles.target,
-    input: styles.date,
+    day: `${styles.day} ${calendarTarget} tw:text-ink tw:text-body`,
+    calendarHeader: "tw:max-w-none",
+    calendarHeaderControl: navigation,
+    calendarHeaderLevel: navigation,
+    monthsListControl: navigation,
+    yearsListControl: navigation,
+    input: "tw:tabular-nums tw:wrap-anywhere",
   },
 };
 
@@ -98,14 +102,14 @@ export function Fields({ state }: { state: PreviewState }) {
   }
 
   return (
-    <section className={`${styles.workshop} tw:mx-auto`} aria-label="Workshop setup">
-      <Text size="xs" fw={700} c="var(--wb-accent)" tt="uppercase" className="tw:tracking-widest">
+    <section className="tw:@container tw:mx-auto tw:max-w-2xl" aria-label="Workshop setup">
+      <Text size="xs" className="tw:text-accent tw:font-bold tw:uppercase tw:tracking-widest">
         Event details
       </Text>
-      <Title order={3} size="h1" mt="xs">
+      <Title order={3} size="h1" className="tw:mt-2">
         Workshop setup
       </Title>
-      <div className={styles.grid}>
+      <div className={`${fieldGrid} tw:mb-8`}>
         <Select
           label="Format"
           rightSection={chevron}
@@ -134,7 +138,7 @@ export function Fields({ state }: { state: PreviewState }) {
             {...field}
             {...venue}
           />
-          <Text size="xs" c="dimmed" role="status" mt="xs">
+          <Text size="xs" className="tw:mt-2 tw:text-muted" role="status">
             {venue.loading
               ? "Looking up venues…"
               : venue.value
@@ -170,7 +174,7 @@ export function Fields({ state }: { state: PreviewState }) {
           description="Press Enter or type a comma to add a topic."
           inputWrapperOrder={["label", "input", "description", "error"]}
           data={topics}
-          className={styles.full}
+          className="tw:col-span-full"
           renderPill={(props) => pill(props, topicSearch)}
           defaultValue={empty ? [] : ["Planning", "Design"]}
           {...field}
@@ -179,7 +183,7 @@ export function Fields({ state }: { state: PreviewState }) {
       <Title order={3} size="h2">
         Capacity and cost
       </Title>
-      <div className={styles.grid}>
+      <div className={`${fieldGrid} tw:mb-8`}>
         <NumberInput
           label="Seats"
           leftSection={<IconArmchair size={20} aria-hidden="true" />}
@@ -206,7 +210,7 @@ export function Fields({ state }: { state: PreviewState }) {
           {...field}
         />
         <Textarea
-          className={styles.full}
+          className="tw:col-span-full"
           label="Setup notes"
           placeholder="Describe the room layout"
           autosize
@@ -216,14 +220,14 @@ export function Fields({ state }: { state: PreviewState }) {
           {...field}
         />
       </div>
-      <Title order={3} size="h2" className={styles.schedule}>
+      <Title order={3} size="h2" className="tw:border-t tw:border-rule tw:pt-6">
         Schedule
       </Title>
-      <div className={styles.grid}>
+      <div className={fieldGrid}>
         <DatePickerInput
           label="Workshop date"
           placeholder="Choose a day"
-          leftSection={<IconCalendarEvent size={20} className={styles.calendarIcon} aria-hidden="true" />}
+          leftSection={<IconCalendarEvent size={20} className={calendarIcon} aria-hidden="true" />}
           modalProps={{ ...modal, title: "Workshop date" }}
           disabled={locked}
           {...calendar}
@@ -237,11 +241,11 @@ export function Fields({ state }: { state: PreviewState }) {
         />
         <DatePickerInput
           type="range"
-          className={styles.full}
+          className="tw:col-span-full"
           label="Registration window"
           placeholder="Choose start and end dates"
           labelSeparator="→"
-          leftSection={<IconCalendarWeek size={20} className={styles.calendarIcon} aria-hidden="true" />}
+          leftSection={<IconCalendarWeek size={20} className={calendarIcon} aria-hidden="true" />}
           modalProps={{ ...modal, title: "Registration window" }}
           disabled={locked}
           {...calendar}
