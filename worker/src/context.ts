@@ -241,14 +241,19 @@ export async function getContext(
   const query = opts.query.trim();
   const terms = queryTerms(query);
   const includeClosed = opts.includeClosed !== false;
-  const closedSince = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const now = Date.now();
 
   const [b, meetings, personalNotes, closedSearch] = await Promise.all([
     brief(ws, settings),
     searchMeetings(ws, { q: query, limit: 8 }),
     listPersonalNotes(ws, { q: query, limit: 10 }),
     includeClosed
-      ? search(ws, settings, { q: query, status: "closed", since: closedSince, limit: 10 })
+      ? search(ws, settings, {
+          q: query,
+          status: "closed",
+          closedBetween: [new Date(now - 30 * 86_400_000).toISOString(), new Date(now).toISOString()],
+          limit: 10,
+        })
       : Promise.resolve({ tasks: [] }),
   ]);
 
