@@ -341,6 +341,36 @@ type PendingChange = {
   change: Exclude<CalendarChange, { kind: "new" }>;
 };
 
+function eventValidity(event: Record<string, unknown>, fresh: CalendarPayload) {
+  if (fresh.status === "cancelled") return "valid";
+  const allDay = fresh.start.length === 10;
+  const validTime = (value: unknown, iso: string) => {
+    const time = value as { date?: unknown; dateTime?: unknown } | null;
+    if (time?.date != null && time.dateTime != null) return false;
+    if ((allDay ? time?.date : time?.dateTime) !== iso) return false;
+    const format = allDay ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}/;
+    // parseIso assumes UTC for offsetless times, even when Calendar supplies a separate timeZone.
+    if (!allDay && !/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(iso)) return false;
+    if (!format.test(iso) || !Number.isFinite(parseIso(iso))) return false;
+    const day = iso.slice(0, 10);
+    return new Date(day).toISOString().startsWith(day);
+  };
+  const validStart = validTime(event.start, fresh.start);
+  if (
+    !validStart ||
+    !validTime(event.end, fresh.end) ||
+    parseIso(fresh.end) <= parseIso(fresh.start) ||
+    (fresh.status !== "confirmed" && fresh.status !== "tentative")
+  ) {
+    return validStart ? "startOnly" : "invalid";
+  }
+  return "valid";
+}
+
+function sameMinuteWindow(a: string, b: string) {
+  return Math.abs(parseIso(a) - parseIso(b)) < 60_000;
+}
+
 function stillApplies(intent: PendingChange, payload: CalendarPayload): boolean {
   if (payload.my_rsvp === "declined" || MARKER_EVENTS.has(payload.event_type)) return false;
   return intent.change.kind === "cancelled"
@@ -349,7 +379,8 @@ function stillApplies(intent: PendingChange, payload: CalendarPayload): boolean 
         typeof intent.change.newStart === "string" &&
         typeof payload.start === "string" &&
         payload.status !== "cancelled" &&
-        normStamp(payload.start) === normStamp(intent.change.newStart);
+        sameMinuteWindow(payload.start, intent.change.newStart) &&
+        !sameMinuteWindow(payload.start, intent.change.oldStart);
 }
 
 function epochPrefix(sourceKey: string): string {
@@ -430,7 +461,7 @@ export async function notifyCalendarChange(
     html =
       `<b>Meeting rescheduled:</b> ${escHtml(payload.title)}\n` +
       `Moved from <i>${escHtml(formatLocalTime(change.oldStart, tz))}</i>\n` +
-      `To <b>${escHtml(formatLocalTime(change.newStart, tz))}</b>`;
+      `To <b>${escHtml(formatLocalTime(pending ? payload.start : change.newStart, tz))}</b>`;
   } else if (change.kind === "cancelled") {
     html =
       `<b>Meeting cancelled:</b> ${escHtml(payload.title)}\n` +
@@ -564,9 +595,66 @@ export async function syncCalendarLive(
 
   const calIds = (settings.calendar.calendar_ids.length ? settings.calendar.calendar_ids : ["primary"]).slice(0, 4);
   const upsertsByKey = new Map<string, Stmt>();
-  const retryKeys = new Set(outbox.map((row) => str(row.key).slice(OUTBOX.length)));
+  const retries = new Map<string, { intent: PendingChange; value: string; raw: string; container: string }>();
+  const discard: Stmt[] = [];
+  // Rotate pending items so a repeatedly failing first destination cannot monopolize a tight tick.
+  if (outbox.length) outbox.push(...outbox.splice(0, Math.floor(nowMs / 300_000) % outbox.length));
+  const recipient = outbox.length ? await sha256(chatId) : "";
+  for (const row of outbox) {
+    const key = str(row.key);
+    const sourceKey = key.slice(OUTBOX.length);
+    const value = str(row.value);
+    const raw = str(row.payload_json);
+    let intent: PendingChange;
+    let payload: CalendarPayload;
+    try {
+      intent = JSON.parse(value);
+      payload = JSON.parse(raw);
+    } catch {
+      discard.push(discardChange(key, value));
+      continue;
+    }
+    if (
+      !canAlert ||
+      !intent?.change ||
+      !Number.isFinite(intent.expires) ||
+      !payload ||
+      intent.generation !== generation ||
+      intent.recipient !== recipient ||
+      epochPrefix(sourceKey) !== prefix ||
+      !calIds.includes(str(row.container)) ||
+      intent.expires <= nowMs ||
+      !stillApplies(intent, payload)
+    ) {
+      discard.push(discardChange(key, value));
+      continue;
+    }
+    retries.set(sourceKey, { intent, value, raw, container: str(row.container) });
+    // Keep the original move as comparison anchor across successive sub-minute cache refreshes.
+    prevByKey.set(
+      sourceKey,
+      intent.change.kind === "rescheduled" ? { ...payload, start: intent.change.newStart } : payload,
+    );
+  }
+  const quiet = inQuietWindow(
+    localParts(nowMs, tz).hhmm,
+    settings.notifications.quiet_start,
+    settings.notifications.quiet_end,
+  );
+  const healthy = new Set<string>();
   const observed = new Map<string, CalendarPayload>();
   const pendingAlerts: { sourceKey: string; payload: CalendarPayload; change: CalendarChange }[] = [];
+  function queueChange(sourceKey: string, payload: CalendarPayload, change: CalendarChange) {
+    // No reversal message for a move the recipient was never told about.
+    const prior = retries.get(sourceKey)?.intent.change;
+    if (
+      prior?.kind === "rescheduled" &&
+      change.kind === "rescheduled" &&
+      sameMinuteWindow(prior.oldStart, change.newStart)
+    )
+      return;
+    pendingAlerts.push({ sourceKey, payload, change });
+  }
   let vanishedChecked = 0; // Global per-user cap across all calendars to stay within Workers 50-subrequest budget.
 
   for (const calId of calIds) {
@@ -576,6 +664,7 @@ export async function syncCalendarLive(
     const seenKeys = new Set<string>();
     let pageToken = "";
     let fetchComplete = true;
+    let readFailed = false;
 
     // 2 pages of 250 = 500 events over a 4-day window; keeps subrequest usage tight on Free tier.
     for (let page = 0; page < 2; page++) {
@@ -597,6 +686,7 @@ export async function syncCalendarLive(
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
+        readFailed = true;
         fetchComplete = false;
         break;
       }
@@ -610,7 +700,10 @@ export async function syncCalendarLive(
         if (String(event.status || "") === "cancelled" && !prev && !event.summary) continue;
 
         const payload = buildCalendarPayload(event, userEmail, prev);
-        if (retryKeys.has(sourceKey)) observed.set(sourceKey, payload);
+        if (retries.has(sourceKey)) {
+          if (eventValidity(event, payload) !== "valid") continue;
+          observed.set(sourceKey, payload);
+        }
         const prevStartMs = prev?.start && prev.start.length > 10 ? parseIso(prev.start) : Number.NaN;
         const nextStartMs = payload.start.length > 10 ? parseIso(payload.start) : Number.NaN;
         const startChanged =
@@ -636,7 +729,7 @@ export async function syncCalendarLive(
 
         if (canAlert) {
           const diff = diffCalendarEvent(prev, payload, nowMs, hadExistingForCal);
-          if (diff) pendingAlerts.push({ sourceKey, payload, change: diff });
+          if (diff) queueChange(sourceKey, payload, diff);
         }
       }
       if (!data.nextPageToken) break;
@@ -645,15 +738,33 @@ export async function syncCalendarLive(
     }
 
     // Detect meetings that disappeared from [now, now + 3.5d] (e.g., rescheduled to next week or hard-deleted).
-    if (fetchComplete && hadExistingForCal && vanishedChecked < 4 && budgetLeft(budget) >= 4) {
+    if (readFailed) continue;
+    healthy.add(calId);
+    if ((fetchComplete || retries.size) && hadExistingForCal && vanishedChecked < 4 && budgetLeft(budget) >= 4) {
       const windowEnd = nowMs + 3.5 * 86_400_000;
-      for (const [sourceKey, prev] of prevByKey.entries()) {
+      // Pending cancellations may never appear in the list again; moves can leave the window.
+      const keys = retries.size ? new Set([...retries.keys(), ...prevByKey.keys()]) : prevByKey.keys();
+      for (const sourceKey of keys) {
+        const prev = prevByKey.get(sourceKey);
+        if (!prev) continue;
         if (vanishedChecked >= 4 || budgetLeft(budget) < 4) break;
         if (!sourceKey.startsWith(calendarKey) || seenKeys.has(sourceKey)) continue;
-        if (prev.status === "cancelled" || prev.my_rsvp === "declined" || MARKER_EVENTS.has(prev.event_type)) continue;
-        if (!prev.start || prev.start.length <= 10) continue;
-        const prevMs = parseIso(prev.start);
-        if (Number.isNaN(prevMs) || prevMs < nowMs || prevMs > windowEnd) continue;
+        const retry = retries.get(sourceKey);
+        if (retry) {
+          if (
+            retry.container !== calId ||
+            budgetLeft(budget) < 4 + Number(upsertsByKey.size > 0) ||
+            (quiet && !isImminentChange(retry.intent.change, nowMs))
+          )
+            continue;
+        } else {
+          if (!fetchComplete) continue;
+          if (prev.status === "cancelled" || prev.my_rsvp === "declined" || MARKER_EVENTS.has(prev.event_type))
+            continue;
+          if (!prev.start || prev.start.length <= 10) continue;
+          const prevMs = parseIso(prev.start);
+          if (Number.isNaN(prevMs) || prevMs < nowMs || prevMs > windowEnd) continue;
+        }
         vanishedChecked++;
 
         const eventId = sourceKey.slice(calendarKey.length);
@@ -668,16 +779,21 @@ export async function syncCalendarLive(
           fresh = buildCalendarPayload({ status: "cancelled" }, userEmail, prev);
         } else if (evRes.ok) {
           const ev = (await evRes.json()) as Record<string, unknown>;
+          if (retry && ev.id !== eventId) continue;
           fresh = buildCalendarPayload(ev, userEmail, prev);
+          if (retry && eventValidity(ev, fresh) !== "valid") continue;
           threadId = typeof ev.recurringEventId === "string" ? ev.recurringEventId : null;
         } else {
           continue;
         }
-        if (retryKeys.has(sourceKey)) observed.set(sourceKey, fresh);
+        if (retry) {
+          observed.set(sourceKey, fresh);
+          if (stillApplies(retry.intent, fresh)) continue;
+        }
         upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz));
         if (canAlert) {
           const diff = diffCalendarEvent(prev, fresh, nowMs, true);
-          if (diff) pendingAlerts.push({ sourceKey, payload: fresh, change: diff });
+          if (diff) queueChange(sourceKey, fresh, diff);
         }
       }
     }
@@ -685,11 +801,7 @@ export async function syncCalendarLive(
 
   // Filter by quiet hours BEFORE slicing so silenced far-future updates never crowd out imminent alerts
   // or trigger an overflow summary during quiet hours.
-  const quiet = inQuietWindow(
-    localParts(nowMs, tz).hhmm,
-    settings.notifications.quiet_start,
-    settings.notifications.quiet_end,
-  );
+
   const deliverable = quiet ? pendingAlerts.filter((a) => isImminentChange(a.change, nowMs)) : pendingAlerts;
   const toNotify = deliverable.slice(0, 4);
   const deferredKeys = new Set<string>();
@@ -748,36 +860,12 @@ export async function syncCalendarLive(
   for (const [k, stmt] of upsertsByKey.entries()) {
     if (!deferredKeys.has(k)) toCommit.push(stmt);
   }
-  const recipient = outbox.length ? await sha256(chatId) : "";
-  for (const row of outbox) {
-    const key = str(row.key);
-    const sourceKey = key.slice(OUTBOX.length);
-    const value = str(row.value);
-    const raw = str(row.payload_json);
-    let intent: PendingChange;
-    let payload: CalendarPayload;
-    try {
-      intent = JSON.parse(value);
-      payload = JSON.parse(raw);
-    } catch {
-      toCommit.push(discardChange(key, value));
-      continue;
-    }
-    const latest = observed.get(sourceKey) ?? payload;
-    if (
-      !canAlert ||
-      !intent?.change ||
-      !Number.isFinite(intent.expires) ||
-      !payload ||
-      intent.generation !== generation ||
-      intent.recipient !== recipient ||
-      epochPrefix(sourceKey) !== prefix ||
-      !calIds.includes(str(row.container)) ||
-      intent.expires <= nowMs ||
-      !stillApplies(intent, payload) ||
-      !stillApplies(intent, latest)
-    ) {
-      toCommit.push(discardChange(key, value));
+  toCommit.push(...discard);
+  for (const [sourceKey, { intent, value, raw, container }] of retries) {
+    const latest = observed.get(sourceKey);
+    if (!latest || !healthy.has(container) || deferredKeys.has(sourceKey)) continue;
+    if (!stillApplies(intent, latest)) {
+      toCommit.push(discardChange(OUTBOX + sourceKey, value));
       continue;
     }
     if (budgetLeft(budget) < 3 + Number(toCommit.length > 0)) continue;
@@ -868,26 +956,9 @@ export async function verifyCalendarEventLive(
 
   // Cancellations may be tombstones. Never overwrite a usable cache with a partial event.
   if (fresh.status !== "cancelled") {
-    const allDay = fresh.start.length === 10;
-    const validTime = (value: unknown, iso: string) => {
-      const time = value as { date?: unknown; dateTime?: unknown } | null;
-      if (time?.date != null && time.dateTime != null) return false;
-      if ((allDay ? time?.date : time?.dateTime) !== iso) return false;
-      const format = allDay ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}/;
-      // parseIso assumes UTC for offsetless times, even when Calendar supplies a separate timeZone.
-      if (!allDay && !/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(iso)) return false;
-      if (!format.test(iso) || !Number.isFinite(parseIso(iso))) return false;
-      const day = iso.slice(0, 10);
-      return new Date(day).toISOString().startsWith(day);
-    };
-    const validStart = validTime(event.start, fresh.start);
-    if (
-      !validStart ||
-      !validTime(event.end, fresh.end) ||
-      parseIso(fresh.end) <= parseIso(fresh.start) ||
-      (fresh.status !== "confirmed" && fresh.status !== "tentative")
-    ) {
-      if (fresh.my_rsvp === "declined" || (validStart && moved)) return stale;
+    const validity = eventValidity(event, fresh);
+    if (validity !== "valid") {
+      if (fresh.my_rsvp === "declined" || (validity === "startOnly" && moved)) return stale;
       return checked(fallback, false);
     }
   }

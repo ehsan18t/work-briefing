@@ -39,6 +39,8 @@ function fixture(t: TestContext) {
     next: event(40) as Record<string, unknown>,
     chat: "fixture-recipient",
     messages: [] as string[],
+    reads: 0,
+    provider: undefined as ((url: string) => Response) | undefined,
     send: () => Response.json({ ok: true }),
   };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -47,6 +49,8 @@ function fixture(t: TestContext) {
       return calls.send();
     }
     assert.ok(url.startsWith("https://www.googleapis.com/calendar/"));
+    calls.reads++;
+    if (calls.provider) return calls.provider(url);
     return Response.json(url.includes("/events?") ? { items: [calls.next] } : calls.next);
   });
   const payload = () => JSON.parse(String(sql.prepare("SELECT payload_json FROM raw_items").get()?.payload_json));
@@ -247,3 +251,116 @@ test("full outbox keeps the previous event rather than advancing without an inte
   assert.equal(f.pending().length, 64);
   assert.equal(f.calls.messages.length, 0);
 });
+for (const shift of [0.5, -0.5]) {
+  for (const moveEnd of [true, false]) {
+    test(`sub-minute correction ${shift} min, moveEnd=${moveEnd}: latest display, original receipt`, async (t) => {
+      const f = fixture(t);
+      f.calls.send = () => new Response(null, { status: 503 });
+      await f.verify();
+      f.calls.next = event(40 + shift);
+      if (!moveEnd) f.calls.next.end = event(40).end;
+      f.calls.send = () => Response.json({ ok: true });
+      await f.sync(5);
+      await f.sync(10);
+      assert.equal(f.calls.messages.length, 2);
+      assert.match(f.calls.messages[1] ?? "", shift < 0 ? /2:51 PM/ : /2:52 PM/);
+      assert.equal(
+        f.sql.prepare("SELECT dedup_key FROM notification_log").get()?.dedup_key,
+        `calchange:${key}:rescheduled:${Date.parse(at(10))}->${Date.parse(at(40))}`,
+      );
+      assert.equal(f.pending().length, 0);
+    });
+  }
+}
+
+for (const time of [10, 10.5, 9.5]) {
+  test(`an unannounced move back to minute ${time} does not announce either direction`, async (t) => {
+    const f = fixture(t);
+    f.calls.send = () => new Response(null, { status: 429 });
+    await f.verify();
+    f.calls.next = event(time);
+    f.calls.send = () => Response.json({ ok: true });
+    await f.sync();
+    await f.sync(10);
+    assert.equal(f.calls.messages.length, 1);
+    assert.equal(f.pending().length, 0);
+    assert.equal(f.payload().start, at(time));
+  });
+}
+
+test("two successive small edits reaching exactly one minute produce just the material replacement", async (t) => {
+  const f = fixture(t);
+  f.calls.send = () => new Response(null, { status: 503 });
+  await f.verify();
+  f.calls.next = event(40.5);
+  await f.sync(5);
+  assert.equal(f.pending().length, 1);
+  f.calls.next = event(41);
+  f.calls.send = () => Response.json({ ok: true });
+  await f.sync(10);
+  await f.sync(15);
+  assert.equal(f.calls.messages.length, 3);
+  assert.match(f.calls.messages[2] ?? "", /2:53 PM/);
+  assert.equal(f.pending().length, 0);
+  assert.equal(f.payload().start, at(41));
+});
+
+for (const failure of ["500", "partial", "missing end", "offsetless", "wrong direct ID"]) {
+  test(`${failure}: no cached replay without renewed evidence; recover when authoritative`, async (t) => {
+    const f = fixture(t);
+    f.calls.send = () => new Response(null, { status: 503 });
+    await f.verify();
+    f.calls.send = () => Response.json({ ok: true });
+    f.calls.provider = (url) => {
+      if (failure === "500") return new Response(null, { status: 500 });
+      if (failure === "partial")
+        return url.includes("pageToken=")
+          ? new Response(null, { status: 500 })
+          : Response.json({ items: [event(40)], nextPageToken: "second" });
+      if (failure === "wrong direct ID")
+        return url.includes("/events?") ? Response.json({ items: [] }) : Response.json({ ...event(40), id: "other" });
+      const next = event(40);
+      return Response.json({
+        items: [
+          failure === "missing end"
+            ? { ...next, end: undefined }
+            : { ...next, start: { dateTime: at(40).slice(0, -1) } },
+        ],
+      });
+    };
+    await f.sync(5);
+    assert.equal(f.calls.messages.length, 1);
+    assert.equal(f.calls.reads, failure === "partial" || failure === "wrong direct ID" ? 3 : 2);
+    assert.equal(f.pending().length, 1);
+    assert.equal(f.payload().start, at(40));
+    f.calls.provider = undefined;
+    await f.sync(10);
+    await f.sync(15);
+    assert.equal(f.calls.messages.length, 2);
+    assert.equal(f.pending().length, 0);
+  });
+}
+
+for (const tombstone of [true, false]) {
+  test(`omitted event (deleted=${tombstone}): bounded direct verification before retry`, async (t) => {
+    const f = fixture(t);
+    f.calls.next = tombstone ? { id: "plan", status: "cancelled" } : event(10000);
+    f.calls.send = () => new Response(null, { status: 429 });
+    await f.verify();
+    f.calls.send = () => Response.json({ ok: true });
+    f.calls.provider = (url) =>
+      url.includes("/events?")
+        ? Response.json({ items: [] })
+        : tombstone
+          ? new Response(null, { status: 410 })
+          : Response.json(f.calls.next);
+    const budget = { used: 0, limit: 6 };
+    await f.sync(5, budget);
+    assert.equal(f.calls.reads, 3);
+    assert.equal(f.calls.messages.length, 2);
+    assert.ok(budget.used <= budget.limit);
+    assert.equal(f.pending().length, 0);
+    await f.sync(10);
+    assert.equal(f.calls.messages.length, 2);
+  });
+}
