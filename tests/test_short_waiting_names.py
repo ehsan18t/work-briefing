@@ -39,3 +39,14 @@ class ShortWaitingNames(Base):
         waits = [{"who": "Taylor", "what": "Call", "evidence": ["m1", "m2"]}]
         reply = self.reply(self.batch()[0], waiting_on_others=waits)
         self.assertEqual(extract.apply(self.db, self.config, reply).notes, 0)
+
+    def test_short_names_keep_bengali_vowel_marks(self):
+        self.config["user"].update(name="মিনা", aliases=["দীপ", "না"])
+        direct, alias = "Send to মিনা", "Ask দীপ"
+        self.assertEqual(self.accepted(direct, alias, "Send to মুনা", "Ask দিপা", "Tell নীলা"), {direct, alias})
+
+    def test_short_names_respect_canonical_equivalence_and_word_boundaries(self):
+        self.config["user"].update(name="Jo", aliases=["Léa", "Zo\u0308e"])
+        direct, composed, decomposed = "Tell Jo", "Tell Zöe", "Tell Le\u0301a"
+        self.assertEqual(self.accepted(direct, composed, decomposed, "Tell Jo\u0308rg", "Tell Jörg", "Tell Lea"),
+                         {direct, composed, decomposed})

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
@@ -41,6 +42,13 @@ class Report:
     unprocessed: int = 0
 
 
+def _short_name_phrase(text: str) -> str:
+    # Combining marks (including Bengali vowel signs) belong to the name, not a word boundary.
+    letters = (c if c.isalnum() or c == "_" or unicodedata.category(c).startswith("M") else " "
+               for c in unicodedata.normalize("NFC", text.lower()))
+    return " ".join("".join(letters).split())
+
+
 class Names:
     def __init__(self, db: WorkspaceDB, config: dict[str, Any]):
         user = config.get("user", {})
@@ -52,15 +60,22 @@ class Names:
             a.lower().strip() for a in aliases if isinstance(a, str) and a.strip()
         } if isinstance(aliases, list) else set()
         self.called: set[str] = set()
+        self.short_names: set[str] = set()
         for call in (user.get("name"), *self.sender_aliases):
-            name = _normal(call) if isinstance(call, str) else ""
-            if name:
-                # Keep longer name tokens, but only match short names as a complete phrase.
-                self.called.update([w for w in name.split() if len(w) >= 4] or [name])
+            words = _normal(call).split() if isinstance(call, str) else []
+            long_words = [w for w in words if len(w) >= 4]
+            if long_words:
+                self.called.update(long_words)
+            elif words:
+                self.short_names.add(_short_name_phrase(call))
 
     def named_in(self, statement: str) -> bool:
-        text = f" {_normal(statement)} "
-        return any(f" {name} " in text for name in self.called)
+        if self.called.intersection(_normal(statement).split()):
+            return True
+        if not self.short_names:
+            return False
+        text = f" {_short_name_phrase(statement)} "
+        return any(f" {name} " in text for name in self.short_names)
 
     def is_me(self, name: str) -> bool:
         low = name.lower().strip()
