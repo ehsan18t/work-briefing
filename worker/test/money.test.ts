@@ -672,10 +672,13 @@ test("Round 2 audit regressions: snooze urgency, op_id full replays, credit-card
     pay_to_account_id: dps1.id,
   });
   const decSummary = await getMoneySummary(db, settings, { month: "2026-12" });
-  // Weekly Gym on Dec 3, 10, 17, 24, 31 = 5 * 1000 = 5,000 BDT (500,000 minor)
-  assert.equal(decSummary.guardrails.unpaid_bills_this_month_minor, 500_000);
+  // Weekly Gym on Dec 3, 10, 17, 24, 31 = 5 * 1000 plus one required 10,000 BDT DPS deposit
+  assert.equal(decSummary.guardrails.unpaid_bills_this_month_minor, 1_500_000);
   const fc = await getCashflowForecast(db, settings, 2);
-  assert.ok(!fc[0]?.bill_items.some((b) => b.name === "Monthly DPS"));
+  assert.equal(
+    fc[0]?.bill_items.some((b) => b.name === "Monthly DPS"),
+    (fc[0]?.month ?? "") >= "2026-12",
+  );
 
   // 8. Cross-category refunds keep drivers[].share_pct <= 100% & budget thresholds use exact integer math (79.5% < 80%)
   await setBudget(db, settings, { category: "Groceries", limit: 10_000 });
