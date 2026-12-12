@@ -80,6 +80,29 @@ class ConnectorTransportTests(unittest.TestCase):
             self.assertEqual(self.pacer.acquire.call_count, 3)
             self.assertEqual(self.sleep.call_args_list, [call(6), call(11)])
 
+    def test_known_retryable_status_does_not_depend_on_an_intact_error_body(self):
+        for provider, read in self.reads():
+            for status, fault in ((503, IncompleteRead(b"busy")), (429, TimeoutError())):
+                with self.subTest(provider=provider, status=status):
+                    self.sleep.reset_mock()
+                    stream = io.BytesIO()
+                    stream.read = Mock(side_effect=fault)
+                    provider.side_effect = [HTTPError("https://service.invalid", status, "busy", {}, stream), reply({})]
+                    self.assertEqual(read(), {})
+                    stream.read.assert_not_called()
+                    self.assertTrue(stream.closed)
+                    self.sleep.assert_called_once_with(6)
+
+    def test_exhausted_http_status_keeps_final_diagnostic(self):
+        for provider, read in self.reads():
+            self.sleep.reset_mock()
+            last = http(503, "last attempt")
+            provider.side_effect = [TimeoutError(), http(429), last, reply({})]
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503.*last attempt") as caught:
+                read()
+            self.assertIs(caught.exception.__cause__, last)
+            self.assertEqual(self.sleep.call_args_list, [call(6), call(11)])
+
     def test_only_github_retries_rate_limit_403(self):
         for provider, read in self.reads():
             provider.side_effect = [http(403, "rate limit exceeded"), reply({})]

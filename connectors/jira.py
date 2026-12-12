@@ -48,9 +48,10 @@ def _jira_request(
             with SAME_HOST.open(req, timeout=30) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries:
-                raise RuntimeError(f"Jira HTTP {exc.code}: {err_body[:300]}") from exc
+            with exc:
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries:
+                    body = exc.read().decode("utf-8", errors="replace")
+                    raise RuntimeError(f"Jira HTTP {exc.code}: {body[:300]}") from exc
             reason = f"HTTP {exc.code}"
         except (OSError, IncompleteRead) as exc:
             if attempt == max_retries or not temporary_read_failure(exc):

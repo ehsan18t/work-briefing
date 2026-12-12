@@ -38,12 +38,11 @@ def _github_get(
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            retryable = exc.code in (429, 500, 502, 503, 504) or (
-                exc.code == 403 and "rate limit" in body.lower()
-            )
-            if not retryable or attempt == max_retries:
-                raise RuntimeError(f"GitHub HTTP {exc.code} on {url}: {body[:250]}") from exc
+            with exc:
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries:
+                    body = exc.read().decode("utf-8", errors="replace")
+                    if attempt == max_retries or exc.code != 403 or "rate limit" not in body.lower():
+                        raise RuntimeError(f"GitHub HTTP {exc.code} on {url}: {body[:250]}") from exc
             reason = f"HTTP {exc.code}"
         except (OSError, IncompleteRead) as exc:
             if attempt == max_retries or not temporary_read_failure(exc):
