@@ -99,6 +99,7 @@ async function tgCall(env: Env, method: string, payload: Record<string, unknown>
   if (!res.ok || data.ok === false) {
     throw new HttpError(502, "telegram_error", String(data.description ?? `Telegram HTTP ${res.status}`), {
       telegram_status: res.status,
+      ...(res.ok && Number.isInteger(data.error_code) ? { telegram_error_code: data.error_code } : {}),
     });
   }
   return data;

@@ -12,8 +12,9 @@ import {
   verifyCalendarEventLive,
 } from "./calendar_sync.ts";
 import { getMeetingAlertContext } from "./context.ts";
-import { type Db, type Row, str } from "./db.ts";
+import { type Db, type Row, type Stmt, str } from "./db.ts";
 import { CURRENT_CALENDAR } from "./google.ts";
+import { HttpError } from "./http.ts";
 import { processMoneyCronAlerts } from "./money_telegram.ts";
 import { dueDay, parseIso } from "./ranking.ts";
 import {
@@ -36,12 +37,18 @@ const RECURRING_PAGE_SIZE = 32;
 const RECURRING_CURSOR = "reminders:recurring-scan";
 const READ_CURSOR = "SELECT value FROM meta WHERE key = ?";
 
+// A terminal rejection consumes only this occurrence. Keep it eligible for
+// the recurring scan, without presenting the failed delivery as Sent or Done.
+const FAILURE_PREFIX = "reminder-failure:";
+const TERMINAL = `EXISTS (SELECT 1 FROM meta WHERE key = '${FAILURE_PREFIX}' || reminders.id
+  AND json_extract(value, '$.remind_at') = reminders.remind_at)`;
+
 // The batch is not transactional. Keep the starting key and its candidates in
 // one snapshot, including an empty final page that must clear its own key.
 function recurringPage(fromCheckpoint: boolean): string {
   const page = `SELECT id, remind_at, sent_at, repeat_rule, recurrence_anchor
-    FROM (${REMINDER_WITH_ANCHOR})
-    WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
+    FROM (${REMINDER_WITH_ANCHOR}) AS reminders
+    WHERE done_at IS NULL AND (sent_at IS NOT NULL OR ${TERMINAL}) AND repeat_rule <> '' AND remind_at <= ?
       AND (remind_at, id) > (SELECT COALESCE(json_extract(start, '$[0]'), ''),
         COALESCE(json_extract(start, '$[1]'), '') FROM scan)
     ORDER BY remind_at, id LIMIT ${RECURRING_PAGE_SIZE}`;
@@ -100,13 +107,11 @@ async function releaseDedup(ws: Db, key: string): Promise<void> {
 }
 
 async function sendReminderAlert(
-  ws: Db,
   env: Env,
   chatId: string,
   tz: string,
   r: ReturnType<typeof reminderView>,
   nowIso: string,
-  budget?: SubrequestBudget,
 ): Promise<void> {
   const lines = [`<b>Reminder</b>: ${escHtml(r.title)}`];
   if (r.notes) lines.push(escHtml(r.notes));
@@ -132,19 +137,49 @@ async function sendReminderAlert(
       { text: "Tomorrow 9am", callback_data: `rem:at:${occurrence}:am` },
     );
   }
+  await sendTelegram(env, chatId, lines.join("\n"), [row]);
+}
+
+async function dispatchReminder(
+  ws: Db,
+  env: Env,
+  chatId: string,
+  tz: string,
+  r: ReturnType<typeof reminderView>,
+  nowIso: string,
+  budget?: SubrequestBudget,
+): Promise<void> {
   try {
-    await sendTelegram(env, chatId, lines.join("\n"), [row]);
-  } catch (err) {
-    // Revert sent_at so the next cron tick can retry after transient Telegram failures.
     spendBudget(budget, 1);
-    await ws
-      .run("UPDATE reminders SET sent_at = NULL WHERE id = ? AND remind_at = ? AND sent_at = ? AND done_at IS NULL", [
-        r.id,
-        r.remind_at,
-        nowIso,
-      ])
-      .catch(() => undefined);
-    throw err;
+    await sendReminderAlert(env, chatId, tz, r, nowIso);
+  } catch (err) {
+    const body = err instanceof HttpError && err.code === "telegram_error" ? err.body : undefined;
+    const code = body?.telegram_error_code ?? body?.telegram_status;
+    const status = typeof code === "number" && code >= 400 && code < 600 ? code : null;
+    // Only known permanent rejections after Telegram's plain-text fallback
+    // consume an occurrence. Rate limits, timeouts and unknowns stay retryable.
+    const terminal = status !== null && [400, 401, 403, 404].includes(status);
+    spendBudget(budget, 1);
+    const statements: Stmt[] = [
+      {
+        sql: `UPDATE reminders SET sent_at = NULL
+              WHERE id = ? AND remind_at = ? AND sent_at = ? AND done_at IS NULL RETURNING id`,
+        args: [r.id, r.remind_at, nowIso],
+      },
+    ];
+    if (terminal) {
+      statements.push({
+        sql: "INSERT OR REPLACE INTO meta(key, value) SELECT ?, ? WHERE changes() = 1",
+        args: [FAILURE_PREFIX + r.id, JSON.stringify({ remind_at: r.remind_at, status })],
+      });
+    }
+    try {
+      const [released] = terminal ? await ws.tx(statements) : await ws.many(statements);
+      const disposition = released?.length ? (terminal ? "terminal" : "retry") : "superseded";
+      console.error("reminder send failed", { disposition, status });
+    } catch {
+      console.error("reminder send failed", { disposition: "release_failed", status });
+    }
   }
 }
 
@@ -178,7 +213,8 @@ async function processDueReminders(
       spendBudget(budget, 1);
       const claim = {
         sql: `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
-       WHERE id = ? AND remind_at = ? AND sent_at = ? AND repeat_rule = ? AND done_at IS NULL RETURNING *`,
+       WHERE id = ? AND remind_at = ? AND sent_at IS ? AND repeat_rule = ? AND done_at IS NULL
+         AND (sent_at IS NOT NULL OR ${TERMINAL}) RETURNING *`,
         args: [fireIso, nowIso, nowIso, r.id, r.remind_at, r.sent_at, r.repeat_rule],
       };
       const updated = anchor
@@ -186,12 +222,7 @@ async function processDueReminders(
         : (await ws.tx([claim, rememberLegacyAnchor(r.id, r.remind_at, tz)]))[0];
       if (!updated?.[0]) continue;
       sent++;
-      try {
-        spendBudget(budget, 1);
-        await sendReminderAlert(ws, env, chatId, tz, reminderView(updated[0]), nowIso, budget);
-      } catch (err) {
-        console.error("recurring reminder send failed", err instanceof Error ? err.message : "unknown");
-      }
+      await dispatchReminder(ws, env, chatId, tz, reminderView(updated[0]), nowIso, budget);
     }
     if (page.length < RECURRING_PAGE_SIZE) {
       cursor = null;
@@ -227,17 +258,12 @@ async function processDueReminders(
     // A snooze or completion can win after the batch read. Send only the occurrence won by this write.
     const [claimed] = await ws.all(
       `UPDATE reminders SET sent_at = ?, updated_at = ?
-       WHERE id = ? AND remind_at = ? AND sent_at IS NULL AND done_at IS NULL RETURNING *`,
+       WHERE id = ? AND remind_at = ? AND sent_at IS NULL AND done_at IS NULL AND NOT ${TERMINAL} RETURNING *`,
       [nowIso, nowIso, r.id, r.remind_at],
     );
     if (!claimed) continue;
     sent++;
-    try {
-      spendBudget(budget, 1);
-      await sendReminderAlert(ws, env, chatId, tz, reminderView(claimed), nowIso, budget);
-    } catch (err) {
-      console.error("reminder send failed", err instanceof Error ? err.message : "unknown");
-    }
+    await dispatchReminder(ws, env, chatId, tz, reminderView(claimed), nowIso, budget);
   }
 }
 
@@ -513,7 +539,7 @@ export async function tickNotificationsForUser(
   const stmts = [
     {
       sql: `SELECT * FROM reminders
-            WHERE done_at IS NULL AND sent_at IS NULL AND remind_at <= ?
+            WHERE done_at IS NULL AND sent_at IS NULL AND remind_at <= ? AND NOT ${TERMINAL}
             ORDER BY remind_at ASC LIMIT 20`,
       args: [nowIso],
     },
