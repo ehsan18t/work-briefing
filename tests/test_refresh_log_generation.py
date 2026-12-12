@@ -93,6 +93,26 @@ class RefreshLogGeneration(unittest.TestCase):
         self.assertEqual(self.sql("SELECT count(*) AS n FROM runs WHERE state = 'succeeded' AND log <> ''")[0]["n"],
                          refresh.LOG_KEEP_RUNS)
 
+    def test_direct_interruptions_keep_only_the_twenty_newest_diagnostics(self):
+        for state, problem in (("cancelled", "Cancelled on the website."), ("failed", "The job stopped responding.")):
+            with self.subTest(state=state):
+                self.sql("DELETE FROM runs WHERE id <> 'r'")
+                for i in range(refresh.LOG_KEEP_RUNS + 3):
+                    run = f"run-{i:02}"
+                    self.sql("INSERT INTO runs(id, trigger, state, created_at, claim_gen, stage, problem) "
+                             "VALUES (?, 'web', ?, ?, 2, 'sync', ?)", (run, state, f"2027-01-{i + 1:02}", problem))
+                    refresh.finish(self.db, run, 1, "succeeded", "", {}, {}, log=run)
+                kept = self.sql("SELECT log FROM runs WHERE log <> '' ORDER BY id")
+                self.assertEqual(kept, [{"log": f"run-{i:02}"} for i in range(3, refresh.LOG_KEEP_RUNS + 3)])
+
+    def test_predecessor_after_failed_successor_cannot_prune(self):
+        self.takeover()
+        self.finish(2, "failed", "successor", "The job stopped responding.")
+        self.overflow()
+        before = self.sql("SELECT id, log FROM runs ORDER BY id")
+        self.finish()
+        self.assertEqual(self.sql("SELECT id, log FROM runs ORDER BY id"), before)
+
     def test_replay_does_not_rewrite_or_prune_again(self):
         self.finish()
         self.overflow()
@@ -109,7 +129,7 @@ class RefreshLogGeneration(unittest.TestCase):
         self.assertEqual(self.sql("SELECT log FROM runs WHERE id = 'active'")[0]["log"], "live")
 
     def test_finish_and_log_are_atomic(self):
-        self.sql("CREATE TRIGGER no_status BEFORE UPDATE OF state ON runs BEGIN SELECT RAISE(ABORT, 'status'); END")
+        self.sql("CREATE TRIGGER no_log BEFORE UPDATE OF log ON runs BEGIN SELECT RAISE(ABORT, 'log'); END")
         before = self.row()
         with self.assertRaises(DatabaseError):
             self.finish()

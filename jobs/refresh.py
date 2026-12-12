@@ -337,15 +337,14 @@ def finish(
         # The Worker bumps the generation on cancellation or lease expiry. A successor
         # finishing with an ordinary failure also has gen + 1, but sets stage to done.
         recent = "SELECT id FROM runs ORDER BY created_at DESC, id DESC LIMIT ?"
-        stmts.insert(0, (
-            "UPDATE runs SET log = ? WHERE id = ? AND ("
-            "(claim_gen = ? AND state = 'running') OR "
+        stmts.append((
+            "UPDATE runs SET log = ? WHERE id = ? AND (changes() = 1 OR "
             "(claim_gen = ? AND stage <> 'done' AND (state = 'cancelled' OR "
             "(state = 'failed' AND problem = 'The job stopped responding.')) "
             f"AND id IN ({recent})))",
-            (log, run_id, gen, gen + 1, LOG_KEEP_RUNS),
+            (log, run_id, gen + 1, LOG_KEEP_RUNS),
         ))
-        # Only the successful status transition immediately above can authorize pruning.
+        # Only an authorized log write can prune, including a direct interruption.
         stmts.append((
             "UPDATE runs SET log = '' WHERE changes() = 1 AND log <> '' "
             f"AND state NOT IN ('queued', 'dispatched', 'running') AND id NOT IN ({recent})",
