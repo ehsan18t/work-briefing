@@ -1,70 +1,162 @@
-import { Autocomplete, MultiSelect, NumberInput, Select, TagsInput, Textarea, Title } from "@mantine/core";
+import {
+  Autocomplete,
+  type ComboboxRenderPillInput,
+  MultiSelect,
+  NumberInput,
+  Pill,
+  Select,
+  TagsInput,
+  Text,
+  Textarea,
+  Title,
+} from "@mantine/core";
 import { DatePickerInput, TimeInput } from "@mantine/dates";
+import {
+  IconArmchair,
+  IconCalendarEvent,
+  IconCalendarWeek,
+  IconChevronDown,
+  IconClock,
+  IconDeviceProjector,
+  IconMapPin,
+  IconPresentation,
+  type TablerIcon,
+} from "@tabler/icons-react";
+import { type RefObject, useRef } from "react";
+import { searchableSelect } from "../../design-system/primitives/searchableSelect";
+import teamStyles from "../benchmark/Benchmark.module.css";
+import { teamIcons } from "../benchmark/constants/teams";
 import type { PreviewState } from "../types/PreviewState";
 import { calendarLabels, equipment, formats, teams, topics } from "./constants/workshop";
 import styles from "./Fields.module.css";
-import { useCalendarClear } from "./hooks/useCalendarClear";
+import { useSchedule } from "./hooks/useSchedule";
 import { useVenue } from "./hooks/useVenue";
+
+const chevron = <IconChevronDown size={18} aria-hidden="true" />;
+const modal = {
+  withCloseButton: true,
+  closeButtonProps: { "aria-label": "Close calendar", iconSize: 22 },
+  xOffset: 0,
+  classNames: { body: styles.calendarBody, header: styles.calendarHeader },
+};
+const calendar = {
+  ariaLabels: calendarLabels,
+  valueFormat: "D MMM YYYY",
+  withCellSpacing: false,
+  clearable: true,
+  dropdownType: "modal" as const,
+  leftSectionPointerEvents: "none" as const,
+  classNames: {
+    day: styles.day,
+    calendarHeader: styles.nav,
+    calendarHeaderControl: styles.target,
+    calendarHeaderLevel: styles.target,
+    monthsListControl: styles.target,
+    yearsListControl: styles.target,
+    input: styles.date,
+  },
+};
 
 export function Fields({ state }: { state: PreviewState }) {
   const venue = useVenue(state);
-  const clearDay = useCalendarClear("Clear workshop date");
-  const clearRange = useCalendarClear("Clear registration dates");
+  const schedule = useSchedule(state);
+  const teamSearch = useRef<HTMLInputElement>(null);
+  const topicSearch = useRef<HTMLInputElement>(null);
   const empty = state === "empty";
-  const field = { disabled: state === "disabled", readOnly: state === "readonly" };
-  const pills = { pill: styles.pill, inputField: styles.input };
-  const calendar = {
-    disabled: field.disabled || field.readOnly,
-    ariaLabels: calendarLabels,
-    valueFormat: "D MMM YYYY",
-    withCellSpacing: false,
-    rightSectionWidth: "var(--wb-target)",
-    classNames: { day: styles.day, calendarHeaderControl: styles.nav },
+  const field = {
+    disabled: state === "disabled",
+    readOnly: state === "readonly",
+    leftSectionPointerEvents: "none" as const,
   };
-  const modal = {
-    withCloseButton: true,
-    closeButtonProps: { "aria-label": "Close calendar" },
-    padding: "xs",
-    xOffset: "var(--mantine-spacing-xs)",
-  };
+  const locked = field.disabled || field.readOnly;
+
+  function pill(
+    { option, onRemove }: ComboboxRenderPillInput,
+    input: RefObject<HTMLInputElement | null>,
+    Icon?: TablerIcon,
+  ) {
+    return (
+      <Pill
+        className={teamStyles.tag}
+        data-team={Icon ? option.label : undefined}
+        withRemoveButton={!locked}
+        removeButtonProps={{
+          "aria-label": `Remove ${option.label}`,
+          "aria-hidden": false,
+          tabIndex: 0,
+          iconSize: 12,
+          onClick: () => input.current?.focus(),
+        }}
+        onRemove={() => onRemove?.()}
+      >
+        {Icon && <Icon size={16} aria-hidden="true" />}
+        <span className="tw:truncate" title={option.label}>
+          {option.label}
+        </span>
+      </Pill>
+    );
+  }
+
   return (
-    <div className={styles.panel}>
-      <Title order={3}>Workshop setup</Title>
+    <section className={`${styles.workshop} tw:mx-auto`} aria-label="Workshop setup">
+      <Text size="xs" fw={700} c="var(--wb-accent)" tt="uppercase" className="tw:tracking-widest">
+        Event details
+      </Text>
+      <Title order={3} size="h1" mt="xs">
+        Workshop setup
+      </Title>
       <div className={styles.grid}>
         <Select
           label="Format"
+          rightSection={chevron}
+          leftSection={<IconPresentation size={20} aria-hidden="true" />}
           placeholder="Choose a format"
           data={formats}
           defaultValue={empty ? null : "Hybrid"}
           {...field}
         />
-        <Select
-          label="Venue"
-          description="Type to search sample venues."
-          placeholder="Search venues"
-          searchable
-          clearable
-          clearSectionMode="clear"
-          rightSectionWidth="var(--wb-target)"
-          clearButtonProps={{ "aria-label": "Clear venue", "aria-hidden": false, tabIndex: 0 }}
-          {...field}
-          {...venue}
-        />
-        <p className={styles.summary} role="status">
-          {venue.loading ? "Looking up venues…" : `Selected venue: ${venue.value ?? "None"}`}
-        </p>
+        <div>
+          <Select
+            label="Venue"
+            rightSection={chevron}
+            leftSection={<IconMapPin size={20} aria-hidden="true" />}
+            placeholder="Search venues"
+            searchable
+            openOnFocus={false}
+            clearable
+            clearSectionMode={venue.value && !locked ? "clear" : "rightSection"}
+            clearButtonProps={{
+              "aria-label": "Clear venue",
+              className: styles.clear,
+              "aria-hidden": false,
+              tabIndex: 0,
+            }}
+            {...field}
+            {...venue}
+          />
+          <Text size="xs" c="dimmed" role="status" mt="xs">
+            {venue.loading
+              ? "Looking up venues…"
+              : venue.value
+                ? `Selected venue: ${venue.value}`
+                : "Type to search sample venues."}
+          </Text>
+        </div>
         <MultiSelect
           label="Invited teams"
-          searchable
-          placeholder="Find teams"
+          rightSection={chevron}
+          ref={teamSearch}
+          placeholder={locked ? "" : "Find teams"}
           data={teams}
           nothingFoundMessage="No matching teams"
-          classNames={pills}
           defaultValue={empty ? [] : ["Research"]}
+          renderPill={(props) => pill(props, teamSearch, teamIcons[props.option.label])}
+          {...searchableSelect}
           {...field}
         />
         <Autocomplete
           label="Equipment"
+          leftSection={<IconDeviceProjector size={20} aria-hidden="true" />}
           placeholder="Type or pick an item"
           data={equipment}
           defaultValue={empty ? "" : "Projector"}
@@ -72,19 +164,25 @@ export function Fields({ state }: { state: PreviewState }) {
         />
         <TagsInput
           label="Topics"
-          placeholder="Add topic"
+          ref={topicSearch}
+          openOnFocus={false}
+          placeholder={locked ? "" : "Add topic"}
           description="Press Enter or type a comma to add a topic."
+          inputWrapperOrder={["label", "input", "description", "error"]}
           data={topics}
           className={styles.full}
-          classNames={pills}
+          renderPill={(props) => pill(props, topicSearch)}
           defaultValue={empty ? [] : ["Planning", "Design"]}
           {...field}
         />
       </div>
-      <Title order={3}>Capacity and cost</Title>
+      <Title order={3} size="h2">
+        Capacity and cost
+      </Title>
       <div className={styles.grid}>
         <NumberInput
           label="Seats"
+          leftSection={<IconArmchair size={20} aria-hidden="true" />}
           placeholder="0"
           defaultValue={empty ? "" : 12}
           allowDecimal={false}
@@ -118,30 +216,38 @@ export function Fields({ state }: { state: PreviewState }) {
           {...field}
         />
       </div>
-      <Title order={3}>Schedule</Title>
+      <Title order={3} size="h2" className={styles.schedule}>
+        Schedule
+      </Title>
       <div className={styles.grid}>
         <DatePickerInput
           label="Workshop date"
           placeholder="Choose a day"
-          defaultValue={empty ? null : "2027-02-20"}
-          dropdownType="modal"
+          leftSection={<IconCalendarEvent size={20} className={styles.calendarIcon} aria-hidden="true" />}
           modalProps={{ ...modal, title: "Workshop date" }}
+          disabled={locked}
           {...calendar}
-          {...clearDay}
+          {...schedule.workshop}
         />
-        <TimeInput label="Start time" defaultValue={empty ? "" : "15:30"} {...field} />
+        <TimeInput
+          label="Start time"
+          leftSection={<IconClock size={20} aria-hidden="true" />}
+          defaultValue={empty ? "" : "15:30"}
+          {...field}
+        />
         <DatePickerInput
           type="range"
           className={styles.full}
           label="Registration window"
           placeholder="Choose start and end dates"
-          defaultValue={empty ? [null, null] : ["2027-02-01", "2027-02-15"]}
-          dropdownType="modal"
+          labelSeparator="→"
+          leftSection={<IconCalendarWeek size={20} className={styles.calendarIcon} aria-hidden="true" />}
           modalProps={{ ...modal, title: "Registration window" }}
+          disabled={locked}
           {...calendar}
-          {...clearRange}
+          {...schedule.registration}
         />
       </div>
-    </div>
+    </section>
   );
 }
