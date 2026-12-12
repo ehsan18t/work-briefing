@@ -106,7 +106,11 @@ async function sendReminderAlert(
   } catch (err) {
     // Revert sent_at so the next cron tick can retry after transient Telegram failures.
     await ws
-      .run("UPDATE reminders SET sent_at = NULL WHERE id = ? AND sent_at = ?", [r.id, nowIso])
+      .run("UPDATE reminders SET sent_at = NULL WHERE id = ? AND remind_at = ? AND sent_at = ? AND done_at IS NULL", [
+        r.id,
+        r.remind_at,
+        nowIso,
+      ])
       .catch(() => undefined);
     throw err;
   }
@@ -134,8 +138,8 @@ async function processDueReminders(
     spendBudget(budget, 1);
     const updated = await ws.all(
       `UPDATE reminders SET remind_at = ?, sent_at = ?, updated_at = ?
-       WHERE id = ? AND remind_at = ? RETURNING *`,
-      [fireIso, nowIso, nowIso, r.id, r.remind_at],
+       WHERE id = ? AND remind_at = ? AND sent_at = ? AND repeat_rule = ? AND done_at IS NULL RETURNING *`,
+      [fireIso, nowIso, nowIso, r.id, r.remind_at, r.sent_at, r.repeat_rule],
     );
     if (!updated[0]) continue;
     sent++;
@@ -152,15 +156,17 @@ async function processDueReminders(
     if (sent >= MAX_REMINDERS_PER_TICK || budgetLeft(budget) < 3) break;
     const r = reminderView(row);
     spendBudget(budget, 1);
-    const claimed = await ws.all(
-      "UPDATE reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id",
-      [nowIso, nowIso, r.id],
+    // A snooze or completion can win after the batch read. Send only the occurrence won by this write.
+    const [claimed] = await ws.all(
+      `UPDATE reminders SET sent_at = ?, updated_at = ?
+       WHERE id = ? AND remind_at = ? AND sent_at IS NULL AND done_at IS NULL RETURNING *`,
+      [nowIso, nowIso, r.id, r.remind_at],
     );
-    if (!claimed.length) continue;
+    if (!claimed) continue;
     sent++;
     try {
       spendBudget(budget, 1);
-      await sendReminderAlert(ws, env, chatId, tz, r, nowIso);
+      await sendReminderAlert(ws, env, chatId, tz, reminderView(claimed), nowIso);
     } catch (err) {
       console.error("reminder send failed", err instanceof Error ? err.message : "unknown");
     }
