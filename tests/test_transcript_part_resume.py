@@ -123,6 +123,49 @@ class PartResume(Base):
             self.extract([result("X" * 1000), result("Three")])
         self.assertIn("X" * 1000, self.db.get_transcript_by_id("F")["extracted_yaml"])
 
+    def test_overflow_yields_to_later_work_and_completes_when_budget_recovers(self):
+        with patch.object(transcripts, "_MAX_CHECKPOINT_BYTES", 512):
+            self.db.upsert_transcript("F", "Meeting", "2026-12-09T10:00:00Z", BODY + "\nAda: fourth private line")
+            self.db.upsert_transcript("G", "Later", "2026-12-10T10:00:00Z", "Hi")
+            self.interrupt()
+            big = "X" * 320
+            with self.assertRaises(DailyLimitReached):
+                self.extract([result(big), DailyLimitReached()])
+            self.assertIn("second private", self.generate.call_args_list[0].args[0][0][1])
+            self.assertLessEqual(len(self.db.get_transcript_parts("F").encode()), 512)
+            with self.assertRaises(DailyLimitReached):
+                self.extract([result("Later", file_id="G"), DailyLimitReached()])
+            self.assertEqual(self.db.get_transcript_by_id("G")["status"], "extracted")
+            self.assertEqual(self.db.get_transcript_by_id("F")["status"], "pending_extraction")
+            self.assertIsNone(self.db.get_transcript_by_id("F")["extracted_yaml"])
+            self.extract([result(big), result("Three"), result("Four")])
+            row = self.db.get_transcript_by_id("F")
+            self.assertEqual(yaml.safe_load(row["extracted_yaml"])["summary"], f"One {big} Three Four")
+            self.assertIsNone(self.db.get_transcript_parts("F"))
+
+    def test_oversized_first_parts_rotate_and_respect_the_window(self):
+        self.db.upsert_transcript("G", "Later", "2026-12-10T10:00:00Z", BODY)
+        with patch.object(transcripts, "_MAX_CHECKPOINT_BYTES", 512):
+            for file_id in ("F", "G", "F", "G"):
+                with self.assertRaises(DailyLimitReached):
+                    self.extract([result("X" * 700, file_id=file_id), DailyLimitReached()])
+                self.assertIn("first private", self.generate.call_args_list[0].args[0][0][1])
+                self.assertEqual(self.db.get_pending_transcripts()[-1]["file_id"], file_id)
+                self.assertLessEqual(len(self.db.get_transcript_parts(file_id).encode()), 512)
+            self.assertEqual([t["file_id"] for t in self.db.get_pending_transcripts(to_iso="2026-12-09")], ["F"])
+            self.assertFalse((self.root / "out").exists())
+
+    def test_recheck_auto_skip_clears_only_matching_source(self):
+        self.interrupt()
+        old = self.db.get_pending_transcripts()[0]
+        self.db.upsert_transcript("F", "New", "2026-12-09T10:00:00Z", BODY)
+        current = self.interrupt()
+        self.assertFalse(self.db.auto_skip_transcript(old, "stale"))
+        self.assertEqual(self.db.get_transcript_parts("F"), current)
+        app.cmd_recheck_transcripts(SimpleNamespace(), {"drive_transcripts": {"min_substantive_chars": 500}}, self.db)
+        self.assertEqual(self.db.get_transcript_by_id("F")["status"], "auto_skipped")
+        self.assertIsNone(self.db.get_transcript_parts("F"))
+
     def test_hosted_quota_round_trip(self):
         job = test_hosted.JobRun()
         job.setUp()

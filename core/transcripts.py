@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date, timedelta
 from hashlib import sha256
 from typing import Any, Callable
@@ -173,6 +174,12 @@ def _resume(raw: str | None, identity: str, count: int, file_id: str) -> list[di
         return []
     try:
         saved = json.loads(raw)
+        if isinstance(saved, dict):
+            stamp = saved.get("overflow")
+            if type(stamp) is not int or stamp <= 0:
+                return []
+            identity = _digest([identity, stamp])
+            saved = saved.get("checkpoint")
         if not isinstance(saved, list) or len(saved) != 2:
             return []
         digest, parts = saved
@@ -183,6 +190,24 @@ def _resume(raw: str | None, identity: str, count: int, file_id: str) -> list[di
         return [parse_extraction(part, file_id)[1] for part in parts]
     except (ValueError, RecursionError):
         return []
+
+
+def _checkpoint(identity: str, prefix: list[str]) -> tuple[str, bool]:
+    value = json.dumps([_digest([identity, prefix]), prefix], ensure_ascii=False)
+    if len(value.encode()) <= _MAX_CHECKPOINT_BYTES:
+        return value, False
+
+    # This suffix needs one uninterrupted run. Rotate behind other files while
+    # preserving as much of the validated prefix as fits beside the marker.
+    attempted = time.time_ns()
+    marked = _digest([identity, attempted])
+    while prefix:
+        prefix.pop()
+        payload = [_digest([marked, prefix]), prefix]
+        value = json.dumps({"overflow": attempted, "checkpoint": payload}, ensure_ascii=False)
+        if len(value.encode()) <= _MAX_CHECKPOINT_BYTES:
+            return value, True
+    return json.dumps({"overflow": attempted}), True
 
 
 def _part_yaml(data: dict[str, Any]) -> str:
@@ -233,9 +258,9 @@ def extract_transcript(
                 ]
         if checkpoint is not None and len(results) < len(bodies):
             prefix.append(_part_yaml(results[-1]))
-            value = json.dumps([_digest([identity, prefix]), prefix], ensure_ascii=False)
-            if len(value.encode()) > _MAX_CHECKPOINT_BYTES:
-                checkpoint = None  # Keep extracting; the last saved prefix remains valid.
-            elif not checkpoint.save_transcript_parts(target, value):
+            value, overflow = _checkpoint(identity, prefix)
+            if not checkpoint.save_transcript_parts(target, value):
                 raise TranscriptError("Transcript changed during extraction.")
+            if overflow:
+                checkpoint = None  # Complete this run in memory; never save a gap.
     return dump_extraction(merge_extractions(results))

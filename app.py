@@ -698,13 +698,7 @@ def cmd_recheck_transcripts(args: argparse.Namespace, config: dict[str, Any], db
         status, reason = classify_transcript_quality(
             tr["title"], tr["raw_markdown"], min_substantive_chars=min_chars
         )
-        if status == "auto_skipped":
-            with db.connect() as conn:
-                conn.execute(
-                    "UPDATE transcripts SET status = 'auto_skipped', skip_reason = ?, "
-                    "updated_at = ? WHERE file_id = ?",
-                    (reason, utc_now_iso(), tr["file_id"]),
-                )
+        if status == "auto_skipped" and db.auto_skip_transcript(tr, reason):
             skipped_cnt += 1
     print(f"[recheck] Checked {len(pending)}: {skipped_cnt} skipped/excluded, {len(pending) - skipped_cnt} ready.")
 

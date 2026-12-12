@@ -616,8 +616,15 @@ class WorkspaceDB:
                 f"""
                 SELECT file_id, title, modified_time, raw_markdown, skip_reason
                 FROM transcripts
+                LEFT JOIN sync_state ON key = 'transcript_parts:' || file_id
                 WHERE {' AND '.join(clauses)}
-                ORDER BY modified_time ASC
+                -- Schedule normal work first, then oldest overflow attempt. This
+                -- marker only orders rows; extraction checks the actual identity.
+                ORDER BY CASE
+                    WHEN substr(value, 1, 1) IS NOT '{{' OR NOT json_valid(value) THEN 0
+                    WHEN json_type(value, '$.overflow') = 'integer' AND json_type(value, '$.checkpoint') = 'array'
+                    THEN MAX(0, json_extract(value, '$.overflow'))
+                    ELSE 0 END, modified_time ASC
                 """,
                 params,
             ).fetchall()
@@ -651,6 +658,18 @@ class WorkspaceDB:
             )
             conn.execute("DELETE FROM sync_state WHERE key = ?", (_parts_key(file_id),))
         return cur.rowcount > 0
+
+    def auto_skip_transcript(self, source: dict[str, Any], reason: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                f"""UPDATE transcripts SET status = 'auto_skipped', skip_reason = :reason, updated_at = :now
+                    WHERE {_PENDING_SOURCE}""",
+                {**source, "reason": reason, "now": utc_now_iso()},
+            )
+            if not cur.rowcount:
+                return False
+            conn.execute("DELETE FROM sync_state WHERE key = ?", (_parts_key(source["file_id"]),))
+            return True
 
     def get_transcript_parts(self, file_id: str) -> str | None:
         return self.get_sync_value(_parts_key(file_id))
