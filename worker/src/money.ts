@@ -1388,6 +1388,25 @@ async function writeTransaction(
             WHERE id = ? AND amount_kind = 'variable'`,
       args: [id, payment.target],
     });
+    // Each receipt stores the exact schedule it displaced (including a snoozed soft
+    // date), and the head it may reveal on undo. Never infer dates by subtracting a cycle.
+    stmts.push(
+      {
+        sql: `INSERT INTO money_meta (key, value)
+              SELECT 'bill-schedule:' || ?, json_object(
+                'tx', ?, 'bill', id, 'created', created_at, 'revision', revision,
+                'hard', next_due_date, 'soft', next_soft_due_date, 'head', m.value
+              ) FROM money_bills LEFT JOIN money_meta m ON m.key = 'bill-head:' || id
+              WHERE id = ?`,
+        args: [id, id, payment.target],
+      },
+      {
+        sql: `INSERT INTO money_meta (key, value)
+              SELECT 'bill-head:' || id, (revision + 1) || ':' || ? FROM money_bills WHERE id = ?
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        args: [id, payment.target],
+      },
+    );
   }
   const parentIndex = stmts.length;
   if (payment) {
@@ -1868,20 +1887,32 @@ export async function assignTransactionAccounts(
   return { updated, errors };
 }
 
-export function retreatDateByCycle(day: string, cycle: string, anchorDay: number): string {
-  if (cycle === "weekly") return addCalendarDays(day, -7);
-  if (cycle === "quarterly") return clampDateForMonth(addMonths(monthOf(day), -3), anchorDay);
-  if (cycle === "yearly") return clampDateForMonth(addMonths(monthOf(day), -12), anchorDay);
-  return clampDateForMonth(addMonths(monthOf(day), -1), anchorDay);
-}
-
-function softDueForCycle(dueDate: string, softDueDay: number | null, softDaysBefore: number | null): string | null {
-  if (softDaysBefore !== null && softDaysBefore > 0) return addCalendarDays(dueDate, -softDaysBefore);
-  if (softDueDay !== null && softDueDay >= 1 && softDueDay <= 31) {
-    const candidate = clampDateForMonth(monthOf(dueDate), softDueDay);
-    return candidate <= dueDate ? candidate : clampDateForMonth(addMonths(monthOf(dueDate), -1), softDueDay);
+function paymentSchedule(bill: Row, tx: Row, prior: Row | undefined) {
+  if (bill.schedule_head !== `${bill.revision}:${tx.id}` || typeof tx.schedule_before !== "string") return null;
+  try {
+    const before = JSON.parse(tx.schedule_before);
+    if (
+      before?.tx !== tx.id ||
+      before.bill !== bill.id ||
+      before.created !== bill.created_at ||
+      !Number.isSafeInteger(before.revision) ||
+      before.revision < 1 ||
+      before.revision >= num(bill.revision) ||
+      typeof before.hard !== "string" ||
+      !isValidIsoDate(before.hard) ||
+      !(
+        before.soft === null ||
+        (typeof before.soft === "string" && isValidIsoDate(before.soft) && before.soft <= before.hard)
+      )
+    )
+      return null;
+    // A nonlatest deletion leaves a gap. Restore this payment's preimage, but
+    // never let a still older payment jump across that missing occurrence.
+    const previous = prior && before.head === `${before.revision}:${prior.id}` ? str(prior.id) : "invalidated";
+    return { hard: before.hard as string, soft: before.soft as string | null, previous };
+  } catch {
+    return null; // An unreadable hint is not evidence for a schedule change.
   }
-  return null;
 }
 
 /** Clean atomic Undo: soft-deletes a transaction and reverses linked savings, planned expenses, bills, IOUs, and split siblings. */
@@ -2012,14 +2043,20 @@ export async function deleteTransaction(
   const guardClauses = [
     "EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?)",
   ];
-  const guardArgs: (string | number)[] = [id, num(existing.revision)];
+  const guardArgs: (string | number | null)[] = [id, num(existing.revision)];
   if (billId) {
     const [bill, latestBillTxs] = await ws.many([
-      { sql: "SELECT * FROM money_bills WHERE id = ?", args: [billId] },
       {
-        sql: `SELECT t.id, r.amount_minor, m.value AS estimate_before FROM money_transactions t LEFT JOIN money_domain_receipts r
+        sql: `SELECT *, (SELECT value FROM money_meta WHERE key = 'bill-head:' || id) AS schedule_head
+              FROM money_bills WHERE id = ?`,
+        args: [billId],
+      },
+      {
+        sql: `SELECT t.id, r.amount_minor, m.value AS estimate_before, s.value AS schedule_before
+              FROM money_transactions t LEFT JOIN money_domain_receipts r
               ON r.tx_id = t.id AND r.operation = 'bill_payment' AND r.target_id = t.bill_id
               LEFT JOIN money_meta m ON m.key = 'bill-estimate:' || t.id
+              LEFT JOIN money_meta s ON s.key = 'bill-schedule:' || t.id
               WHERE t.bill_id = ? AND t.deleted_at IS NULL ORDER BY t.created_at DESC, t.rowid DESC LIMIT 3`,
         args: [billId],
       },
@@ -2047,20 +2084,30 @@ export async function deleteTransaction(
     );
     const priorTx = latestBillTxs?.[1];
     const prevPriorTx = latestBillTxs?.[2];
-    const billStatus = bRow ? str(bRow.status) : "";
-    const billUntouchedSincePay = bRow ? str(bRow.updated_at) <= str(existing.created_at) : false;
-    if (bRow && str(latestBillTxs?.[0]?.id) === id) {
+    const billStatus = str(bRow.status);
+    const latest = latestBillTxs?.[0];
+    if (latest && str(latest.id) === id) {
+      const schedule = paymentSchedule(bRow, latest, priorTx);
+      guardClauses.push(
+        "(SELECT value FROM money_meta WHERE key = ?) IS ?",
+        "(SELECT value FROM money_meta WHERE key = ?) IS ?",
+      );
+      guardArgs.push(
+        `bill-head:${billId}`,
+        bRow.schedule_head ?? null,
+        `bill-schedule:${id}`,
+        latest.schedule_before ?? null,
+      );
       const priorAmt = priorTx ? num(priorTx.amount_minor) : null;
       const prevPriorAmt = prevPriorTx ? num(prevPriorTx.amount_minor) : null;
       // An earlier payment amount is not proof of the previous estimate. Preserve
       // the current value for legacy payments and superseding manual decisions.
-      const latest = latestBillTxs?.[0];
       const expected = num(bRow.expected_amount_minor);
-      const previous = Number(latest?.estimate_before);
+      const previous = Number(latest.estimate_before);
       const nextExpected =
         bRow.amount_kind === "variable" &&
-        expected === num(latest?.amount_minor) &&
-        String(previous) === latest?.estimate_before &&
+        expected === num(latest.amount_minor) &&
+        String(previous) === latest.estimate_before &&
         Number.isSafeInteger(previous) &&
         previous >= 0
           ? previous
@@ -2074,16 +2121,12 @@ export async function deleteTransaction(
           });
           reversed.push(`bill ${billId} estimate restored`);
         }
-      } else if (billUntouchedSincePay) {
-        const prevDue = retreatDateByCycle(
-          str(bRow.next_due_date),
-          str(bRow.cycle) || "monthly",
-          num(bRow.due_day) || 1,
-        );
-        const softDay = bRow.soft_due_day === null || bRow.soft_due_day === undefined ? null : num(bRow.soft_due_day);
-        const softBefore =
-          bRow.soft_days_before === null || bRow.soft_days_before === undefined ? null : num(bRow.soft_days_before);
-        const prevSoft = softDueForCycle(prevDue, softDay, softBefore);
+      } else if (schedule) {
+        const { hard: prevDue, soft: prevSoft, previous } = schedule;
+        stmts.push({
+          sql: "UPDATE money_meta SET value = ? WHERE key = ?",
+          args: [`${num(bRow.revision) + 1}:${previous}`, `bill-head:${billId}`],
+        });
         stmts.push({
           sql: `UPDATE money_bills
                 SET next_due_date = ?, next_soft_due_date = ?, last_paid_amount_minor = ?, prev_paid_amount_minor = ?,
