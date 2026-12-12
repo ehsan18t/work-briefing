@@ -10,6 +10,7 @@ import {
   IconUsers,
 } from "@tabler/icons-react";
 import { useRef } from "react";
+import { searchableSelect } from "../../design-system/primitives/searchableSelect";
 import { projects } from "../reference/constants/projects";
 import type { PreviewState } from "../types/PreviewState";
 import styles from "./Benchmark.module.css";
@@ -17,16 +18,7 @@ import { teamIcons, teams } from "./constants/teams";
 import { useBenchmark } from "./hooks/useBenchmark";
 import { ProjectMark } from "./ProjectMark";
 
-const menu = {
-  root: styles.property,
-  input: styles.control,
-  wrapper: styles.wrapper,
-  label: styles.label,
-  section: styles.icon,
-  dropdown: styles.dropdown,
-  option: styles.option,
-  empty: styles.empty,
-};
+const property = { root: styles.property, label: styles.label };
 
 export function Benchmark({ state }: { state: PreviewState }) {
   const form = useBenchmark(state);
@@ -36,17 +28,12 @@ export function Benchmark({ state }: { state: PreviewState }) {
   const disabled = loading || state === "disabled";
   const field = { readOnly, disabled };
   const choice = { ...field, "aria-readonly": readOnly, labelPosition: "left" as const };
-  const row = { body: styles.row, label: styles.choice, labelWrapper: styles.choiceText };
   const search = {
     ...field,
-    searchable: true,
-    selectFirstOptionOnChange: true,
-    selectFirstOptionOnDropdownOpen: true,
-    openOnFocus: false,
+    ...searchableSelect,
     rightSectionPointerEvents: "none" as const,
     leftSectionPointerEvents: "none" as const,
     rightSection: <IconChevronDown size={18} aria-hidden="true" />,
-    comboboxProps: { transitionProps: { duration: 180, transition: "pop-top-left" as const } },
   };
   const success = state === "success" && !!form.values.title.trim();
   const TitleIcon = disabled || readOnly ? IconLock : success ? IconCheck : IconPencil;
@@ -83,7 +70,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
             </>
           )}
           nothingFoundMessage="No matching projects"
-          classNames={menu}
+          classNames={property}
           loading={loading}
           {...search}
           {...form.getInputProps("project")}
@@ -99,7 +86,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
           ref={teamInput}
           nothingFoundMessage="No matching teams"
           placeholder={form.values.teams.length ? "" : "Search teams"}
-          classNames={{ ...menu, pillsList: styles.pills, inputField: styles.search }}
+          classNames={property}
           renderOption={({ option, checked }) => {
             const Icon = teamIcons[option.label];
             return (
@@ -115,7 +102,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
             return (
               <Pill
                 data-team={value}
-                classNames={{ root: styles.tag, remove: styles.remove, label: styles.tagLabel }}
+                className={styles.tag}
                 withRemoveButton={!readOnly && !disabled}
                 removeButtonProps={{
                   "aria-label": `Remove ${value}`,
@@ -143,7 +130,6 @@ export function Benchmark({ state }: { state: PreviewState }) {
               Ready for review
             </>
           }
-          classNames={{ ...row, input: styles.mark, icon: styles.check }}
           {...choice}
           {...form.getInputProps("review", { type: "checkbox" })}
         />
@@ -154,8 +140,6 @@ export function Benchmark({ state }: { state: PreviewState }) {
               Remind me tomorrow
             </>
           }
-          withThumbIndicator={false}
-          classNames={{ ...row, track: styles.track, thumb: styles.thumb }}
           {...choice}
           {...form.getInputProps("reminder", { type: "checkbox" })}
         />

@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Autocomplete,
   Button,
   Checkbox,
   CloseButton,
@@ -10,16 +11,24 @@ import {
   defaultVariantColorsResolver,
   Input,
   InputWrapper,
+  Menu,
   Modal,
+  MultiSelect,
   PasswordInput,
+  Pill,
   Popover,
   Radio,
+  Select,
   Switch,
+  TagsInput,
 } from "@mantine/core";
 import styles from "./theme.module.css";
 import { dark, lagoon, light } from "./tokens/colors";
 
-const choice = { body: styles.choice, label: styles.choiceLabel };
+const choice = { body: styles.row, label: styles.choice, labelWrapper: styles.choiceText };
+const popup = { dropdown: styles.dropdown, option: styles.option, empty: styles.empty };
+const multiple = { ...popup, pillsList: styles.pills, inputField: styles.search, wrapper: styles.multiple };
+const picker = { comboboxProps: { transitionProps: { duration: 180, transition: "pop-top-left" as const } } };
 const mark = { iconColor: "var(--wb-on-accent)" };
 
 export const theme = createTheme({
@@ -52,16 +61,29 @@ export const theme = createTheme({
     Button: Button.extend({ classNames: { root: styles.button, label: styles.buttonLabel } }),
     ActionIcon: ActionIcon.extend({ classNames: { root: styles.target } }),
     CloseButton: CloseButton.extend({ classNames: { root: styles.target } }),
-    Input: Input.extend({ classNames: { wrapper: styles.field, input: styles.control } }),
+    Input: Input.extend({ classNames: { wrapper: styles.wrapper, input: styles.control, section: styles.icon } }),
+    InputClearButton: Input.ClearButton.extend({ classNames: { root: styles.target } }),
     InputWrapper: InputWrapper.extend({ classNames: { label: styles.label } }),
     PasswordInput: PasswordInput.extend({
       defaultProps: { visibilityToggleFocusable: true },
       classNames: { visibilityToggle: styles.target },
     }),
-    Checkbox: Checkbox.extend({ defaultProps: mark, classNames: { ...choice, input: styles.mark } }),
-    Radio: Radio.extend({ defaultProps: mark, classNames: { ...choice, radio: styles.mark } }),
-    Switch: Switch.extend({ classNames: { ...choice, track: styles.track, thumb: styles.thumb } }),
-    Combobox: Combobox.extend({ classNames: { option: styles.option } }),
+    Checkbox: Checkbox.extend({
+      defaultProps: mark,
+      classNames: { ...choice, input: styles.mark, icon: styles.check },
+    }),
+    Radio: Radio.extend({ defaultProps: mark, classNames: { ...choice, radio: styles.radio, icon: styles.check } }),
+    Switch: Switch.extend({
+      defaultProps: { withThumbIndicator: false },
+      classNames: { ...choice, track: styles.track, thumb: styles.thumb },
+    }),
+    Combobox: Combobox.extend({ classNames: popup }),
+    Select: Select.extend({ defaultProps: picker, classNames: popup }),
+    MultiSelect: MultiSelect.extend({ defaultProps: picker, classNames: multiple }),
+    TagsInput: TagsInput.extend({ defaultProps: picker, classNames: multiple }),
+    Autocomplete: Autocomplete.extend({ defaultProps: picker, classNames: popup }),
+    Pill: Pill.extend({ classNames: { root: styles.tag, label: styles.tagLabel, remove: styles.remove } }),
+    Menu: Menu.extend({ classNames: { dropdown: styles.dropdown, item: styles.option } }),
     Popover: Popover.extend({ defaultProps: { transitionProps: { duration: 180 } } }),
     Modal: Modal.extend({ defaultProps: { transitionProps: { duration: 220 } } }),
     Drawer: Drawer.extend({ defaultProps: { transitionProps: { duration: 260 } } }),
@@ -69,6 +91,9 @@ export const theme = createTheme({
 });
 
 const roles = {
+  "--wb-tint": "color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface))",
+  "--wb-halo": "0 0 0 5px color-mix(in srgb, var(--wb-accent) 12%, transparent)",
+  "--wb-well": "var(--wb-surface)",
   "--wb-accent": "var(--mantine-primary-color-filled)",
   "--mantine-primary-color-contrast": "var(--wb-on-accent)",
   "--mantine-color-body": "var(--wb-canvas)",
@@ -93,7 +118,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     "--wb-hover": "140ms",
     "--wb-toggle": "160ms",
     "--wb-ease": "ease-out",
-    "--wb-ring": "2px solid var(--wb-focus)",
+    "--wb-ring": "2px solid var(--wb-accent)",
     "--wb-offset": "2px",
     "--wb-gutter": "max(var(--mantine-spacing-md), env(safe-area-inset-left), env(safe-area-inset-right))",
     "--wb-bottom": "max(var(--mantine-spacing-md), env(safe-area-inset-bottom))",

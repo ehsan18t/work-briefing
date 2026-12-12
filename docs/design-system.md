@@ -16,13 +16,14 @@ Choosing another example or state, or entering/leaving frame mode, starts a new 
 
 | Example | What to try |
 | --- | --- |
+| Task details | Start at `/playground.html?example=benchmark&preview`. Edit the title, choose a project, remove a team and change the two independent settings. |
 | Form | Edit the reference task, validate fields, submit and wait for local feedback. |
 | [Fields](ui-fields.md) | Search venues, edit multiple values, enter a budget, choose a day and a date range. |
 | [Actions](ui-interaction.md) | Change a weekly handoff, inspect progress, open presets, switch detail and preview. |
 | [Patterns](ui-collection.md) | Compare Sessions with Rooms, search, select across pages, inspect an item, add a row and confirm a reset. See [dialogs](ui-dialogs.md). |
 
 To open a specific starting point, use e.g. `/playground.html?example=patterns&state=error`.
-Example keys are `form`, `fields`, `actions`, `patterns`. States are `default`, `empty`, `long`,
+Example keys are `benchmark`, `form`, `fields`, `actions`, `patterns`. States are `default`, `empty`, `long`,
 `error`, `loading`, `success`, `disabled` and `readonly`. Use Default to exercise real local changes;
 Loading holds the pending appearance for inspection. Use the controls themselves to examine
 focus, hover and press rather than toggling a simulated screenshot.
@@ -40,11 +41,12 @@ Use Mantine directly. Register `theme` and `cssVariablesResolver` from
 [`playground/main.tsx`](../web/src/playground/main.tsx) for the provider setup. Do not import
 the bootstrap into a feature. The development entry is the only consumer in this milestone.
 
-Ledger uses flat surfaces and fine rules. On a 390 px direction study the unboxed field had
-40 px more space than a raised, padded card. Reserve elevation for overlays, not every row.
+Task details is the visual reference. Let the editable title carry the hierarchy. Keep groups
+unboxed and reserve fine rules for major divisions. Fields sit on softly shaded surfaces rather
+than permanent outlines. Use icons to distinguish the project, team and reminder at a glance.
 Use a 16/24 system face for body text and inputs, 14/20 labels, 13/18 secondary metadata,
 tabular numerals for aligned figures, and 18–20 px line icons with an accessible action label.
-The default spacing scale is 8/12/16/24/32 px, radius 8 px and target 44 px at 100% font size.
+The default spacing scale is 8/12/16/24/32 px, radius 8 px (12 px for fields) and minimum target 44 px at 100% font size.
 Use Mantine’s spacing, radius and typography props. For simple layout, use literal Tailwind v4
 utilities with the `tw:` prefix (e.g. `tw:flex tw:items-center`). Use `tw:text-muted` and
 `tw:text-accent` for Ledger colors that follow the active theme. Keep component states and
@@ -57,6 +59,11 @@ omitted so the utilities do not reset Mantine controls. The app entry does not i
 - Colors: `--wb-canvas`, `--wb-surface`, `--wb-text`, `--wb-muted`, `--wb-rule` (decorative),
   `--wb-edge` (controls), `--wb-disabled`, `--wb-accent`, `--wb-on-accent`, `--wb-focus`,
   `--wb-success`, `--wb-warning`, `--wb-danger`. Status needs text, not color alone.
+- Fields: use `--wb-well` (surface by default; set to `var(--wb-canvas)` on a light or dark
+  surface), `--wb-tint` for hover/selected fills and `--wb-halo` for the outer focus glow.
+  Standard single-line inputs are 50 px tall. Keep labels visible, make decorative input
+  sections pointer-transparent and name interactive sections. A clear action needs a
+  keyboard stop and must send focus back to the edited field.
 - Geometry: `--wb-measure`, `--wb-gutter`, `--wb-bottom`, `--wb-target`; use Mantine defaults for
   breakpoints, shadows and overlay stacking. Adapt local layouts with container queries.
 - Motion: press 90 ms, hover 140 ms, toggle 160 ms, popover 180 ms, dialog 220 ms, drawer 260 ms.
@@ -72,6 +79,15 @@ omitted so the utilities do not reset Mantine controls. The app entry does not i
 | `<Checkbox label="Review the brief" />` | Use for selection or completion. Space or tap the label toggles. Human-readable text must remain visible when checked. |
 | `<Switch label="Remind me" />` | Change a setting immediately in the sample. Space or tap toggles. Preserve a stable label. |
 | `<Radio.Group label="Schedule">` with labeled `Radio` children | Exactly one choice; Tab to the group, arrows to change, tap the desired label. Disable the group when immutable. |
+
+Spread [`searchableSelect`](../web/src/design-system/primitives/searchableSelect.ts) into a
+searchable `Select` or `MultiSelect` backed by a local list. The first match is highlighted even
+when a paste opens the menu and removes the old selection from the results. Verify with
+“Oper” → Enter → Tab: the project stays Operations. Do not transfer this policy to a free-text
+or remote suggestion list. Options grow from 44 px for wrapped labels. Keep selected
+labels in 28 px pills with named 44 px removal targets and 12 px glyphs. With a custom
+`renderPill`, explicitly unhide each remove button from assistive technology, allow Tab,
+restore focus to the input after removal and omit removal for locked values.
 
 Keep a single named component per TSX file; put handlers, state and effects in its owning hook.
 Use existing Mantine APIs before adding wrappers. See [architecture and review checks](ui-checks.md)

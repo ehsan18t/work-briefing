@@ -19,69 +19,365 @@
   line-height: var(--mantine-line-height-sm);
 }
 
-.field {
-  min-inline-size: 0;
-  --input-height-sm: var(--wb-target);
-  --input-height-md: var(--wb-target);
-  --input-bd-focus: var(--wb-focus);
-  --input-bg: var(--wb-surface);
+.button[data-variant="outline"],
+.button[data-variant="default"] {
+  border-color: transparent;
+  background: var(--wb-tint);
+  color: var(--wb-accent);
 }
 
-.field:not([data-error], [data-success]) {
-  --input-bd: var(--wb-edge);
+.button[data-disabled],
+.target[data-disabled] {
+  color: var(--wb-muted);
+  background: var(--wb-disabled);
 }
 
-.control {
-  min-inline-size: 0;
-  max-inline-size: 100%;
-  font-size: var(--mantine-font-size-md);
-}
-
-.control:focus-visible,
-.control:has(input:focus-visible) {
+.button:focus-visible,
+.target:focus-visible {
   outline: var(--wb-ring);
   outline-offset: var(--wb-offset);
 }
 
 .label {
-  margin-block-end: calc(var(--mantine-spacing-xs) / 2);
-  font-weight: 600;
+  margin-block-end: var(--mantine-spacing-xs);
 }
 
-.choice,
-.choiceLabel {
+.label,
+.row .choice {
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  color: var(--wb-text);
+}
+
+.label:has(> svg),
+.row .choice {
   display: flex;
   align-items: center;
-  min-block-size: var(--wb-target);
+  gap: var(--mantine-spacing-sm);
 }
 
-.choiceLabel {
-  overflow-wrap: anywhere;
+.label svg,
+.choice svg {
+  color: var(--wb-muted);
+  flex-shrink: 0;
+  stroke-width: 1.75;
 }
 
-.mark:not(:checked, :indeterminate, :disabled) {
-  border-color: var(--wb-edge);
+.wrapper {
+  --input-height-sm: calc(var(--wb-target) + 6px);
+  --input-left-section-size: var(--wb-target);
+  --input-right-section-size: var(--wb-target);
+  min-inline-size: 0;
+  --input-height-md: calc(var(--wb-target) + 6px);
+  --input-section-color: var(--wb-muted);
+  --input-bg: var(--wb-well);
 }
 
-.track {
-  transition-duration: var(--wb-toggle);
+.wrapper .control {
+  color: var(--wb-text);
+  background: var(--wb-well);
+  border: none;
+  text-overflow: ellipsis;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-size: var(--mantine-font-size-md);
+  border-radius: var(--mantine-radius-md);
+  box-shadow: 0 2px 5px color-mix(in srgb, var(--wb-text) 6%, transparent);
+  transition:
+    background-color var(--wb-hover) var(--wb-ease),
+    box-shadow var(--wb-hover) var(--wb-ease);
+  font-weight: 500;
 }
 
-.choice:has(:enabled:not(:checked)) .track {
-  box-shadow: inset 0 0 0 1px var(--wb-edge);
+.multiple[data-multiline] .control {
+  padding-inline-start: var(--mantine-spacing-sm);
+  padding-block: 0;
+  display: flex;
+  align-items: center;
 }
 
-.choice:has(:enabled:not(:checked)) .thumb {
-  background-color: var(--wb-text);
+.wrapper[data-error] {
+  --input-section-color: var(--wb-danger);
 }
 
-.choice:has(:enabled:checked) .thumb {
-  background-color: var(--wb-on-accent);
+.wrapper[data-error] .control {
+  box-shadow: inset 0 0 0 1px var(--wb-danger);
+}
+
+.wrapper[data-success] {
+  --input-section-color: var(--wb-success);
+}
+
+.wrapper .control:is(:disabled, [data-disabled], :has(input:disabled)) {
+  opacity: 1;
+  color: var(--wb-muted);
+  box-shadow: none;
+  background: var(--wb-disabled);
+}
+
+.wrapper:has(:enabled:focus) .icon {
+  color: var(--wb-accent);
+}
+
+.wrapper .control:is(:focus, :has(input:focus)) {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--wb-accent),
+    var(--wb-halo);
+}
+
+.dropdown {
+  border: 0;
+  border-radius: var(--mantine-radius-md);
+  padding: calc(var(--mantine-spacing-xs) / 2);
+  background: var(--wb-surface);
+  box-shadow: var(--mantine-shadow-md);
 }
 
 .option {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+  min-block-size: var(--wb-target);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-sm);
+  gap: var(--mantine-spacing-sm);
+  transition: background-color var(--wb-press) var(--wb-ease);
+}
+
+.option svg {
+  flex-shrink: 0;
+}
+
+.option[data-checked] {
+  font-weight: 600;
+  color: var(--wb-accent);
+  background-color: var(--wb-tint);
+}
+
+.option[data-combobox-selected],
+.option[data-hovered],
+.option:not([data-combobox-disabled], [data-disabled]):hover {
+  color: var(--wb-on-accent);
+  background-color: var(--wb-accent);
+}
+
+.option:is([data-combobox-selected], :hover) > svg {
+  color: inherit;
+}
+
+.empty {
+  padding: var(--mantine-spacing-md);
+  color: var(--wb-muted);
+}
+
+.pills {
+  min-inline-size: 0;
+  flex: 1;
+  gap: 0 var(--mantine-spacing-xs);
+}
+
+.tag {
+  --pill-height-sm: 1.75rem;
+  margin-block: calc((var(--wb-target) - var(--pill-height)) / 2);
+  border-radius: var(--mantine-radius-sm);
+  flex: none;
+  color: var(--wb-tag-tone, var(--wb-accent));
+  background: color-mix(in srgb, var(--wb-tag-tone, var(--wb-accent)) 10%, var(--wb-surface));
+  font-weight: 600;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.tagLabel {
+  display: inline-flex;
+  gap: calc(var(--mantine-spacing-xs) / 2);
+  align-items: center;
+}
+
+.tag .remove svg {
+  inline-size: var(--mantine-spacing-sm);
+  block-size: var(--mantine-spacing-sm);
+}
+
+.tag .remove {
+  min-inline-size: var(--wb-target);
+  min-block-size: var(--wb-target);
+  padding: 0;
+  border-radius: 0;
+  margin-inline: calc(-1 * var(--mantine-spacing-sm)) calc(-1 * var(--mantine-spacing-xs));
+  color: inherit;
+}
+
+@container (max-width: 20rem) {
+  .multiple[data-multiline] {
+    --input-right-section-size: var(--mantine-spacing-xl);
+  }
+
+  .multiple[data-multiline] .control {
+    padding-inline-start: var(--mantine-spacing-xs);
+  }
+}
+
+.remove:focus-visible {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: -3px;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.search {
+  font-size: var(--mantine-font-size-md);
+  block-size: var(--wb-target);
+  min-width: min(100%, var(--wb-target));
+}
+
+.search:focus-visible {
+  outline: none;
+}
+
+.row,
+.row .choice {
   min-block-size: var(--wb-target);
   display: flex;
   align-items: center;
   overflow-wrap: anywhere;
+}
+.row {
+  position: relative;
+}
+
+[data-label-position="left"] > .row > .choiceText {
+  flex: 1;
+}
+
+.choice::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.row .mark {
+  border-radius: 0.375rem;
+}
+.row :is(.mark, .radio) {
+  background: var(--wb-surface);
+  border-color: var(--wb-edge);
+  transition:
+    background-color var(--wb-toggle) var(--wb-ease),
+    border-color var(--wb-toggle) var(--wb-ease);
+}
+
+.row .track {
+  --switch-height: 1.5rem;
+  --switch-width: var(--wb-target);
+  --switch-thumb-size: 1.125rem;
+  --switch-track-label-padding: 0.1875rem;
+  background: var(--wb-muted);
+  border: 1px solid transparent;
+}
+
+.row input:where(:enabled):not(:checked) + .track {
+  box-shadow: inset 0 0 0 1px var(--wb-edge);
+}
+
+.row .check {
+  color: var(--wb-on-accent);
+  transition-duration: var(--wb-toggle);
+}
+
+.row :is(.mark, .radio):checked,
+.row .mark:is(:indeterminate, [data-indeterminate]),
+.row input:checked + .track {
+  border-color: var(--wb-accent);
+  background-color: var(--wb-accent);
+}
+
+.row .track .thumb {
+  transition: inset-inline-start var(--wb-toggle) var(--wb-ease);
+  background-color: var(--wb-surface);
+  border: none;
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+.row :is(.mark, .radio):focus-visible,
+.row input:focus-visible + .track {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 2px;
+  box-shadow: var(--wb-halo);
+}
+
+.row:has(:disabled) .choice {
+  color: var(--wb-muted);
+}
+
+.row:has(:disabled) :is(.track, .mark, .radio) {
+  background-color: var(--wb-disabled);
+  border: 1px solid var(--wb-edge);
+}
+
+.row:has(:disabled:checked) :is(.track, .mark, .radio),
+.row .mark:disabled:is(:indeterminate, [data-indeterminate]),
+.row:has(:disabled:not(:checked)) .thumb {
+  background-color: var(--wb-muted);
+}
+
+@media (hover: hover) {
+  .button:is([data-variant="outline"], [data-variant="default"]):not([data-disabled]):hover {
+    background: color-mix(in srgb, var(--wb-accent) 16%, var(--wb-surface));
+  }
+
+  .wrapper:not(:focus-within) .control:not(:disabled, :has(input:disabled)):hover,
+  .row:hover :is(.mark, .radio):enabled:not(:checked, [data-indeterminate]) {
+    background: var(--wb-tint);
+  }
+
+  .row:hover input:enabled:not(:checked) + .track {
+    background-color: var(--wb-text);
+  }
+}
+
+@media (forced-colors: active) {
+  .row {
+    --wb-disabled: Canvas;
+    --wb-muted: GrayText;
+    --wb-text: CanvasText;
+    --wb-surface: Canvas;
+    --wb-edge: CanvasText;
+    --wb-accent: Highlight;
+    --wb-on-accent: HighlightText;
+  }
+
+  .choice svg {
+    color: currentColor;
+  }
+
+  .row :is(.mark, .radio, .check, .track) {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+
+  .row .track {
+    background: CanvasText;
+  }
+
+  .wrapper .control,
+  .button,
+  .dropdown {
+    border: 1px solid CanvasText;
+  }
+
+  .option[data-hovered],
+  .option[data-combobox-selected],
+  .option:hover {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .wrapper .control:is(:focus, :has(input:focus)),
+  .row :is(.mark, .radio):focus-visible,
+  .row input:focus-visible + .track,
+  .remove:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
