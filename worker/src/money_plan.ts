@@ -58,8 +58,8 @@ import {
   addCalendarDays,
   addReminder,
   localDateTimeToUtcIso,
-  reminderCompletionWrite,
-  reminderView,
+  REMINDER_WITH_ANCHOR,
+  reminderCompletionWrites,
 } from "./reminders.ts";
 import { ACTIVE, addTask, taskStatusWrites } from "./tasks.ts";
 import { now } from "./users.ts";
@@ -879,14 +879,13 @@ async function planTransition(
   }
   if (action && row.reminder_id) {
     const reminderId = str(row.reminder_id);
-    const rem = await ws.one("SELECT * FROM reminders WHERE id = ?", [reminderId]);
+    const rem = await ws.one(`${REMINDER_WITH_ANCHOR} WHERE id = ?`, [reminderId]);
     if (rem) {
       claims.push({
         sql: "EXISTS (SELECT 1 FROM reminders WHERE id = ? AND remind_at = ? AND repeat_rule = ? AND done_at IS ?)",
         args: [reminderId, str(rem.remind_at), str(rem.repeat_rule), rem.done_at ?? null],
       });
-      const write = reminderCompletionWrite(reminderView(rem), tz);
-      if (write) writes.push(write);
+      writes.push(...reminderCompletionWrites(rem, tz));
     } else {
       claims.push({ sql: "NOT EXISTS (SELECT 1 FROM reminders WHERE id = ?)", args: [reminderId] });
     }
