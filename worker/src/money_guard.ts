@@ -17,7 +17,6 @@ import {
   accountView,
   addMonths,
   advanceDateByCycle,
-  categoryView,
   computeLocations,
   daysInMonth,
   ensureDefaultCategories,
@@ -45,7 +44,7 @@ const NON_CONSUMPTION_CATEGORIES = new Set([
 ]);
 
 /**
- * Loads the complete financial snapshot in ONE Turso HTTP subrequest (plus 1 seed call only on a brand-new workspace).
+ * Loads the complete financial snapshot in ONE Turso HTTP subrequest (plus one seed transaction for missing defaults).
  */
 export async function getMoneySummary(
   ws: Db,
@@ -149,7 +148,7 @@ export async function getMoneySummary(
   ]);
 
   checkTargetUnits(monthlyTargetRows, settings);
-  const categories = catRows.length > 0 ? catRows.map(categoryView) : await ensureDefaultCategories(ws);
+  const categories = await ensureDefaultCategories(ws, catRows);
   const allAccounts = accRows.map(accountView);
   const accounts = allAccounts.filter((a) => !a.archived);
   const accountNames = new Map(allAccounts.map((a) => [a.id, a.name]));
