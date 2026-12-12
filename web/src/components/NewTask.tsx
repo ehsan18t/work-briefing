@@ -12,15 +12,17 @@ import {
 } from "@mantine/core";
 import { DatePickerInput } from "@mantine/dates";
 import { useDisclosure } from "@mantine/hooks";
-import { notifications } from "@mantine/notifications";
 import { IconCalendarEvent, IconFlag, IconPlus, IconRepeat } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PRIORITY_LEVELS, type Priority, REPEAT_RULES, type RepeatRule, type TaskScope } from "../../../shared/types";
 import { api } from "../api";
 import { newOpId, PRIORITY_META, REPEAT_LABEL } from "../format";
+import { useScopeMode, useTaskNotice } from "../presentation";
 
 export function NewTask() {
+  const workOnly = useScopeMode() === "work";
+  const notify = useTaskNotice();
   const qc = useQueryClient();
   const [opened, { open, close }] = useDisclosure();
   const [title, setTitle] = useState("");
@@ -34,7 +36,7 @@ export function NewTask() {
     mutationFn: () =>
       api.addTask({
         title: title.trim(),
-        scope,
+        scope: workOnly ? "work" : scope,
         planned_date: planned,
         ...(priority ? { priority } : {}),
         ...(repeat ? { repeat_rule: repeat } : {}),
@@ -42,7 +44,7 @@ export function NewTask() {
         op_id: opId,
       }),
     onSuccess: ({ task }) => {
-      notifications.show({ color: "teal", title: "Task added", message: task.title });
+      notify({ color: "teal", title: "Task added", message: task.title }, "Work task added.");
       setTitle("");
       setPlanned(null);
       setPriority("");
@@ -55,7 +57,7 @@ export function NewTask() {
       qc.invalidateQueries({ queryKey: ["context"] });
     },
     onError: (err: Error) =>
-      notifications.show({ color: "red", title: "Task could not be added", message: err.message }),
+      notify({ color: "red", title: "Task could not be added", message: err.message }, "Task could not be added."),
   });
 
   return (
@@ -81,21 +83,23 @@ export function NewTask() {
           }}
         >
           <Stack gap="md">
-            <Stack gap={4}>
-              <Text size="sm" fw={500}>
-                Scope
-              </Text>
-              <SegmentedControl
-                fullWidth
-                size="xs"
-                value={scope}
-                onChange={(v) => setScope(v as TaskScope)}
-                data={[
-                  { value: "work", label: "Work" },
-                  { value: "personal", label: "Personal" },
-                ]}
-              />
-            </Stack>
+            {!workOnly && (
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>
+                  Scope
+                </Text>
+                <SegmentedControl
+                  fullWidth
+                  size="xs"
+                  value={scope}
+                  onChange={(v) => setScope(v as TaskScope)}
+                  data={[
+                    { value: "work", label: "Work" },
+                    { value: "personal", label: "Personal" },
+                  ]}
+                />
+              </Stack>
+            )}
             <TextInput
               data-autofocus
               label="Title"

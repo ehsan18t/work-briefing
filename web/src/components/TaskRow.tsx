@@ -1,6 +1,5 @@
 import { ActionIcon, Anchor, Checkbox, Group, Menu, Tooltip } from "@mantine/core";
 import { DatePicker } from "@mantine/dates";
-import { notifications } from "@mantine/notifications";
 import {
   IconArrowLeft,
   IconCalendarEvent,
@@ -22,11 +21,13 @@ import { useEffect, useRef, useState } from "react";
 import { PRIORITY_LEVELS, type Priority, type TaskPatch, type TaskView } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { day, localDayKey, ORIGIN_LABEL, PRIORITY_META, REPEAT_LABEL } from "../format";
+import { useTaskNotice } from "../presentation";
 
 const KIND: Record<string, string> = { review: "Review", rsvp: "RSVP", qa: "QA", reply: "Reply" };
 
 /** Edits and status changes, with conflicts shown instead of silently lost. */
 export function useTaskActions() {
+  const notify = useTaskNotice();
   const qc = useQueryClient();
   const done = () => {
     qc.invalidateQueries({ queryKey: ["brief"] });
@@ -36,11 +37,14 @@ export function useTaskActions() {
   };
   const onError = (err: Error) => {
     const conflict = err instanceof ApiError && err.status === 409;
-    notifications.show({
-      color: conflict ? "yellow" : "red",
-      title: conflict ? "Changed elsewhere" : "Not saved",
-      message: conflict ? "This task changed since you loaded it. The latest values are shown now." : err.message,
-    });
+    notify(
+      {
+        color: conflict ? "yellow" : "red",
+        title: conflict ? "Changed elsewhere" : "Not saved",
+        message: conflict ? "This task changed since you loaded it. The latest values are shown now." : err.message,
+      },
+      conflict ? "Task changed elsewhere; refreshing." : "Task was not saved.",
+    );
     done();
   };
   const status = useMutation({
@@ -50,12 +54,15 @@ export function useTaskActions() {
       const tz =
         qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
         qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
-      notifications.show({
-        message:
-          v.action === "complete" && v.task.repeat_rule
-            ? `${v.task.id} done. Next: ${day(d.task.due_date || d.task.planned_date, tz)}`
-            : `${v.task.id} ${v.action === "complete" ? "done" : v.action === "drop" ? "dropped" : "reopened"}`,
-      });
+      notify(
+        {
+          message:
+            v.action === "complete" && v.task.repeat_rule
+              ? `${v.task.id} done. Next: ${day(d.task.due_date || d.task.planned_date, tz)}`
+              : `${v.task.id} ${v.action === "complete" ? "done" : v.action === "drop" ? "dropped" : "reopened"}`,
+        },
+        "Task status updated.",
+      );
     },
     onError,
     onSettled: done,

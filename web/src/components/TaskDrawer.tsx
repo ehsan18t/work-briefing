@@ -22,7 +22,6 @@ import {
 import { DatePickerInput } from "@mantine/dates";
 import { useForm } from "@mantine/form";
 import { useMediaQuery } from "@mantine/hooks";
-import { notifications } from "@mantine/notifications";
 import { IconCheck, IconEdit, IconExternalLink, IconPlus } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -39,6 +38,7 @@ import {
 } from "../../../shared/types";
 import { ApiError, api } from "../api";
 import { day, localDayKey, PRIORITY_META, REPEAT_LABEL, when } from "../format";
+import { isWorkTask, useScopeMode, useTaskNotice } from "../presentation";
 import { useTaskActions } from "./TaskRow";
 import { SectionHeader } from "./ui";
 
@@ -69,6 +69,7 @@ function draftOf(t: TaskView, tz?: string): Draft {
 function TaskChecklist({ task }: { task: TaskView }) {
   const qc = useQueryClient();
   const [newItem, setNewItem] = useState("");
+  const notify = useTaskNotice();
   const items = parseChecklist(task.notes);
   const mutate = useMutation({
     mutationFn: (patch: TaskPatch) => api.editTask(task.id, patch),
@@ -83,7 +84,7 @@ function TaskChecklist({ task }: { task: TaskView }) {
     onError: (err: Error) => {
       qc.invalidateQueries({ queryKey: ["task", task.id] });
       qc.invalidateQueries({ queryKey: ["brief"] });
-      notifications.show({ color: "red", title: "Not saved", message: err.message });
+      notify({ color: "red", title: "Not saved", message: err.message }, "Task was not saved.");
     },
   });
 
@@ -142,6 +143,8 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
   const tz =
     qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
     qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
+  const workOnly = useScopeMode() === "work";
+  const notify = useTaskNotice();
   const form = useForm<Draft>({ initialValues: draftOf(task, tz) });
   const [conflict, setConflict] = useState<TaskView | null>(null);
   const [base, setBase] = useState(task);
@@ -166,7 +169,7 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
       if (v.planned_date !== orig.planned_date) patch.planned_date = v.planned_date;
       if (v.due_date !== orig.due_date) patch.due_date = v.due_date;
       if (v.priority !== orig.priority) patch.priority = v.priority;
-      if (v.scope !== orig.scope) patch.scope = v.scope;
+      if (!workOnly && v.scope !== orig.scope) patch.scope = v.scope;
       if (v.repeat_rule !== orig.repeat_rule) patch.repeat_rule = v.repeat_rule;
       if (v.notes !== orig.notes) patch.notes = v.notes;
       if (v.project !== orig.project) patch.project = v.project;
@@ -174,7 +177,7 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
     },
     onSuccess: ({ task: saved }) => {
       qc.setQueryData<TaskDetail>(["task", task.id], (detail) => detail && { ...detail, task: saved });
-      notifications.show({ message: `Saved ${saved.id}` });
+      notify({ message: `Saved ${saved.id}` }, "Work task saved.");
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["task", task.id] });
@@ -183,10 +186,19 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
     },
     onError: (err: Error) => {
       if (err instanceof ApiError && err.status === 409 && err.body.task) {
-        setConflict(err.body.task as TaskView);
+        const latest = err.body.task as TaskView;
+        if (workOnly && (!isWorkTask(latest) || latest.id !== task.id)) {
+          // The normal conflict view shows the latest title. If the task has
+          // moved out of work, close the editor rather than offering overwrite.
+          qc.setQueryData<TaskDetail>(["task", task.id], (detail) => detail && { ...detail, task: latest });
+          qc.invalidateQueries({ queryKey: ["tasks"] });
+          qc.invalidateQueries({ queryKey: ["brief"] });
+          return;
+        }
+        setConflict(latest);
         return;
       }
-      notifications.show({ color: "red", title: "Not saved", message: err.message });
+      notify({ color: "red", title: "Not saved", message: err.message }, "Task was not saved.");
     },
   });
 
@@ -273,20 +285,22 @@ function TaskEditor({ task, onDone }: { task: TaskView; onDone: () => void }) {
               />
             </SimpleGrid>
             <SimpleGrid className="wb-drawer-fields" cols={2} spacing="sm">
-              <Stack gap={4}>
-                <Text size="sm" fw={500}>
-                  Scope
-                </Text>
-                <SegmentedControl
-                  size="xs"
-                  value={form.values.scope}
-                  onChange={(v) => form.setFieldValue("scope", v as TaskScope)}
-                  data={[
-                    { value: "work", label: "Work" },
-                    { value: "personal", label: "Personal" },
-                  ]}
-                />
-              </Stack>
+              {!workOnly && (
+                <Stack gap={4}>
+                  <Text size="sm" fw={500}>
+                    Scope
+                  </Text>
+                  <SegmentedControl
+                    size="xs"
+                    value={form.values.scope}
+                    onChange={(v) => form.setFieldValue("scope", v as TaskScope)}
+                    data={[
+                      { value: "work", label: "Work" },
+                      { value: "personal", label: "Personal" },
+                    ]}
+                  />
+                </Stack>
+              )}
               <TextInput label="Project" maxLength={80} {...form.getInputProps("project")} />
             </SimpleGrid>
             <Textarea
@@ -322,6 +336,7 @@ function TaskReadView({
   editButton: React.Ref<HTMLButtonElement>;
 }) {
   const { task } = d;
+  const workOnly = useScopeMode() === "work";
   const qc = useQueryClient();
   const tz =
     qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
@@ -399,7 +414,7 @@ function TaskReadView({
             </Stack>
           )}
 
-          {d.evidence.length > 0 && (
+          {!workOnly && d.evidence.length > 0 && (
             <Stack gap="xs">
               <SectionHeader title="Evidence" count={d.evidence.length} />
               {d.evidence.map((e) => (
@@ -435,7 +450,7 @@ function TaskReadView({
             </Stack>
           )}
 
-          {d.history.length > 0 && (
+          {!workOnly && d.history.length > 0 && (
             <Stack gap="xs">
               <SectionHeader title="History" count={d.history.length} />
               <Timeline bulletSize={10} lineWidth={2}>
@@ -497,8 +512,12 @@ function TaskReadView({
 }
 
 export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+  const workOnly = useScopeMode() === "work";
   const detail = useQuery({ queryKey: ["task", id], queryFn: () => api.task(id) });
-  const d = detail.data;
+  // Titles, metadata and controls all depend on a positively work-scoped
+  // current record; a URL id (or a matching cached list row) is not evidence.
+  const d = !workOnly || (detail.data?.task.id === id && isWorkTask(detail.data.task)) ? detail.data : undefined;
+  const hidden = workOnly && !!detail.data && !d;
 
   const [editingIn, setEditingIn] = useState<"inspector" | "drawer" | null>(null);
   const wide = useMediaQuery("(min-width: 70em)", false, { getInitialValueInEffect: false });
@@ -522,9 +541,11 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
   const caption = (
     <Group gap="xs">
       <Text fw={600}>Task details</Text>
-      <Text size="xs" c="dimmed" className="wb-mono">
-        {id}
-      </Text>
+      {(!workOnly || d) && (
+        <Text size="xs" c="dimmed" className="wb-mono">
+          {id}
+        </Text>
+      )}
       {d && (
         <Badge size="xs" variant={d.task.status === "completed" ? "light" : "default"} color="teal">
           {d.task.status.replaceAll("_", " ")}
@@ -546,10 +567,11 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
     )
   ) : (
     <div className="wb-task-drawer-body">
+      {hidden && <Text size="sm">Only work tasks can be opened in work-only mode.</Text>}
       {detail.isPending && <Loader size="sm" role="status" aria-label="Loading task details" />}
       {detail.error && (
         <Alert color="red" title="Task unavailable">
-          {detail.error.message}
+          {workOnly ? "Could not load this work task." : detail.error.message}
           <Button variant="light" color="red" size="xs" mt="xs" onClick={() => detail.refetch()}>
             Try again
           </Button>
@@ -562,7 +584,7 @@ export function TaskDrawer({ id, onClose }: { id: string; onClose: () => void })
     return (
       <aside
         className="wb-task-drawer wb-task-inspector"
-        aria-label={`Task details ${id}`}
+        aria-label={workOnly && !d ? "Task details" : `Task details ${id}`}
         onKeyDown={(e) => {
           if (e.key === "Escape" && !editingIn) closeInspector();
         }}
