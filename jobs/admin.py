@@ -131,13 +131,17 @@ def cmd_provision(p: Platform, args: argparse.Namespace) -> None:
 
 
 def _import_clashes(dst: sqlite3.Connection, src: sqlite3.Connection) -> list[str]:
-    """IDs present in both databases that refer to different tasks, notes or patch records."""
+    """Check task IDs and sources, note IDs and patch IDs for conflicting identities."""
     clashes: list[str] = []
     dst_tasks = {
         r[0]: (r[1], r[2], r[3])
         for r in dst.execute("SELECT id, source_id, created_at, title FROM tasks")
     }
+    dst_sources = {source: tid for tid, (source, _, _) in dst_tasks.items() if source is not None}
     for tid, source_id, created_at, title in src.execute("SELECT id, source_id, created_at, title FROM tasks"):
+        if source_id in dst_sources and dst_sources[source_id] != tid:
+            clashes.append(f"tasks sharing source_id: remote={dst_sources[source_id]}, local={tid}")
+            continue
         existing = dst_tasks.get(tid)
         if existing is not None and existing != (source_id, created_at, title):
             clashes.append(f"tasks {tid}: remote={existing[2]!r}, local={title!r}")
