@@ -2147,6 +2147,19 @@ export async function searchTransactions(
   ws: Db,
   opts?: SearchTransactionsInput,
 ): Promise<{ transactions: MoneyTransactionView[]; total_minor: number; count: number }> {
+  const rawLimit = typeof opts?.limit === "number" && Number.isFinite(opts.limit) ? Math.trunc(opts.limit) : 100;
+  const limit = Math.min(Math.max(rawLimit, 1), 2000);
+  const { value } = await transactionPages(ws, opts, limit).next();
+  const transactions = value ?? [];
+  const total_minor = transactions.reduce((sum, t) => sum + t.amount_minor, 0);
+  return { transactions, total_minor, count: transactions.length };
+}
+
+async function* transactionPages(
+  ws: Db,
+  opts: SearchTransactionsInput | undefined,
+  listLimit?: number,
+): AsyncGenerator<MoneyTransactionView[], void> {
   const accounts = await listAccounts(ws, { includeArchived: true });
   const nameMap = new Map(accounts.map((a) => [a.id, a.name]));
 
@@ -2161,7 +2174,7 @@ export async function searchTransactions(
     where.push("account_id IS NULL");
   } else if (opts?.account) {
     const acc = resolveAccountFromList(accounts, opts.account, { allowArchived: true });
-    if (!acc) return { transactions: [], total_minor: 0, count: 0 };
+    if (!acc) return;
     where.push("(account_id = ? OR to_account_id = ?)");
     args.push(acc.id, acc.id);
   }
@@ -2182,8 +2195,6 @@ export async function searchTransactions(
     args.push(opts.until);
   }
 
-  const rawLimit = typeof opts?.limit === "number" && Number.isFinite(opts.limit) ? Math.trunc(opts.limit) : 100;
-  const limit = Math.min(Math.max(rawLimit, 1), 2000);
   const q = (opts?.q ?? "").trim().toLowerCase();
   const tag = (opts?.tag ?? "").trim().toLowerCase().replace(/^#+/, "");
 
@@ -2212,26 +2223,32 @@ export async function searchTransactions(
     where.push(`(${clauses.join(" OR ")})`);
   }
 
-  const sqlLimit = q || tag ? Math.min(2000, Math.max(limit * 2, limit)) : limit;
-  const rows = await ws.all(
-    `SELECT * FROM money_transactions WHERE ${where.join(" AND ")}
-     ORDER BY occurred_on DESC, created_at DESC, id DESC LIMIT ?`,
-    [...args, sqlLimit],
-  );
-  let txs = rows.map((r) => txView(r, nameMap));
-  if (tag) {
-    txs = txs.filter((t) => t.tags.some((x) => x.toLowerCase() === `#${tag}`));
+  const sqlLimit = listLimit === undefined ? 500 : q || tag ? Math.min(2000, listLimit * 2) : listLimit;
+  let cursor: string[] = [];
+  while (true) {
+    const seek = cursor.length ? " AND (occurred_on, created_at, id) < (?, ?, ?)" : "";
+    const rows = await ws.all(
+      `SELECT * FROM money_transactions WHERE ${where.join(" AND ")}${seek}
+       ORDER BY occurred_on DESC, created_at DESC, id DESC LIMIT ?`,
+      [...args, ...cursor, sqlLimit],
+    );
+    let txs = rows.map((r) => txView(r, nameMap));
+    if (tag) {
+      txs = txs.filter((t) => t.tags.some((x) => x.toLowerCase() === `#${tag}`));
+    }
+    if (qWords.length > 0) {
+      txs = txs.filter((t) => {
+        const hay =
+          `${t.id} ${t.merchant} ${t.note} ${t.category} ${t.account_name} ${t.to_account_name} ${t.tags.join(" ")}`.toLowerCase();
+        return qWords.every((w) => hay.includes(w));
+      });
+    }
+    yield txs.slice(0, listLimit);
+    // A page can have zero exact matches. Always advance by the last raw SQL row.
+    const last = rows.at(-1);
+    if (listLimit !== undefined || rows.length < sqlLimit || !last) return;
+    cursor = [str(last.occurred_on), str(last.created_at), str(last.id)];
   }
-  if (qWords.length > 0) {
-    txs = txs.filter((t) => {
-      const hay =
-        `${t.id} ${t.merchant} ${t.note} ${t.category} ${t.account_name} ${t.to_account_name} ${t.tags.join(" ")}`.toLowerCase();
-      return qWords.every((w) => hay.includes(w));
-    });
-  }
-  const sliced = txs.slice(0, limit);
-  const totalMinor = sliced.reduce((s, t) => s + t.amount_minor, 0);
-  return { transactions: sliced, total_minor: totalMinor, count: sliced.length };
 }
 
 /** Sanitizes text cells against Excel/Sheets formula injection while preserving RFC-4180 quoting. */
@@ -2240,8 +2257,7 @@ function csvCell(v: string, isNumeric = false): string {
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-export async function exportTransactionsCsv(ws: Db, opts?: SearchTransactionsInput): Promise<string> {
-  const { transactions } = await searchTransactions(ws, { ...opts, limit: 2000 });
+async function* csvChunks(ws: Db, opts?: SearchTransactionsInput): AsyncGenerator<string, void> {
   const header = [
     "id",
     "occurred_on",
@@ -2257,24 +2273,59 @@ export async function exportTransactionsCsv(ws: Db, opts?: SearchTransactionsInp
     "tags",
     "note",
   ].join(",");
-  const lines = transactions.map((t) =>
-    [
-      csvCell(t.id),
-      csvCell(t.occurred_on),
-      csvCell(t.budget_month),
-      csvCell(t.kind),
-      csvCell((t.amount_minor / 100).toFixed(2), true),
-      csvCell((t.fee_minor / 100).toFixed(2), true),
-      csvCell(t.currency),
-      csvCell(t.account_name),
-      csvCell(t.to_account_name),
-      csvCell(t.category),
-      csvCell(t.merchant),
-      csvCell(t.tags.join(" ")),
-      csvCell(t.note),
-    ].join(","),
-  );
-  return [header, ...lines].join("\n");
+  let prefix = header;
+  for await (const transactions of transactionPages(ws, opts)) {
+    if (!transactions.length) continue;
+    const lines = transactions.map((t) =>
+      [
+        csvCell(t.id),
+        csvCell(t.occurred_on),
+        csvCell(t.budget_month),
+        csvCell(t.kind),
+        csvCell((t.amount_minor / 100).toFixed(2), true),
+        csvCell((t.fee_minor / 100).toFixed(2), true),
+        csvCell(t.currency),
+        csvCell(t.account_name),
+        csvCell(t.to_account_name),
+        csvCell(t.category),
+        csvCell(t.merchant),
+        csvCell(t.tags.join(" ")),
+        csvCell(t.note),
+      ].join(","),
+    );
+    yield `${prefix}\n${lines.join("\n")}`;
+    prefix = "";
+  }
+  if (prefix) yield prefix;
+}
+
+export async function exportTransactionsCsv(ws: Db, opts?: SearchTransactionsInput): Promise<string> {
+  const chunks = [];
+  for await (const chunk of csvChunks(ws, opts)) chunks.push(chunk);
+  return chunks.join("");
+}
+
+export async function streamTransactionsCsv(
+  ws: Db,
+  opts?: SearchTransactionsInput,
+): Promise<ReadableStream<Uint8Array>> {
+  const chunks = csvChunks(ws, opts);
+  const encoder = new TextEncoder();
+  // Fail initial queries before committing HTTP headers. Later errors reject the body.
+  const first = await chunks.next();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!first.done) controller.enqueue(encoder.encode(first.value));
+    },
+    async pull(controller) {
+      const next = await chunks.next();
+      if (next.done) controller.close();
+      else controller.enqueue(encoder.encode(next.value));
+    },
+    async cancel() {
+      await chunks.return();
+    },
+  });
 }
 
 export function advanceDateByCycle(day: string, cycle: string, anchorDay: number): string {
