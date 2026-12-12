@@ -181,7 +181,7 @@ def workflows(context, f, checks):
     expect(page.get_by_text("Archive paperboard design", exact=True)).to_be_visible()
     assert any("q=Archive" in path and "scope=work" in path for _, path, _, _ in f.calls)
     button(page, "Clear search").click()
-    page.get_by_label("Filter by priority").click()
+    page.get_by_role("combobox", name="Filter by priority", exact=True).click()
     page.get_by_role("option", name="Low", exact=True).click()
     button(page, "Clear search and filters").click()
     expect(page.get_by_text(work_title, exact=True)).to_be_visible()
