@@ -23,15 +23,14 @@ async function currentConnection(ws: Db, generation: number): Promise<boolean> {
   return Boolean(await ws.one(`SELECT 1 WHERE ${CONNECTED}`, [generation]));
 }
 
-async function commitCalendar(ws: Db, generation: number, statements: Stmt[], guard?: Stmt): Promise<boolean> {
+async function commitCalendar(ws: Db, generation: number, statements: Stmt[], guard?: Stmt) {
   try {
-    await ws.tx(statements, {
+    return await ws.tx(statements, {
       sql: guard ? `${CONNECTED} AND (${guard.sql})` : CONNECTED,
       args: [generation, ...(guard?.args ?? [])],
     });
-    return true;
   } catch (err) {
-    if (err instanceof DbError && err.guard) return false;
+    if (err instanceof DbError && err.guard) return null;
     throw err;
   }
 }
@@ -278,6 +277,7 @@ function upsertCalendarStmt(
   payload: CalendarPayload,
   nowIso: string,
   tz: string,
+  reversal?: { value: string; raw: string },
 ): Stmt {
   const itemTs = utcStamp(payload.start, nowIso, tz);
   const serialized = JSON.stringify(payload);
@@ -286,6 +286,26 @@ function upsertCalendarStmt(
     threadId = `${sourceKey.split(":", 2).join(":")}:series:${threadId}`;
   }
   const modToken = `live-${itemTs}-${payload.status}-${payload.my_rsvp}`;
+  // A concurrent retry can announce the move while we fetch. Only revert silently
+  // if the exact cache and unannounced intent are still current inside the write.
+  if (reversal)
+    return {
+      sql: `UPDATE raw_items SET thread_id=?, item_timestamp=?, modified_token=?, payload_json=?, fetched_at=?
+      WHERE source_type='calendar' AND source_key=? AND payload_json=? AND ${CALENDAR_PREFIX}=?
+        AND EXISTS(SELECT 1 FROM meta WHERE key=? AND value=? AND ${UNANNOUNCED})`,
+      args: [
+        threadId,
+        itemTs,
+        modToken,
+        serialized,
+        nowIso,
+        sourceKey,
+        reversal.raw,
+        epochPrefix(sourceKey),
+        OUTBOX + sourceKey,
+        reversal.value,
+      ],
+    };
   return {
     sql: `INSERT INTO raw_items (source_key, source_type, thread_id, container, item_timestamp, modified_token, payload_json, processed, fetched_at, queued)
           VALUES (?, 'calendar', ?, ?, ?, ?, ?, 1, ?, 0)
@@ -333,13 +353,22 @@ function isImminentChange(change: CalendarChange, nowMs: number): boolean {
 // of the event. The current workspace row supplies the title and links at delivery time.
 const OUTBOX = "calendar-change:v1:";
 const MAX_PENDING = 64;
-type PendingChange = {
+type StoredChange = {
   nonce: string;
   generation: number;
   recipient: string;
   expires: number;
-  change: Exclude<CalendarChange, { kind: "new" }>;
+  created: number;
+  fromMs: number;
+  toMs: number | null;
 };
+type PendingChange = StoredChange & { change: Exclude<CalendarChange, { kind: "new" }>; unannounced: boolean };
+
+// An in-flight claim, ambiguous transport outcome or final receipt means the recipient
+// might have seen the move. In that case a return to the original time is news too.
+const UNANNOUNCED = `json_extract(meta.value,'$.uncertain') IS NULL AND NOT EXISTS (
+  SELECT 1 FROM notification_log WHERE dedup_key = 'calchange:' || substr(meta.key,${OUTBOX.length + 1})
+    || ':rescheduled:' || json_extract(meta.value,'$.fromMs') || '->' || json_extract(meta.value,'$.toMs'))`;
 
 function eventValidity(event: Record<string, unknown>, fresh: CalendarPayload) {
   if (fresh.status === "cancelled") return "valid";
@@ -378,6 +407,7 @@ function stillApplies(intent: PendingChange, payload: CalendarPayload): boolean 
     : intent.change.kind === "rescheduled" &&
         typeof intent.change.newStart === "string" &&
         typeof payload.start === "string" &&
+        payload.start.length > 10 &&
         payload.status !== "cancelled" &&
         sameMinuteWindow(payload.start, intent.change.newStart) &&
         !sameMinuteWindow(payload.start, intent.change.oldStart);
@@ -484,11 +514,19 @@ export async function notifyCalendarChange(
     const code = err instanceof HttpError ? (err.body?.telegram_error_code ?? err.body?.telegram_status) : null;
     if (typeof code !== "number" || ![400, 401, 403, 404].includes(code)) {
       spendBudget(budget, 1);
-      await ws.run(`DELETE FROM notification_log WHERE dedup_key = ? AND sent_at = ? AND ${CONNECTED}`, [
-        dedupKey,
-        lease,
-        generation,
-      ]);
+      const release = {
+        sql: `DELETE FROM notification_log WHERE dedup_key = ? AND sent_at = ? AND ${CONNECTED}`,
+        args: [dedupKey, lease, generation],
+      };
+      if (typeof code !== "number" || code === 408) {
+        await ws.tx([
+          release,
+          {
+            sql: "UPDATE meta SET value=json_set(value,'$.uncertain',1) WHERE key=? AND value=? AND changes()=1",
+            args: [key, pending.value],
+          },
+        ]);
+      } else await ws.run(release.sql, release.args);
       return;
     }
   }
@@ -575,9 +613,10 @@ export async function syncCalendarLive(
     { sql: `SELECT DISTINCT container FROM raw_items WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR}` },
     { sql: `SELECT ${CALENDAR_PREFIX} AS prefix WHERE ${CONNECTED}`, args: [generation] },
     {
-      sql: `SELECT m.key, m.value, r.payload_json, r.container FROM meta m
-            LEFT JOIN raw_items r ON r.source_key = substr(m.key, ${OUTBOX.length + 1}) AND r.source_type = 'calendar'
-            WHERE m.key GLOB '${OUTBOX}*' ORDER BY m.rowid LIMIT ${MAX_PENDING}`,
+      sql: `SELECT meta.key, meta.value, r.payload_json, r.container,
+            CASE WHEN json_valid(meta.value) THEN ${UNANNOUNCED} ELSE 0 END AS unannounced FROM meta
+            LEFT JOIN raw_items r ON r.source_key = substr(meta.key, ${OUTBOX.length + 1}) AND r.source_type = 'calendar'
+            WHERE meta.key GLOB '${OUTBOX}*' ORDER BY meta.rowid LIMIT ${MAX_PENDING}`,
     },
   ]);
   if (!connected.length) return;
@@ -594,7 +633,7 @@ export async function syncCalendarLive(
   }
 
   const calIds = (settings.calendar.calendar_ids.length ? settings.calendar.calendar_ids : ["primary"]).slice(0, 4);
-  const upsertsByKey = new Map<string, Stmt>();
+  const upsertsByKey = new Map<string, Stmt[]>();
   const retries = new Map<string, { intent: PendingChange; value: string; raw: string; container: string }>();
   const discard: Stmt[] = [];
   // Rotate pending items so a repeatedly failing first destination cannot monopolize a tight tick.
@@ -608,7 +647,16 @@ export async function syncCalendarLive(
     let intent: PendingChange;
     let payload: CalendarPayload;
     try {
-      intent = JSON.parse(value);
+      const stored: StoredChange = JSON.parse(value);
+      const oldStart = new Date(stored.fromMs).toISOString();
+      intent = {
+        ...stored,
+        unannounced: Boolean(row.unannounced),
+        change:
+          stored.toMs === null
+            ? { kind: "cancelled", oldStart }
+            : { kind: "rescheduled", oldStart, newStart: new Date(stored.toMs).toISOString() },
+      };
       payload = JSON.parse(raw);
     } catch {
       discard.push(discardChange(key, value));
@@ -616,7 +664,8 @@ export async function syncCalendarLive(
     }
     if (
       !canAlert ||
-      !intent?.change ||
+      !Number.isFinite(intent.fromMs) ||
+      (intent.toMs !== null && !Number.isFinite(intent.toMs)) ||
       !Number.isFinite(intent.expires) ||
       !payload ||
       intent.generation !== generation ||
@@ -644,16 +693,31 @@ export async function syncCalendarLive(
   const healthy = new Set<string>();
   const observed = new Map<string, CalendarPayload>();
   const pendingAlerts: { sourceKey: string; payload: CalendarPayload; change: CalendarChange }[] = [];
-  function queueChange(sourceKey: string, payload: CalendarPayload, change: CalendarChange) {
-    // No reversal message for a move the recipient was never told about.
-    const prior = retries.get(sourceKey)?.intent.change;
+  function recordEvent(
+    sourceKey: string,
+    calId: string,
+    threadId: string | null,
+    payload: CalendarPayload,
+    prev: CalendarPayload | null,
+    seeded: boolean,
+  ) {
+    const change = canAlert ? diffCalendarEvent(prev, payload, nowMs, seeded) : null;
+    const prior = retries.get(sourceKey);
     if (
-      prior?.kind === "rescheduled" &&
-      change.kind === "rescheduled" &&
-      sameMinuteWindow(prior.oldStart, change.newStart)
-    )
+      prior?.intent.unannounced &&
+      prior.intent.change.kind === "rescheduled" &&
+      change?.kind === "rescheduled" &&
+      sameMinuteWindow(prior.intent.change.oldStart, change.newStart)
+    ) {
+      upsertsByKey.set(sourceKey, [
+        upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz, prior),
+        { sql: "DELETE FROM meta WHERE changes()=1 AND key=? AND value=?", args: [OUTBOX + sourceKey, prior.value] },
+      ]);
+      retries.delete(sourceKey);
       return;
-    pendingAlerts.push({ sourceKey, payload, change });
+    }
+    upsertsByKey.set(sourceKey, [upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz)]);
+    if (change) pendingAlerts.push({ sourceKey, payload, change });
   }
   let vanishedChecked = 0; // Global per-user cap across all calendars to stay within Workers 50-subrequest budget.
 
@@ -720,17 +784,12 @@ export async function syncCalendarLive(
           prev.meet_link !== payload.meet_link;
         if (!changed) {
           const update = peopleUpdate(sourceKey, prev, payload, nowIso);
-          if (update) upsertsByKey.set(sourceKey, update);
+          if (update) upsertsByKey.set(sourceKey, [update]);
           continue;
         }
 
         const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
-        upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz));
-
-        if (canAlert) {
-          const diff = diffCalendarEvent(prev, payload, nowMs, hadExistingForCal);
-          if (diff) queueChange(sourceKey, payload, diff);
-        }
+        recordEvent(sourceKey, calId, threadId, payload, prev, hadExistingForCal);
       }
       if (!data.nextPageToken) break;
       pageToken = data.nextPageToken;
@@ -790,11 +849,7 @@ export async function syncCalendarLive(
           observed.set(sourceKey, fresh);
           if (stillApplies(retry.intent, fresh)) continue;
         }
-        upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, fresh, nowIso, tz));
-        if (canAlert) {
-          const diff = diffCalendarEvent(prev, fresh, nowMs, true);
-          if (diff) queueChange(sourceKey, fresh, diff);
-        }
+        recordEvent(sourceKey, calId, threadId, fresh, prev, true);
       }
     }
   }
@@ -857,8 +912,8 @@ export async function syncCalendarLive(
 
   // Batch all committed raw_items upserts into one Turso HTTP subrequest (excluding deferred retryable alerts).
   const toCommit: Stmt[] = [];
-  for (const [k, stmt] of upsertsByKey.entries()) {
-    if (!deferredKeys.has(k)) toCommit.push(stmt);
+  for (const [k, statements] of upsertsByKey.entries()) {
+    if (!deferredKeys.has(k)) toCommit.push(...statements);
   }
   toCommit.push(...discard);
   for (const [sourceKey, { intent, value, raw, container }] of retries) {
@@ -972,24 +1027,44 @@ export async function verifyCalendarEventLive(
     const key = OUTBOX + sourceKey;
     let value = "";
     if (diff) {
-      const last =
-        diff.kind === "rescheduled"
-          ? Math.max(parseIso(diff.oldStart), parseIso(diff.newStart))
-          : parseIso(diff.oldStart);
+      const fromMs = parseIso(diff.oldStart);
+      const toMs = diff.kind === "rescheduled" ? parseIso(diff.newStart) : null;
+      const recipient = await sha256(chatId);
       value = JSON.stringify({
         nonce: crypto.randomUUID(),
         generation,
-        recipient: await sha256(chatId),
-        expires: Math.min(nowMs + 86_400_000, last + 10 * 60_000),
-        change: diff,
-      } satisfies PendingChange);
-      changes.push({ sql: "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", args: [key, value] });
+        recipient,
+        created: nowMs,
+        fromMs,
+        toMs,
+        expires: Math.min(nowMs + 86_400_000, Math.max(fromMs, toMs ?? fromMs) + 10 * 60_000),
+      } satisfies StoredChange);
+      // A second verification can see a reversal before the next periodic tick.
+      // Consume that unresolved move OR queue a new one, in the same transaction as its cache write.
+      if (toMs !== null)
+        changes.push({
+          sql: `DELETE FROM meta WHERE key=? AND json_extract(value,'$.generation')=?
+             AND json_extract(value,'$.recipient')=? AND json_extract(value,'$.expires')>?
+             AND abs(json_extract(value,'$.toMs') - ?) < 60000
+             AND abs(json_extract(value,'$.fromMs') - ?) < 60000 AND ${UNANNOUNCED}`,
+          args: [key, generation, recipient, nowMs, fromMs, toMs],
+        });
+      changes.push({
+        sql: `INSERT OR REPLACE INTO meta(key,value) SELECT ?,? ${toMs === null ? "" : "WHERE changes()=0"} RETURNING key`,
+        args: [key, value],
+      });
+    } else if (fresh.start.length === 10 && fresh.status !== "cancelled") {
+      changes.push({
+        sql: "DELETE FROM meta WHERE key=? AND json_extract(value,'$.generation')=? AND abs(json_extract(value,'$.toMs')-?)<60000",
+        args: [key, generation, Number.isFinite(cachedMs) ? cachedMs : null],
+      });
     }
     // A late verification must not replace a newer move or its pending notification.
     const guard = {
       sql: `${CALENDAR_PREFIX} = ? AND EXISTS (SELECT 1 FROM raw_items WHERE source_type = 'calendar'
             AND source_key = ? AND json_extract(payload_json,'$.start') IS ? AND json_extract(payload_json,'$.status') IS ?
             AND json_extract(payload_json,'$.my_rsvp') IS ?)
+            AND NOT EXISTS (SELECT 1 FROM meta WHERE key=? AND json_extract(value,'$.created')>?)
             ${diff ? `AND (SELECT count(*) FROM meta WHERE key GLOB '${OUTBOX}*' AND key <> ?) < ${MAX_PENDING}` : ""}`,
       args: [
         epochPrefix(sourceKey),
@@ -997,11 +1072,14 @@ export async function verifyCalendarEventLive(
         cached.start ?? null,
         cached.status ?? null,
         cached.my_rsvp ?? null,
+        key,
+        nowMs,
         ...(diff ? [key] : []),
       ],
     };
-    if (!(await commitCalendar(ws, generation, changes, guard).catch(() => false))) return stale;
-    if (diff && budgetLeft(budget) >= 3) {
+    const committed = await commitCalendar(ws, generation, changes, guard).catch(() => null);
+    if (!committed) return stale;
+    if (diff && committed.at(-1)?.length && budgetLeft(budget) >= 3) {
       await notifyCalendarChange(ws, env, chatId, settings, sourceKey, fresh, diff, generation, nowMs, budget, {
         value,
         raw: JSON.stringify(fresh),

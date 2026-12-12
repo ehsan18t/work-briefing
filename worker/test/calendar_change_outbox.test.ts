@@ -40,7 +40,7 @@ function fixture(t: TestContext) {
     chat: "fixture-recipient",
     messages: [] as string[],
     reads: 0,
-    provider: undefined as ((url: string) => Response) | undefined,
+    provider: undefined as ((url: string) => Response | Promise<Response>) | undefined,
     send: () => Response.json({ ok: true }),
   };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -63,8 +63,20 @@ function fixture(t: TestContext) {
     payload,
     pending: () => sql.prepare("SELECT value FROM meta WHERE key GLOB 'calendar-change:v1:*'").all(),
     receipt: () => sql.prepare("SELECT sent_at FROM notification_log").get()?.sent_at,
-    verify: (budget = { used: 0, limit: 5 }) =>
-      verifyCalendarEventLive(env, db, user, settings, calls.chat, key, payload(), cache, now, budget, 7),
+    verify: (budget = { used: 0, limit: 5 }, minute = 0) =>
+      verifyCalendarEventLive(
+        env,
+        db,
+        user,
+        settings,
+        calls.chat,
+        key,
+        payload(),
+        cache,
+        now + minute * 60_000,
+        budget,
+        cache.access.generation,
+      ),
     sync: (minutes = 5, budget = { used: 0, limit: 42 }) =>
       syncCalendarLive(env, db, user, settings, calls.chat, cache, now + minutes * 60_000, budget),
   };
@@ -362,5 +374,177 @@ for (const tombstone of [true, false]) {
     assert.equal(f.pending().length, 0);
     await f.sync(10);
     assert.equal(f.calls.messages.length, 2);
+  });
+}
+for (const path of ["list", "lookup", "verify"]) {
+  test(`timed move landing at midnight, superseded by all-day via ${path}: no timed replay`, async (t) => {
+    const f = fixture(t);
+    f.calls.next = event(948);
+    f.calls.send = () => new Response(null, { status: 503 });
+    await f.verify();
+    assert.equal(f.pending().length, 1);
+    f.calls.next = { id: "plan", summary: "All day", start: { date: "2026-12-02" }, end: { date: "2026-12-03" } };
+    f.calls.send = () => Response.json({ ok: true });
+    if (path === "lookup")
+      f.calls.provider = (url) => Response.json(url.includes("/events?") ? { items: [] } : f.calls.next);
+    if (path === "verify") await f.verify(undefined, 1);
+    else await f.sync();
+    assert.equal(f.payload().start, "2026-12-02");
+    assert.equal(f.pending().length, 0);
+    assert.equal(f.calls.messages.length, 1);
+  });
+}
+
+for (const target of [10, 9.5, 10.5]) {
+  test(`verified reversal to ${target} cancels only the unresolved move and uses one atomic write`, async (t) => {
+    const f = fixture(t);
+    f.calls.next = event(target === 10.5 ? 12 : 11);
+    f.calls.send = () => new Response(null, { status: 503 });
+    await f.verify();
+    assert.equal(f.pending().length, 1);
+    f.calls.next = event(target);
+    f.calls.send = () => Response.json({ ok: true });
+    const budget = { used: 0, limit: 5 };
+    await f.verify(budget, 1);
+    assert.equal(budget.used, 2);
+    assert.equal(f.calls.reads, 2);
+    assert.equal(f.payload().start, at(target));
+    assert.equal(f.pending().length, 0);
+    await f.sync();
+    assert.equal(f.calls.messages.length, 1);
+    assert.equal(f.receipt(), undefined);
+  });
+}
+
+for (const prior of [
+  "success",
+  "uncertain",
+  "inflight",
+  "expired",
+  "generation",
+  "recipient",
+  "material",
+  "cancellation",
+]) {
+  test(`verified correction not suppressed after ${prior}`, async (t) => {
+    const f = fixture(t);
+    f.calls.next = event(12);
+    f.calls.send = () => {
+      if (prior === "uncertain") throw Error("timeout");
+      return prior === "success" ? Response.json({ ok: true }) : new Response(null, { status: 503 });
+    };
+    if (prior === "inflight")
+      f.db.run = async () => {
+        throw Error("leave lease pending");
+      };
+    await f.verify();
+    if (prior === "expired")
+      f.sql
+        .prepare("UPDATE meta SET value=json_set(value,'$.expires',?) WHERE key GLOB 'calendar-change:v1:*'")
+        .run(now + 60_000);
+    if (prior === "generation") {
+      f.cache.access.generation = 8;
+      f.sql.exec("UPDATE google_connection SET generation=8");
+    }
+    if (prior === "recipient") f.calls.chat = "other";
+    f.calls.send = () => Response.json({ ok: true });
+    f.calls.next =
+      prior === "cancellation" ? { id: "plan", status: "cancelled" } : event(prior === "material" ? 11 : 10);
+    const budget = { used: 0, limit: 5 };
+    await f.verify(budget, 1);
+    assert.equal(budget.used, 5);
+    assert.equal(f.calls.messages.length, 2);
+    assert.equal(f.pending().length, 0);
+  });
+}
+
+test("a newer intent blocks stale verification even when the cache still matches", async (t) => {
+  const f = fixture(t);
+  f.calls.next = event(11);
+  f.calls.send = () => new Response(null, { status: 503 });
+  await f.verify();
+  f.sql
+    .prepare("UPDATE meta SET value=json_set(value,'$.created',?) WHERE key GLOB 'calendar-change:v1:*'")
+    .run(now + 120_000);
+  const newer = f.pending();
+  f.calls.next = event(10);
+  assert.equal((await f.verify(undefined, 1)).stillValid, false);
+  assert.deepEqual(f.pending(), newer);
+  assert.equal(f.payload().start, at(11));
+  assert.equal(f.calls.messages.length, 1);
+});
+
+test("a rollback while retiring an unresolved reversal leaves both original intent and cached move", async (t) => {
+  const f = fixture(t);
+  f.calls.next = event(11);
+  f.calls.send = () => new Response(null, { status: 503 });
+  await f.verify();
+  const before = f.pending();
+  f.sql.exec(
+    "CREATE TRIGGER reject_reversal BEFORE DELETE ON meta WHEN OLD.key GLOB 'calendar-change:v1:*' BEGIN SELECT RAISE(ABORT,'rollback'); END",
+  );
+  f.calls.next = event(10);
+  await f.verify(undefined, 1);
+  assert.deepEqual(f.pending(), before);
+  assert.equal(f.payload().start, at(11));
+  assert.equal(f.calls.messages.length, 1);
+});
+test("a concurrent successful retry prevents a stale silent reversal without blocking unrelated updates", async (t) => {
+  const f = fixture(t);
+  f.calls.next = event(15);
+  f.calls.send = () => new Response(null, { status: 429 });
+  await f.verify();
+  f.calls.send = () => Response.json({ ok: true });
+  let outer = true;
+  f.calls.provider = async () => {
+    if (!outer) return Response.json({ items: [event(15)] });
+    outer = false;
+    await f.sync(1);
+    assert.equal(f.pending().length, 0);
+    return Response.json({ items: [event(10), { ...event(1800), id: "unrelated" }] });
+  };
+  const budget = { used: 0, limit: 6 };
+  await f.sync(2, budget);
+  assert.equal(budget.used, 3);
+  assert.equal(f.calls.messages.length, 2);
+  assert.equal(f.payload().start, at(15));
+  assert.ok(f.sql.prepare("SELECT 1 FROM raw_items WHERE source_key='calendar:primary:unrelated'").get());
+  f.calls.provider = () => Response.json({ items: [event(10), { ...event(1800), id: "unrelated" }] });
+  await f.sync(3);
+  await f.sync(4);
+  assert.equal(f.calls.messages.length, 3);
+  assert.match(f.calls.messages[2] ?? "", /2:22 PM/);
+  assert.equal(f.payload().start, at(10));
+});
+
+for (const mutation of ["marker", "cache", "lease", "rollback", "none"]) {
+  test(`silent periodic reversal checks claim, intent and cached state atomically: ${mutation}`, async (t) => {
+    const f = fixture(t);
+    f.calls.next = event(15);
+    f.calls.send = () => new Response(null, { status: 429 });
+    await f.verify();
+    f.calls.provider = () => {
+      if (mutation === "marker")
+        f.sql.exec("UPDATE meta SET value=json_set(value,'$.nonce','new') WHERE key GLOB 'calendar-change:v1:*'");
+      if (mutation === "cache") f.sql.exec("UPDATE raw_items SET payload_json=json_set(payload_json,'$.title','new')");
+      if (mutation === "lease")
+        f.sql
+          .prepare("INSERT INTO notification_log(dedup_key,sent_at) VALUES(?,?)")
+          .run(`calchange:${key}:rescheduled:${Date.parse(at(10))}->${Date.parse(at(15))}`, `${at(1)}|pending:lease`);
+      if (mutation === "rollback")
+        f.sql.exec(
+          "CREATE TRIGGER reject_retirement BEFORE DELETE ON meta WHEN OLD.key GLOB 'calendar-change:v1:*' BEGIN SELECT RAISE(ABORT,'rollback'); END",
+        );
+      return Response.json({ items: [event(10)] });
+    };
+    const budget = { used: 0, limit: 6 };
+    if (mutation === "rollback") await assert.rejects(f.sync(2, budget), /rollback/);
+    else await f.sync(2, budget);
+    assert.equal(budget.used, 3);
+    assert.equal(f.calls.messages.length, 1);
+    assert.equal(f.payload().start, at(mutation === "none" ? 10 : 15));
+    assert.equal(f.pending().length, mutation === "none" ? 0 : 1);
+    if (mutation === "marker") assert.match(String(f.pending()[0]?.value), /"nonce":"new"/);
+    if (mutation === "cache") assert.equal(f.payload().title, "new");
   });
 }
