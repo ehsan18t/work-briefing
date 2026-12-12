@@ -122,9 +122,12 @@ export function parseMinor(
     minor = minorInput;
   } else if (majorInput !== undefined && majorInput !== null) {
     if (typeof majorInput === "string") {
-      const cleaned = majorInput.replace(/,/g, "").trim();
+      const cleaned = majorInput.trim();
       if (!cleaned) throw new HttpError(422, "invalid", `${field} is required.`);
-      const n = Number(cleaned);
+      // Only ungrouped decimals or complete Western (125,000) / South Asian (1,25,000) groups.
+      const decimal = /^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d*)?|\.\d+)$/;
+      if (!decimal.test(cleaned)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
+      const n = Number(cleaned.replace(/,/g, ""));
       if (!Number.isFinite(n)) throw new HttpError(422, "invalid", `${field} must be a valid number.`);
       minor = Math.round(Number(n.toPrecision(15)) * 100);
     } else if (typeof majorInput === "number") {
