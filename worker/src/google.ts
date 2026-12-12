@@ -114,6 +114,12 @@ const GOOGLE_CURSORS = [
 /** A new account also gets the first-run backfill again (jobs/refresh.py INITIAL_CURSORS). */
 const GOOGLE_MARKERS = ["last_sync_gmail", "last_sync_chat", "last_sync_drive"].map((c) => `initial_backfill:${c}`);
 
+// Shared with the hosted snapshot's connectors/calendar.py. Before the first
+// switch, preserve the original calendar keys and their notification receipts.
+export const CALENDAR_PREFIX =
+  "COALESCE((SELECT 'calendar@' || value || ':' FROM sync_state WHERE key = 'calendar_epoch'), '')";
+export const CURRENT_CALENDAR = `instr(source_key, ${CALENDAR_PREFIX}) = 1`;
+
 export async function saveConnection(
   env: Env,
   ws: Db,
@@ -125,6 +131,24 @@ export async function saveConnection(
 ) {
   const sealed = await seal(env.APP_KEY, `google:${user.id}`, refresh);
   await ws.tx([
+    // Compare inside the transaction, before replacing the account. A same-account
+    // reconnect changes the token generation, not the calendar baseline.
+    {
+      sql: `INSERT INTO sync_state(key, value)
+            SELECT 'calendar_epoch', lower(hex(randomblob(16))) FROM google_connection
+            WHERE id = 1 AND email <> '' AND email <> ?
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      args: [email],
+    },
+    // A manual pull carries this receipt rather than a Google generation.
+    // Invalidate old pulls even if they changed only RSVP tasks, not sync_state.
+    {
+      sql: `INSERT INTO meta(key, value)
+            SELECT 'snapshot_write_token', lower(hex(randomblob(16))) FROM google_connection
+            WHERE id = 1 AND email <> '' AND email <> ?
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      args: [email],
+    },
     {
       sql: "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
       args: [sealed, scopes, email, now()],

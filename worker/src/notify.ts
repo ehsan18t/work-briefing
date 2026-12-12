@@ -13,6 +13,7 @@ import {
 } from "./calendar_sync.ts";
 import { getMeetingAlertContext } from "./context.ts";
 import { type Db, type Row, str } from "./db.ts";
+import { CURRENT_CALENDAR } from "./google.ts";
 import { processMoneyCronAlerts } from "./money_telegram.ts";
 import { dueDay, parseIso } from "./ranking.ts";
 import { addCalendarDays, formatLocalTime, latestDueRecurringIso, localParts, reminderView } from "./reminders.ts";
@@ -242,6 +243,7 @@ async function processMeetingReminders(
         nowMs,
         budget,
         generation,
+        str(row.container),
       );
       if (!verified.stillValid || budgetLeft(budget) < 3) break;
 
@@ -457,9 +459,9 @@ export async function tickNotificationsForUser(
       args: [nowIso],
     },
     {
-      sql: `SELECT source_key, item_timestamp, payload_json, generation FROM raw_items
+      sql: `SELECT source_key, container, item_timestamp, payload_json, generation FROM raw_items
             JOIN google_connection ON google_connection.id = 1 AND google_connection.status = 'connected'
-            WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
+            WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR} AND item_timestamp >= ? AND item_timestamp <= ?
             ORDER BY item_timestamp ASC LIMIT 40`,
       args: [fromIso, toIso],
     },
