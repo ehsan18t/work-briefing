@@ -142,8 +142,8 @@ export async function provision(env: Env, email: string, name: string, sub: stri
 export async function userBySession(env: Env, token: string): Promise<User | null> {
   if (!token) return null;
   const row = await control(env).one(
-    "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.expires_at > ?",
-    [await sha256(token), now()],
+    "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND julianday(s.expires_at) > julianday(?)",
+    [await sha256(token), new Date().toISOString()],
   );
   return row ? toUser(row) : null;
 }
@@ -152,7 +152,7 @@ export async function createSession(env: Env, userId: string): Promise<string> {
   const token = secret("wbs");
   const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000).toISOString();
   await control(env).many([
-    { sql: "DELETE FROM sessions WHERE expires_at < ?", args: [now()] },
+    { sql: "DELETE FROM sessions WHERE julianday(expires_at) < julianday(?)", args: [new Date().toISOString()] },
     {
       sql: "INSERT INTO sessions(hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
       args: [await sha256(token), userId, now(), expires],
