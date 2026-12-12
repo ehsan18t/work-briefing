@@ -489,6 +489,8 @@ async function candidates(ws: Db, q: Query, opts: SearchOpts, batch: number) {
   const more = results.some((r) => r.length > CANDIDATES);
   const rows = results.flatMap((r) => r.slice(0, CANDIDATES));
   const strictCount = long.length ? Math.min(results[0]?.length ?? 0, CANDIDATES) : 0;
+  const short = { words: q.words.filter((w) => w.length < 3), phrase: "", id: null };
+  const shortMemo: Map<string, number>[] = [];
   const memo: Map<string, number>[] = [];
   const ranked = rows
     .map((r, i) => {
@@ -500,8 +502,10 @@ async function candidates(ws: Db, q: Query, opts: SearchOpts, batch: number) {
         source_id: str(r.source_id),
       });
       let s = score(q, doc, memo);
-      // Every word was found verbatim, perhaps deep in long notes the ranking does not read.
-      if (i < strictCount) s = Math.max(s, STRICT_FLOOR);
+      // FTS proves the long terms even deep in notes, but cannot verify short terms.
+      if (i < strictCount && (s > 0 || !short.words.length || score(short, doc, shortMemo) > 0)) {
+        s = Math.max(s, STRICT_FLOOR);
+      }
       return { id: str(r.id), i, s };
     })
     .filter((x) => x.s > 0)

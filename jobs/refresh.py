@@ -674,14 +674,23 @@ class Job:
         try:
             with self.log.engine():
                 pending = wdb.get_pending_transcripts()
-                spec = specs["briefing"]
-                clients = {s.name: LLMClient(s, counter) for s in specs.values()}
-                app.extract_pending_transcripts(pending, config, wdb, clients[specs["transcript"].name], retries)
+                transcript, spec = specs["transcript"], specs["briefing"]
+                client = None
+                transcript_quota = counter.left(transcript) <= 0
+                if not transcript_quota:
+                    client = LLMClient(transcript, counter)
+                    try:
+                        app.extract_pending_transcripts(pending, config, wdb, client, retries)
+                    except DailyLimitReached:
+                        # A provider limit need not be reflected in the local counter.
+                        transcript_quota = True
             unfinished = len(wdb.get_pending_transcripts())
             self.log.event(run=self.run_id, stage="transcripts", items=len(pending), pending=unfinished)
             self.checkpoint("transcripts")
             review_pending = wdb.get_sync_value(REVIEW_PENDING) == "1"
             if env("BRIEFING_SKIP_BRIEFING").lower() == "true":
+                if transcript_quota and unfinished:
+                    raise DailyLimitReached
                 left = self.pending(wdb)
                 self.ai_done = left == 0 and not review_pending
                 self.sources["ai"] = {
@@ -689,7 +698,21 @@ class Job:
                     "detail": f"Transcripts extracted; {left} item(s) left for manual briefing." if left else "Transcripts extracted.",
                 }
                 return
-            client = clients[spec.name]
+            # DailyCounter keys on model ID, not the configured profile alias.
+            shared_limit = transcript.id == spec.id and (transcript_quota or counter.left(transcript) <= 0)
+            if shared_limit or counter.left(spec) <= 0:
+                self.pending(wdb)
+                if review_pending or self.counts["pending_ai"] or (transcript_quota and unfinished):
+                    raise DailyLimitReached
+                self.ai_done = not unfinished
+                self.sources["ai"] = {
+                    "state": "ok" if self.ai_done else "partial",
+                    "detail": f"{unfinished} transcript(s) could not be extracted." if unfinished else "No briefing work pending.",
+                }
+                return
+            if client is None or transcript.name != spec.name:
+                with self.log.engine():
+                    client = LLMClient(spec, counter)
             tried: set[WorkKey] = set()
             while True:
                 budget_error: ValueError | None = None
@@ -765,10 +788,12 @@ class Job:
         if self.counts["pending_ai"]:
             problems.append(f"{self.counts['pending_ai']} item(s) still pending")
         if unfinished:
-            problems.append(f"{unfinished} transcript(s) could not be extracted")
+            reason = "reached the daily model limit" if transcript_quota else "could not be extracted"
+            problems.append(f"{unfinished} transcript(s) {reason}")
         if problems:
             self.ai_done = False
-            self.sources["ai"] = {"state": "partial", "detail": "; ".join(problems) + ". They wait for the next run."}
+            state = "quota" if transcript_quota and unfinished else "partial"
+            self.sources["ai"] = {"state": state, "detail": "; ".join(problems) + ". They wait for the next run."}
         else:
             self.sources["ai"] = {"state": "ok", "detail": f"{chunks_done} chunk(s)"}
 
