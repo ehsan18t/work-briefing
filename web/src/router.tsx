@@ -14,6 +14,7 @@ import {
   VisuallyHidden,
 } from "@mantine/core";
 import { useHotkeys } from "@mantine/hooks";
+import { Notifications, notificationsStore } from "@mantine/notifications";
 import {
   IconBrandGoogle,
   IconInbox,
@@ -35,13 +36,14 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, api, bindAccount } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextDrawer } from "./components/ContextDrawer";
 import { NewTask } from "./components/NewTask";
 import { TaskDrawer } from "./components/TaskDrawer";
 import { AppearanceControl, ThemeToggleIcon } from "./components/ThemeToggle";
+import { scopeWasSaved, setScopeMode, useScopeMode, workNotices } from "./presentation";
 
 function initials(email: string): string {
   const local = email.split("@")[0] ?? "";
@@ -57,26 +59,33 @@ const nav = [
   { to: "/settings", label: "Settings", icon: IconSettings },
 ] as const;
 
+function isWorkRoute(path?: string) {
+  return path === "/" || path === "/tasks" || path === "/tasks/";
+}
+
 function Navigation({ path, mobile = false }: { path: string; mobile?: boolean }) {
+  const workOnly = useScopeMode() === "work";
   return (
     <nav className={mobile ? "wb-mobile-nav" : "wb-nav"} aria-label={mobile ? "Mobile navigation" : "Main navigation"}>
-      {nav.map(({ to, label, icon: Icon }) => {
-        const active = to === "/" ? path === "/" : path.startsWith(to);
-        return (
-          <Link
-            key={to}
-            to={to}
-            className="wb-nav-link"
-            activeOptions={{ exact: true }}
-            aria-current={active ? "page" : undefined}
-          >
-            <span className="wb-nav-icon">
-              <Icon size={21} stroke={1.7} />
-            </span>
-            <span>{label}</span>
-          </Link>
-        );
-      })}
+      {nav
+        .filter(({ to }) => !workOnly || isWorkRoute(to))
+        .map(({ to, label, icon: Icon }) => {
+          const active = to === "/" ? path === "/" : path.startsWith(to);
+          return (
+            <Link
+              key={to}
+              to={to}
+              className="wb-nav-link"
+              activeOptions={{ exact: true }}
+              aria-current={active ? "page" : undefined}
+            >
+              <span className="wb-nav-icon">
+                <Icon size={21} stroke={1.7} />
+              </span>
+              <span>{label}</span>
+            </Link>
+          );
+        })}
     </nav>
   );
 }
@@ -165,16 +174,37 @@ function SignIn() {
 }
 
 function Shell() {
+  const workOnly = useScopeMode() === "work";
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [contextQuery, setContextQuery] = useState<string | null>(null);
   const { id: openTaskId, ctx: routeContext } = rootRoute.useSearch();
   const path = useRouterState({ select: (s) => s.location.pathname });
+  // During a pending navigation the mounted route can still be the previous one.
+  // Do not mount an Outlet unless both its actual match and its destination are safe.
+  const matched = useRouterState({ select: (s) => s.matches.at(-1)?.routeId });
+  const allowed = !workOnly || (isWorkRoute(path) && isWorkRoute(matched));
+  const q = useRouterState({ select: (s) => (s.location.search as { q?: string }).q });
+  useEffect(() => {
+    // Old links may contain mixed-view search text. Never render it while the
+    // replace is pending (Tasks also ignores q in work-only mode).
+    if (workOnly && (routeContext || q)) {
+      void navigate({
+        to: ".",
+        search: (prev) => {
+          const { ctx: _ctx, q: _q, ...rest } = prev as { ctx?: string; q?: string };
+          return rest;
+        },
+        replace: true,
+        resetScroll: false,
+      });
+    }
+  }, [workOnly, routeContext, q, navigate]);
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   useHotkeys([["mod+K", () => setPaletteOpen((o) => !o)]]);
   if (me.data) bindAccount(me.data.user.email);
-  const activeContext = contextQuery ?? routeContext ?? null;
+  const activeContext = !workOnly && (contextQuery ?? routeContext);
 
   if (me.isPending)
     return (
@@ -190,7 +220,7 @@ function Shell() {
           <Stack align="center" gap="sm">
             <Title order={4}>Connection problem</Title>
             <Text size="sm" c="dimmed" ta="center">
-              Could not reach the server: {me.error.message}
+              {workOnly ? "Could not reach the server." : `Could not reach the server: ${me.error.message}`}
             </Text>
             <Button size="sm" onClick={() => me.refetch()}>
               Try again
@@ -207,7 +237,8 @@ function Shell() {
   };
   const { email, name } = me.data.user;
   return (
-    <div className="wb-shell">
+    <div className="wb-shell" data-work-only={workOnly || undefined}>
+      <Notifications position="top-right" store={workOnly ? workNotices : notificationsStore} />
       <a className="wb-skip-link" href="#main-content">
         Skip to content
       </a>
@@ -216,6 +247,15 @@ function Shell() {
           <Brand />
           <Navigation path={path} />
           <div className="wb-header-actions">
+            {(workOnly || path !== "/") && (
+              <Button
+                size="compact-sm"
+                variant={workOnly ? "light" : "subtle"}
+                onClick={() => setScopeMode(workOnly ? "all" : "work")}
+              >
+                {workOnly ? "Exit work only" : "Work only"}
+              </Button>
+            )}
             <Tooltip label="Search or add (Ctrl+K)">
               <button
                 type="button"
@@ -227,15 +267,29 @@ function Shell() {
               </button>
             </Tooltip>
             <NewTask />
-            <AccountPopover email={email} name={name} logout={logout} />
+            {!workOnly && <AccountPopover email={email} name={name} logout={logout} />}
           </div>
         </div>
       </header>
       <div className="wb-work-area">
         <main className="wb-main" id="main-content" tabIndex={-1}>
-          <Outlet />
+          {workOnly && !scopeWasSaved() && (
+            <Text role="alert" mb="sm">
+              Work only is active here, but your browser couldn’t save it. Stop sharing before reloading or switching
+              tabs.
+            </Text>
+          )}
+          {allowed ? (
+            <Outlet />
+          ) : (
+            <Stack align="flex-start" gap="sm">
+              <Title order={1}>Hidden in work-only mode</Title>
+              <Text>Only work tasks are shown while presenting.</Text>
+              <Link to="/">Go to Today</Link>
+            </Stack>
+          )}
         </main>
-        {openTaskId && (
+        {allowed && openTaskId && (
           <TaskDrawer
             key={openTaskId}
             id={openTaskId}
