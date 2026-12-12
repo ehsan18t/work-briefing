@@ -8,7 +8,7 @@ import type { SavePlannedModalProps } from "./types/MoneyForms";
 
 export function SavePlannedModal(props: SavePlannedModalProps) {
   const { opened, onClose, currency } = props;
-  const { form, amount, catOptions, pending, submit, title } = useSavePlanned(props);
+  const { form, amount, catOptions, monthValue, pending, submit, title } = useSavePlanned(props);
   return (
     <ResponsiveDialog opened={opened} onClose={onClose} title="Plan a future expense" size="md">
       <Stack gap="sm">
@@ -24,9 +24,10 @@ export function SavePlannedModal(props: SavePlannedModalProps) {
         </FieldGroup>
         <FieldGroup>
           <TextInput
-            label="Target month (YYYY-MM, date TBD)"
-            placeholder="e.g. 2027-01 (leave blank for undated)"
+            label="Target month (YYYY-MM)"
+            placeholder={form.values.dueDate.slice(0, 7) || "Leave blank for undated"}
             {...form.getInputProps("targetMonth")}
+            value={monthValue}
           />
           <TextInput label="Exact date (optional)" type="date" {...form.getInputProps("dueDate")} />
         </FieldGroup>
