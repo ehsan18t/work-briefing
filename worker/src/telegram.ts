@@ -7,7 +7,6 @@ import { getContext } from "./context.ts";
 import { same, secret, sha256 } from "./crypto.ts";
 import { type Db, DbError, str } from "./db.ts";
 import { HttpError, json } from "./http.ts";
-import { listAccounts } from "./money.ts";
 import { CAPTURE_TTL_MS, captureKey, readCapture, saveCapture } from "./money_capture.ts";
 import {
   deliverMoneyCapture,
@@ -498,34 +497,21 @@ async function parseWithGemini(
   const apiKey = env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const [personalNotes, recentTasks, moneyAccounts, openBills] = await Promise.all([
+  const [personalNotes, recentTasks] = await Promise.all([
     listPersonalNotes(ws, { limit: 20 }),
     ws.all(
       "SELECT id, title, scope, status FROM tasks WHERE status NOT IN ('completed', 'cancelled') ORDER BY updated_at DESC LIMIT 20",
     ),
-    listAccounts(ws).catch(() => []),
-    ws
-      .all("SELECT id, name, next_due_date FROM money_bills WHERE status IN ('active', 'trial') LIMIT 20")
-      .catch(() => []),
   ]);
   const lp = localParts(Date.now(), tz);
   const notesHint = personalNotes.map((n) => `${n.id}: ${n.title}`).join("; ") || "none";
   const tasksHint =
     recentTasks.map((t) => `${str(t.id)} (${str(t.scope) || "work"}): ${str(t.title)}`).join("; ") || "none";
-  const accountsHint =
-    moneyAccounts
-      .map((a) => `${a.id}: ${a.name} (${a.type}${a.aliases.length ? `, aliases: ${a.aliases.join("/")}` : ""})`)
-      .join("; ") || "none";
-  const billsHint =
-    openBills.map((b) => `${str(b.id)}: ${str(b.name)} (due ${str(b.next_due_date)})`).join("; ") || "none";
-
   const systemPrompt = [
     "You are the command parser for Work Briefing, a personal, work & money assistant.",
     `Current local date & time: ${lp.day} ${lp.hhmm} (${tz}).`,
     `Existing personal lists (P-xxx): ${notesHint}.`,
     `Recent open tasks (T-xxx): ${tasksHint}.`,
-    `Money accounts (ACC-xxx): ${accountsHint}.`,
-    `Active recurring bills (BL-xxx): ${billsHint}.`,
     "Convert the user's message, voice note, or receipt/bank SMS screenshot into ONE JSON object with `action` and relevant fields.",
     "Task & briefing actions:",
     "- add_task: new work or personal task (title, scope='personal'|'work', priority='urgent'|'high'|'medium'|'low'|'', due_date='YYYY-MM-DD'|null, planned_date='YYYY-MM-DD'|null, repeat_rule='daily'|'weekdays'|'weekly'|'monthly'|'', checklist_items=[...], notes, optional remind_at='YYYY-MM-DD HH:MM'). Infer priority from urgency words ('today'/'urgent'/'ASAP' -> urgent/high, 'within 3 days' -> medium/high).",
@@ -540,6 +526,8 @@ async function parseWithGemini(
     "- search: user asks to look up items like medicines/shopping/specific tasks (query).",
     "- update_notifications: user wants to change reminder times or toggle alerts (notification_patch with keys from: enabled, telegram_auto_ai, meeting_reminders, meeting_minutes_before, meeting_context_on_first, calendar_change_alerts, morning_digest, morning_time, midday_nudge, midday_time, evening_checkin, evening_time, quiet_start, quiet_end, money_bill_alerts, money_pace_alerts, money_budget_alerts, money_weekly_digest, money_weekly_day, money_post_log_pulse).",
     MONEY_TELEGRAM_PROMPT_RULES,
+    // Resolve references locally after parsing; the model does not need a financial directory.
+    "Explicit account names, aliases and IDs all count as account mentions, not just Bank/bKash/Cash. Copy them as given. Never guess a Money action or target. For bill payment require an explicit BL-xxx ID; otherwise use chat to ask for the ID from /bills.",
     "- chat: fallback brief answer if nothing above applies (reply).",
     "Return ONLY valid JSON. Never include markdown fences or extra text.",
   ].join("\n");
