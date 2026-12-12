@@ -317,14 +317,16 @@ def extract_pending_transcripts(
             extracted = extract_transcript(
                 tr, config.get("user", {}), max_tokens=spec.chunk_input - 2000, retries=retries,
                 generate=lambda m: client.generate(m, step="transcript").text,
-                projects=config.get("projects"),
+                projects=config.get("projects"), db=db,
             )
         except DailyLimitReached:
             raise
         except TranscriptError as exc:
             print(f"       Left for the next run: {exc}")
             continue
-        db.save_transcript_extraction(tr["file_id"], extracted)
+        if not db.save_transcript_extraction(tr["file_id"], extracted, source=tr):
+            print("       Transcript changed during extraction; discarded the stale reply.")
+            continue
         save_extracted_yaml_file(
             config, file_id=tr["file_id"], title=tr["title"],
             modified_time=tr["modified_time"], extracted_yaml=extracted,

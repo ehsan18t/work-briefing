@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, timedelta
+from hashlib import sha256
 from typing import Any, Callable
 
 import yaml
 
 from core import localtime
+from core.db import WorkspaceDB
 from core.groups import estimate_tokens
 from core.prompts import TRANSCRIPT_EXTRACTION_PROMPT
 
@@ -156,6 +159,43 @@ def merge_extractions(parts: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
+# One replaceable row per interrupted file. Keep a usable prefix even when
+# unusually large replies would exceed the checkpoint budget.
+_MAX_CHECKPOINT_BYTES = 512 * 1024
+
+
+def _digest(values: list[Any]) -> str:
+    return sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+def _resume(raw: str | None, identity: str, count: int, file_id: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, str) or len(raw.encode()) > _MAX_CHECKPOINT_BYTES:
+        return []
+    try:
+        saved = json.loads(raw)
+        if not isinstance(saved, list) or len(saved) != 2:
+            return []
+        digest, parts = saved
+        if not isinstance(parts, list) or not 0 < len(parts) < count:
+            return []
+        if digest != _digest([identity, parts]):
+            return []
+        return [parse_extraction(part, file_id)[1] for part in parts]
+    except (ValueError, RecursionError):
+        return []
+
+
+def _part_yaml(data: dict[str, Any]) -> str:
+    # Only persist extraction fields, never trailing model commentary or extra keys.
+    fields = ("file_id", "meeting_title", "meeting_date", "summary", *LIST_FIELDS)
+    part = {k: data[k] for k in fields if k in data}
+    for name in ("my_action_items", "waiting_on_others"):
+        key = "task" if name == "my_action_items" else "item"
+        allowed = (key, "owner", "requester", "quote", "due")
+        part[name] = [{k: v for k, v in entry.items() if k in allowed} for entry in data[name]]
+    return dump_extraction(part)
+
+
 def extract_transcript(
     target: dict[str, Any],
     user: dict[str, Any],
@@ -164,9 +204,19 @@ def extract_transcript(
     retries: int,
     generate: Callable[[list[tuple[str, str]]], str],
     projects: list[dict[str, Any]] | None = None,
+    db: WorkspaceDB | None = None,
 ) -> str:
+    bodies = split_transcript(target["raw_markdown"], max_tokens)
     results: list[dict[str, Any]] = []
-    for body in split_transcript(target["raw_markdown"], max_tokens):
+    checkpoint = db if len(bodies) > 1 else None
+    if checkpoint is not None:
+        identity = _digest([
+            "v1", target["file_id"], target["modified_time"], target["raw_markdown"],
+            build_transcript_prompt(target, user, "", projects), max_tokens, bodies,
+        ])
+        results = _resume(checkpoint.get_transcript_parts(target["file_id"]), identity, len(bodies), target["file_id"])
+        prefix = [_part_yaml(part) for part in results]
+    for body in bodies[len(results):]:
         messages = [("user", build_transcript_prompt(target, user, body, projects=projects))]
         for attempt in range(retries + 1):
             reply = generate(messages)
@@ -181,4 +231,11 @@ def extract_transcript(
                     ("model", reply or "(empty reply)"),
                     ("user", f"Invalid:\n{exc}\n\nOutput only the corrected fenced yaml block."),
                 ]
+        if checkpoint is not None and len(results) < len(bodies):
+            prefix.append(_part_yaml(results[-1]))
+            value = json.dumps([_digest([identity, prefix]), prefix], ensure_ascii=False)
+            if len(value.encode()) > _MAX_CHECKPOINT_BYTES:
+                checkpoint = None  # Keep extracting; the last saved prefix remains valid.
+            elif not checkpoint.save_transcript_parts(target, value):
+                raise TranscriptError("Transcript changed during extraction.")
     return dump_extraction(merge_extractions(results))

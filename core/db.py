@@ -47,6 +47,16 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _parts_key(file_id: str) -> str:
+    return f"transcript_parts:{file_id}"
+
+
+_PENDING_SOURCE = """
+    file_id = :file_id AND status = 'pending_extraction' AND title = :title
+    AND modified_time = :modified_time AND raw_markdown = :raw_markdown
+"""
+
+
 class WorkspaceDB:
     def __init__(self, db_path: str | Path, backup_dir: str | Path = "backups"):
         self.db_path = Path(db_path)
@@ -576,6 +586,7 @@ class WorkspaceDB:
                     file_id,
                 ),
             )
+            conn.execute("DELETE FROM sync_state WHERE key = ?", (_parts_key(file_id),))
             return "updated"
 
     def get_transcript_by_id(self, file_id: str) -> dict[str, Any] | None:
@@ -638,23 +649,48 @@ class WorkspaceDB:
                 """,
                 (reason, utc_now_iso(), file_id),
             )
+            conn.execute("DELETE FROM sync_state WHERE key = ?", (_parts_key(file_id),))
         return cur.rowcount > 0
 
-    def save_transcript_extraction(self, file_id: str, extracted_yaml: str) -> None:
-        now = utc_now_iso()
+    def get_transcript_parts(self, file_id: str) -> str | None:
+        return self.get_sync_value(_parts_key(file_id))
+
+    def save_transcript_parts(self, source: dict[str, Any], value: str) -> bool:
         with self.connect() as conn:
             cur = conn.execute(
-                """
-                UPDATE transcripts
-                SET extracted_yaml = ?, status = 'extracted', skip_reason = '',
-                    exported_batch_id = NULL, updated_at = ?
-                WHERE file_id = ? AND (extracted_yaml IS NOT ? OR status NOT IN ('extracted', 'bundled', ?))
-                """,
-                (extracted_yaml, now, file_id, extracted_yaml, meeting_progress.PARTIAL),
+                f"""INSERT INTO sync_state(key, value)
+                    SELECT :key, :value FROM transcripts WHERE {_PENDING_SOURCE}
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                {**source, "key": _parts_key(source["file_id"]), "value": value},
             )
+            return cur.rowcount > 0
+
+    def save_transcript_extraction(
+        self, file_id: str, extracted_yaml: str, *, source: dict[str, Any] | None = None
+    ) -> bool:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            # An automatic reply can arrive after a skip, new revision or manual extraction.
+            where = _PENDING_SOURCE if source is not None else (
+                "file_id = :file_id AND (extracted_yaml IS NOT :yaml OR status NOT IN ('extracted', 'bundled', :partial))"
+            )
+            cur = conn.execute(
+                f"""
+                UPDATE transcripts
+                SET extracted_yaml = :yaml, status = 'extracted', skip_reason = '',
+                    exported_batch_id = NULL, updated_at = :now
+                WHERE {where}
+                """,
+                {**(source or {}), "file_id": file_id, "yaml": extracted_yaml,
+                 "now": now, "partial": meeting_progress.PARTIAL},
+            )
+            if not cur.rowcount and source is not None:
+                return False
             # Saving identical extracted bytes is not a new version or an explicit rebuild.
             if not cur.rowcount and not conn.execute("SELECT 1 FROM transcripts WHERE file_id = ?", (file_id,)).fetchone():
                 raise KeyError(f"Transcript file_id not found: {file_id}")
+            conn.execute("DELETE FROM sync_state WHERE key = ?", (_parts_key(file_id),))
+            return True
 
     def get_active_tasks(self) -> list[dict[str, Any]]:
         placeholders = ",".join("?" for _ in ACTIVE_STATUSES)
