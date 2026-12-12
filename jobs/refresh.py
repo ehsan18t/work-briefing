@@ -321,6 +321,7 @@ class Job:
         self.initial_days = 0
         self.discover_sources: dict[str, bool] | None = None
         self.configured_jira_hosts: set[str] = set()
+        self.jira_skipped = ""
 
     def guard(self) -> tuple[str, list[Any]]:
         return (
@@ -502,6 +503,23 @@ class Job:
             config["github"]["enabled"] = False
             self.sources["github"] = {"state": "not_configured", "detail": "Choose repositories on the website."}
 
+    def prepare_jira_sync(self, config: dict[str, Any]) -> None:
+        """After pinning, keep all authorized targets for discovery and identity resolution."""
+        from core import jira_identity
+
+        jira = config["jira"]
+        if not jira.get("enabled"):
+            return
+        targets = jira["targets"]
+        missing = [t for t in targets if not any(str(k).strip() for k in t.get("project_keys") or [])]
+        if not missing:
+            return
+        hosts = sorted({jira_identity.origin(t["base_url"]).removeprefix("https://") for t in missing})
+        self.jira_skipped = f"Skipped targets on {', '.join(hosts)}: set Jira project keys or a project shorthand."
+        if len(missing) == len(targets):
+            jira["enabled"] = False
+            self.sources["jira"] = {"state": "not_configured", "detail": self.jira_skipped}
+
     def read_source_status(self, db: Any, config: dict[str, Any]) -> None:
         for name in SOURCES:
             if name in self.sources:
@@ -516,6 +534,8 @@ class Job:
                 self.sources[name] = {"state": state, "detail": error[:200]}
             else:
                 self.sources[name] = {"state": "ok", "detail": db.get_sync_value(f"source_ok:{name}") or ""}
+            if name == "jira" and self.jira_skipped:
+                self.sources[name]["detail"] += " · " + self.jira_skipped
         for name, info in self.sources.items():
             self.log.event(run=self.run_id, stage="sync", source=name, state=info["state"], detail=info.get("detail", "") if info["state"] not in ("ok", "off") else "")
 
@@ -574,6 +594,7 @@ class Job:
         config = self.load_settings()
         localtime.set_timezone(str(config["user"].get("timezone") or ""))
         self.mark_unconfigured(config)
+        self.prepare_jira_sync(config)
         self.connect_google(config)
 
         self.stage("download")
