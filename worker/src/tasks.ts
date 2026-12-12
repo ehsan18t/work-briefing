@@ -480,7 +480,9 @@ export async function search(
   settings: Settings,
   opts: SearchOpts,
 ): Promise<{ tasks: TaskView[]; next_cursor: string | null }> {
-  const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
+  // SQL limits, ranked slices, and the next cursor must use the same integer page size.
+  const bounded = Math.min(Math.max(opts.limit ?? 200, 1), 500);
+  const limit = Number.isFinite(bounded) ? Math.trunc(bounded) : 200;
   const offset = offsetOf(opts.cursor);
   const q = parse((opts.q ?? "").slice(0, 200));
   let rows: Row[];
