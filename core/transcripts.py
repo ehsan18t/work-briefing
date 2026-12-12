@@ -79,22 +79,61 @@ def build_transcript_prompt(
     return f"{header}\n{body}\n"
 
 
+def _has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _check_date(value: Any, label: str) -> None:
+    # YAML parses unquoted dates into date objects.
+    if type(value) is date:
+        return
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            date.fromisoformat(value)
+            return
+        except ValueError:
+            pass
+    raise TranscriptError(f"'{label}' must be a valid YYYY-MM-DD date.")
+
+
 def parse_extraction(raw_text: str, expected_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    if not isinstance(raw_text, str):
+        raise TranscriptError("Transcript extraction must be YAML text.")
     blocks = re.findall(r"```[^\n]*\n(.*?)```", raw_text.replace("\r\n", "\n"), flags=re.DOTALL)
     body = next((b for b in reversed(blocks) if re.search(r"^file_id\s*:", b, re.M)), raw_text)
     try:
         data = yaml.safe_load(body)
     except (yaml.YAMLError, ValueError) as exc:
         raise TranscriptError(f"Invalid transcript YAML:\n{exc}") from exc
-    if not isinstance(data, dict) or not data.get("file_id"):
-        raise TranscriptError("Transcript extraction must be a YAML mapping with a 'file_id'.")
-    file_id = str(data["file_id"]).strip()
+    if not isinstance(data, dict) or not _has_text(data.get("file_id")):
+        raise TranscriptError("Transcript extraction must be a YAML mapping with a nonblank 'file_id' string.")
+    file_id = data["file_id"].strip()
     if expected_id and file_id != expected_id:
         raise TranscriptError(f"Returned file_id '{file_id}', expected '{expected_id}'.")
+    if not _has_text(data.get("summary")):
+        raise TranscriptError("'summary' must be nonblank text, even when there is nothing to extract.")
+    # Older replies can omit title/date, but never infer a missing result section.
+    if "meeting_title" in data and not _has_text(data["meeting_title"]):
+        raise TranscriptError("'meeting_title' must be nonblank text.")
+    if "meeting_date" in data:
+        _check_date(data["meeting_date"], "meeting_date")
     for name in LIST_FIELDS:
-        if not isinstance(data.get(name) or [], list):
-            raise TranscriptError(f"'{name}' must be a list.")
-        data[name] = data.get(name) or []
+        if not isinstance(data.get(name), list):
+            raise TranscriptError(f"Include '{name}' as a list, using [] when empty.")
+        for index, entry in enumerate(data[name]):
+            label = f"{name}[{index}]"
+            if name in ("decisions", "open_questions"):
+                if not _has_text(entry):
+                    raise TranscriptError(f"'{label}' must be nonblank text.")
+                continue
+            key = "task" if name == "my_action_items" else "item"
+            if not isinstance(entry, dict) or not _has_text(entry.get(key)):
+                raise TranscriptError(f"'{label}' must be a mapping with nonblank '{key}' text.")
+            for field in ("owner", "requester", "quote"):
+                if field in entry and not isinstance(entry[field], str):
+                    raise TranscriptError(f"'{label}.{field}' must be text.")
+            if entry.get("due") is not None:
+                _check_date(entry["due"], f"{label}.due")
     return file_id, data
 
 

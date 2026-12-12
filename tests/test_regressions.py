@@ -132,7 +132,8 @@ class Extraction(Base):
     def test_failing_transcript_does_not_stop_the_others(self):
         for f in "AB":
             self.db.upsert_transcript(f, f, iso(), "Ana: hi")
-        good = '```yaml\nfile_id: "B"\n```'
+        good = ('```yaml\nfile_id: "B"\nsummary: "Greetings only."\ndecisions: []\n'
+                'my_action_items: []\nwaiting_on_others: []\nopen_questions: []\n```')
         client = SimpleNamespace(
             spec=models.load_profile(self.config)["transcript"],
             generate=mock.Mock(side_effect=[LLMResult("not valid yaml"), LLMResult(good)]),
