@@ -205,46 +205,79 @@ async function consumeLinkToken(
   telegramUserId: string,
   username: string,
   firstName: string,
+  updateId: unknown,
+  messageId: unknown,
 ): Promise<{ ok: true; user: User } | { ok: false; message: string }> {
   const hash = await sha256(token);
   const ctl = control(env);
   const at = now();
-  const tokenRow = await ctl.one(
-    "DELETE FROM telegram_link_tokens WHERE token_hash = ? AND expires_at > ? RETURNING user_id",
-    [hash, at],
-  );
-  if (!tokenRow) {
-    return {
-      ok: false,
-      message:
-        "That link code is invalid or expired. Generate a fresh code in Work Briefing Settings -> Notifications.",
-    };
-  }
-  const userId = str(tokenRow.user_id);
-  const userRow = await ctl.one("SELECT * FROM users WHERE id = ?", [userId]);
-  if (!userRow) return { ok: false, message: "Account not found." };
-  const user = toUser(userRow);
-
+  // A prefixed receipt cannot be redeemed as a token. Reuse its expiry and revocation lifecycle.
+  const receipt =
+    typeof updateId === "number" &&
+    Number.isSafeInteger(updateId) &&
+    updateId >= 0 &&
+    typeof messageId === "number" &&
+    Number.isSafeInteger(messageId) &&
+    messageId > 0
+      ? `linked:${await sha256(JSON.stringify([hash, chatId, telegramUserId, updateId, messageId]))}`
+      : null;
+  let user: User;
   try {
-    await ctl.tx(
+    const [owners, linked] = await ctl.tx(
       [
-        { sql: "DELETE FROM telegram_links WHERE user_id = ?", args: [userId] },
+        {
+          sql: "SELECT * FROM users WHERE id = (SELECT user_id FROM telegram_link_tokens WHERE token_hash = ?)",
+          args: [hash],
+        },
         {
           sql: `INSERT INTO telegram_links (chat_id, user_id, telegram_user_id, username, first_name, linked_at)
-                VALUES (?, ?, ?, ?, ?, ?)`,
-          args: [chatId, userId, telegramUserId, username, firstName, at],
+                SELECT ?, user_id, ?, ?, ?, ? FROM telegram_link_tokens
+                WHERE token_hash = ? AND EXISTS (SELECT 1 FROM users WHERE id = telegram_link_tokens.user_id)
+                AND NOT EXISTS (
+                  SELECT 1 FROM telegram_links WHERE chat_id = ? AND user_id <> telegram_link_tokens.user_id
+                )
+                ON CONFLICT(user_id) DO UPDATE SET chat_id = excluded.chat_id, telegram_user_id = excluded.telegram_user_id,
+                  username = excluded.username, first_name = excluded.first_name, linked_at = excluded.linked_at
+                RETURNING user_id`,
+          args: [chatId, telegramUserId, username, firstName, at, hash, chatId],
         },
+        {
+          sql: "UPDATE telegram_link_tokens SET token_hash = ? WHERE token_hash = ? AND changes() = 1 AND ? IS NOT NULL",
+          args: [receipt, hash, receipt],
+        },
+        // Occupied chats and deliveries without stable IDs still consume the one-time code.
+        { sql: "DELETE FROM telegram_link_tokens WHERE token_hash = ?", args: [hash] },
       ],
-      { sql: "NOT EXISTS (SELECT 1 FROM telegram_links WHERE chat_id = ? AND user_id <> ?)", args: [chatId, userId] },
+      {
+        sql: "EXISTS (SELECT 1 FROM telegram_link_tokens WHERE token_hash = ? AND julianday(expires_at) > julianday('now'))",
+        args: [hash],
+      },
     );
-  } catch (err) {
-    if (err instanceof DbError && err.guard) {
+    if (!owners?.[0]) return { ok: false, message: "Account not found." };
+    if (!linked?.length) {
       return {
         ok: false,
         message: "This Telegram chat is already linked to another Work Briefing account. Disconnect it there first.",
       };
     }
-    throw err;
+    user = toUser(owners[0]);
+  } catch (err) {
+    // A redelivery and a lost commit acknowledgment need the same proof; never re-bind on replay.
+    if (receipt) {
+      const owner = await ctl.one(
+        `SELECT u.* FROM telegram_link_tokens t JOIN telegram_links l ON l.user_id = t.user_id
+         JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? AND julianday(t.expires_at) > julianday('now')
+         AND l.chat_id = ? AND l.telegram_user_id = ?`,
+        [receipt, chatId, telegramUserId],
+      );
+      if (owner) return { ok: true, user: toUser(owner) };
+    }
+    if (!(err instanceof DbError && err.guard)) throw err;
+    return {
+      ok: false,
+      message:
+        "That link code is invalid or expired. Generate a fresh code in Work Briefing Settings -> Notifications.",
+    };
   }
   const ws = workspace(env, user);
   await ws
@@ -1174,6 +1207,8 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
         fromId || chatId,
         String(from?.username ?? ""),
         String(from?.first_name ?? ""),
+        update.update_id,
+        message.message_id,
       );
       if (linked.ok) {
         await sendTelegram(
