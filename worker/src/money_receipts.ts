@@ -94,13 +94,20 @@ export async function transactionEffects(ws: Db, row: Row) {
 }
 
 // Never propagate an account from, or to, a row on the sole strength of a copied split-group ID.
-export function assignSplitShares(root: string, group: string, account: string | null, at: string): Stmt {
+export function assignSplitShares(
+  root: string,
+  group: string,
+  account: string | null,
+  at: string,
+  unassignedOnly = false,
+): Stmt {
   return {
     sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
           WHERE deleted_at IS NULL AND split_group_id = ? AND id IN (
             SELECT s.tx_id FROM money_domain_receipts s JOIN money_domain_receipts r ON r.target_id = s.target_id
             WHERE r.tx_id = ? AND r.operation = 'split_root' AND s.operation = 'split_share'
-              AND s.detail_id = money_transactions.iou_id)`,
+              AND s.detail_id = money_transactions.iou_id)
+            ${unassignedOnly ? "AND changes() = 1 AND account_id IS NULL" : ""}`,
     args: [account, at, group, root],
   };
 }

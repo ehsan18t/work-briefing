@@ -5,7 +5,9 @@ to POST /api/job/google-token and receives a short-lived access token for its ow
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -18,7 +20,35 @@ class BrokerError(RuntimeError):
     """Google needs reconnecting on the website, or the broker refused the job key."""
 
 
+def _valid_origin(url: str) -> bool:
+    # Match the whole setting before urllib can silently strip whitespace or delimiters.
+    match = re.fullmatch(
+        r"https://([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?/?", url, re.ASCII | re.I
+    )
+    if not match:
+        return False
+    host, port = match.groups()
+    if port is not None and not 1 <= int(port) <= 65535:
+        return False
+    if host.startswith("[") or re.fullmatch(r"[0-9.]+", host):
+        try:
+            if host.startswith("["):
+                ipaddress.IPv6Address(host[1:-1])
+            else:
+                ipaddress.IPv4Address(host)
+        except ValueError:
+            return False
+        return True
+    host = host.removesuffix(".")
+    return len(host) <= 253 and all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in host.split(".")
+    )
+
+
 def fetch_token(api_url: str, job_key: str) -> dict[str, Any]:
+    if not _valid_origin(api_url):
+        raise BrokerError("Set BRIEFING_API_URL to the HTTPS site origin, e.g. https://briefing.example")
     req = urllib.request.Request(
         api_url.rstrip("/") + "/api/job/google-token",
         data=b"{}",
