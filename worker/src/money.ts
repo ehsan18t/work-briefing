@@ -1397,6 +1397,15 @@ async function writeTransaction(
       ...(payment.linkedWrites ?? []),
       payment.audit(at),
     );
+    if (payment.operation === "plan_payment") {
+      // Only a deliberate short final remains final when an earlier installment is undone.
+      stmts.push({
+        sql: `INSERT INTO money_meta (key, value)
+              SELECT 'plan-short-final:' || ?, id FROM money_planned_expenses
+              WHERE id = ? AND status = 'paid' AND paid_minor < estimated_minor`,
+        args: [id, payment.target],
+      });
+    }
   }
 
   const guard =
@@ -1982,10 +1991,20 @@ export async function deleteTransaction(
               SET paid_minor = MAX(0, paid_minor - ?),
                   actual_minor = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN NULL ELSE MAX(0, paid_minor - ?) END,
                   status = CASE WHEN status = 'cancelled' THEN 'cancelled'
-                                WHEN MAX(0, paid_minor - ?) = 0 THEN 'planned' ELSE 'partial' END,
+                                WHEN paid_minor <= ? THEN 'planned'
+                                WHEN paid_minor - ? >= estimated_minor OR EXISTS (
+                                  SELECT 1 FROM money_domain_receipts r
+                                  JOIN money_transactions t ON t.id = r.tx_id
+                                  JOIN money_meta m ON m.key = 'plan-short-final:' || r.tx_id
+                                  WHERE r.operation = 'plan_payment' AND r.target_id = money_planned_expenses.id
+                                    AND t.posting_scope = r.operation AND t.planned_expense_id = r.target_id
+                                    AND t.deleted_at IS NULL AND t.amount_minor = r.amount_minor
+                                    AND r.detail_id IS NULL AND m.value = r.target_id
+                                ) THEN 'paid'
+                                ELSE 'partial' END,
                   revision = revision + 1, updated_at = ?
               WHERE id = ?`,
-      args: [txAmt, txAmt, txAmt, txAmt, at, peId],
+      args: [txAmt, txAmt, txAmt, txAmt, txAmt, at, peId],
     });
     reversed.push(`planned expense ${peId}`);
   }
