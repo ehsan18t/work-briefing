@@ -56,24 +56,52 @@ export async function listPersonalNotes(
   ws: Db,
   opts?: { q?: string; pinnedOnly?: boolean; limit?: number },
 ): Promise<PersonalNoteView[]> {
-  const limit = Math.min(Math.max(opts?.limit ?? 100, 1), 200);
+  const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 100) || 1, 1), 200);
   const q = (opts?.q ?? "").trim().toLowerCase();
-  // When searching, scan up to 200 rows before filtering so older notes are not cut off by a small limit.
-  const sqlLimit = q ? 200 : limit;
-  const rows = await ws.all(
-    `SELECT * FROM personal_notes ${opts?.pinnedOnly ? "WHERE pinned = 1" : ""}
-     ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
-    [sqlLimit],
-  );
-  const all = rows.map(noteView);
-  if (!q) return all;
-  const words = q.split(/\s+/).filter(Boolean);
-  return all
-    .filter((n) => {
-      const hay = `${n.id} ${n.title} ${n.body}`.toLowerCase();
-      return words.every((w) => hay.includes(w));
-    })
-    .slice(0, limit);
+  const scope = opts?.pinnedOnly ? "WHERE pinned = 1" : "";
+  const order = "ORDER BY pinned DESC, updated_at DESC, id DESC";
+  if (!q) {
+    const rows = await ws.all(`SELECT * FROM personal_notes ${scope} ${order} LIMIT ?`, [limit]);
+    return rows.map(noteView);
+  }
+
+  // A literal note ID takes priority over newer notes that merely mention it.
+  const matches: PersonalNoteView[] = [];
+  let exactId: string | undefined;
+  if (/^p-\d+$/.test(q)) {
+    const exact = await ws.one(
+      `SELECT * FROM personal_notes WHERE id = ? ${opts?.pinnedOnly ? "AND pinned = 1" : ""}`,
+      [q.toUpperCase()],
+    );
+    if (exact) {
+      exactId = str(exact.id);
+      matches.push(noteView(exact));
+      if (matches.length === limit) return matches;
+    }
+  }
+
+  // Keep JS Unicode matching. Sparse searches can visit all eligible notes, but
+  // each read is bounded and only matches consume space in the result window.
+  const words = q.split(/\s+/);
+  const pageSize = 100;
+  const after = `${scope ? "AND" : "WHERE"} (pinned, updated_at, id) < (?, ?, ?)`;
+  let cursor: Row | undefined;
+  while (true) {
+    const rows: Row[] = await ws.all(
+      `SELECT * FROM personal_notes ${scope} ${cursor ? after : ""} ${order} LIMIT ?`,
+      cursor ? [num(cursor.pinned), str(cursor.updated_at), str(cursor.id), pageSize] : [pageSize],
+    );
+    for (const row of rows) {
+      if (str(row.id) === exactId) continue;
+      const hay = `${str(row.id)} ${str(row.title)} ${str(row.body)}`.toLowerCase();
+      if (words.every((word) => hay.includes(word))) {
+        matches.push(noteView(row));
+        if (matches.length === limit) return matches;
+      }
+    }
+    if (rows.length < pageSize) return matches;
+    cursor = rows[rows.length - 1];
+  }
 }
 
 export async function getPersonalNote(ws: Db, id: string): Promise<PersonalNoteView> {
