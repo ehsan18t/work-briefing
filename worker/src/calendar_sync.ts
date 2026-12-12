@@ -649,9 +649,9 @@ export async function verifyCalendarEventLive(
   budget?: SubrequestBudget,
   expectedGeneration?: number,
   container?: string,
-): Promise<{ stillValid: boolean; payload: CalendarPayload }> {
+): Promise<{ stillValid: boolean; live: boolean; payload: CalendarPayload }> {
   const fallback = cached as CalendarPayload;
-  const stale = { stillValid: false, payload: fallback };
+  const stale = { stillValid: false, live: false, payload: fallback };
   const match = /^calendar(?:@[a-f0-9]{32})?:([^:]+):(.+)$/.exec(sourceKey);
   const scoped = sourceKey.startsWith("calendar@");
   if (scoped && (!container || match?.[1] !== (await sha256(container)))) return stale;
@@ -663,12 +663,12 @@ export async function verifyCalendarEventLive(
   const generation = expectedGeneration ?? tokenCache.access?.generation;
   if (generation === undefined || (tokenCache.access && generation !== tokenCache.access.generation)) return stale;
 
-  async function checked(payload: CalendarPayload) {
+  async function checked(payload: CalendarPayload, live: boolean) {
     if (budgetLeft(budget) < 1 || generation === undefined) return stale;
     spendBudget(budget, 1);
-    return (await currentConnection(ws, generation).catch(() => false)) ? { stillValid: true, payload } : stale;
+    return (await currentConnection(ws, generation).catch(() => false)) ? { stillValid: true, live, payload } : stale;
   }
-  if (!access || !match?.[1] || !match[2]) return checked(fallback);
+  if (!access || !match?.[1] || !match[2]) return checked(fallback, false);
   const calId = scoped ? String(container) : match[1];
   const eventId = match[2];
   const { token } = access;
@@ -690,11 +690,12 @@ export async function verifyCalendarEventLive(
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 404 || res.status === 410) event = { status: "cancelled" };
-    else if (!res.ok) return checked(fallback);
+    else if (!res.ok) return checked(fallback, false);
     else event = (await res.json()) as Record<string, unknown>;
+    if (event.id !== undefined && event.id !== eventId) return checked(fallback, false);
     fresh = buildCalendarPayload(event, userEmail, cached);
   } catch {
-    return checked(fallback);
+    return checked(fallback, false);
   }
 
   const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
@@ -704,6 +705,29 @@ export async function verifyCalendarEventLive(
     !Number.isNaN(cachedMs) && !Number.isNaN(freshMs)
       ? Math.abs(freshMs - cachedMs) >= 60_000
       : Boolean(cached.start && fresh.start && fresh.start !== cached.start);
+
+  // Cancellations may be tombstones. Never overwrite a usable cache with a partial event.
+  if (fresh.status !== "cancelled") {
+    const allDay = fresh.start.length === 10;
+    const validTime = (value: unknown, iso: string) => {
+      const time = value as { date?: unknown; dateTime?: unknown } | null;
+      if ((allDay ? time?.date : time?.dateTime) !== iso) return false;
+      const format = allDay ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}/;
+      if (!format.test(iso) || !Number.isFinite(parseIso(iso))) return false;
+      const day = iso.slice(0, 10);
+      return new Date(day).toISOString().startsWith(day);
+    };
+    const validStart = validTime(event.start, fresh.start);
+    if (
+      !validStart ||
+      !validTime(event.end, fresh.end) ||
+      parseIso(fresh.end) <= parseIso(fresh.start) ||
+      (fresh.status !== "confirmed" && fresh.status !== "tentative")
+    ) {
+      if (fresh.my_rsvp === "declined" || (validStart && moved)) return stale;
+      return checked(fallback, false);
+    }
+  }
 
   if (fresh.status !== cached.status || moved || fresh.my_rsvp !== cached.my_rsvp || fresh.title !== cached.title) {
     spendBudget(budget, 1);
@@ -717,8 +741,12 @@ export async function verifyCalendarEventLive(
         );
       }
     }
-    return { stillValid: fresh.status !== "cancelled" && fresh.my_rsvp !== "declined" && !moved, payload: fresh };
+    return {
+      stillValid: fresh.status !== "cancelled" && fresh.my_rsvp !== "declined" && !moved,
+      live: true,
+      payload: fresh,
+    };
   }
   if (fresh.status === "cancelled" || fresh.my_rsvp === "declined") return stale;
-  return checked(fresh);
+  return checked(fresh, true);
 }

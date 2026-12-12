@@ -322,6 +322,8 @@ async function processMeetingReminders(
         `<i>${escHtml(startLabel)}</i>`,
       ];
 
+      if (!verified.live) lines.unshift("<b>Cached calendar time, not verified</b>");
+
       if (isFirst && cfg.meeting_context_on_first && budgetLeft(budget) >= 4) {
         const cleanQuery = liveTitle
           .replace(/[^\p{L}\p{N}\s-]/gu, " ")
