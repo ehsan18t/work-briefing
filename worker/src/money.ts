@@ -534,18 +534,33 @@ export async function saveAccount(
 
   if (idStr && existing) {
     const archived = input.archived === undefined ? num(existing.archived) : input.archived ? 1 : 0;
-    await ws.run(
-      `UPDATE money_accounts
-       SET name = ?, aliases_json = ?, type = ?, opening_balance_minor = ?, credit_limit_minor = ?,
-           statement_day = ?, due_day = ?, archived = ?, revision = revision + 1, updated_at = ?
-       WHERE id = ?`,
-      [name, JSON.stringify(aliases), type, openingMinor, limitMinor, statementDay, dueDay, archived, at, idStr],
-    );
-    await logMoneyAudit(ws, "account", idStr, actor, "update", `Updated account ${name} (${type})`);
-    const all = await listAccounts(ws, { includeArchived: true });
-    const found = all.find((a) => a.id === idStr);
+    const [updated, , accounts] = await ws.tx([
+      {
+        sql: `UPDATE money_accounts
+              SET name = ?, aliases_json = ?, type = ?, opening_balance_minor = ?, credit_limit_minor = ?,
+                  statement_day = ?, due_day = ?, archived = ?, revision = revision + 1, updated_at = ?
+              WHERE id = ? AND revision = ? RETURNING id`,
+        args: [
+          name,
+          JSON.stringify(aliases),
+          type,
+          openingMinor,
+          limitMinor,
+          statementDay,
+          dueDay,
+          archived,
+          at,
+          idStr,
+          num(existing.revision),
+        ],
+      },
+      moneyAuditStatement("account", idStr, actor, "update", `Updated account ${name} (${type})`, at, true),
+      { sql: `${ACCOUNT_PROJECTION} WHERE a.id = ?`, args: [idStr] },
+    ]);
+    if (!updated?.[0]) throw new HttpError(409, "conflict", `Account ${idStr} changed. Reload and retry.`);
+    const found = accounts?.[0];
     if (!found) throw new HttpError(500, "missing", "Failed to reload account.");
-    return found;
+    return accountView(found);
   }
 
   const dup = await ws.one("SELECT id FROM money_accounts WHERE archived = 0 AND LOWER(name) = LOWER(?)", [name]);
