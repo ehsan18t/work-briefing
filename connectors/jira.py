@@ -9,9 +9,10 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from typing import Any
 
-from connectors.rate_limit import SAME_HOST, QuotaPacer
+from connectors.rate_limit import SAME_HOST, QuotaPacer, temporary_read_failure
 from core import about, jira_identity, localtime
 from core.db import WorkspaceDB
 
@@ -47,13 +48,18 @@ def _jira_request(
             with SAME_HOST.open(req, timeout=30) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
-                wait = min(60.0, (2**attempt) * 5.0) + random.uniform(0.5, 2.0)
-                print(f"       [jira] HTTP {exc.code}, retrying in {wait:.1f}s...")
-                time.sleep(wait)
-                continue
-            raise RuntimeError(f"Jira HTTP {exc.code}: {err_body[:300]}") from exc
+            with exc:
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == max_retries:
+                    body = exc.read().decode("utf-8", errors="replace")
+                    raise RuntimeError(f"Jira HTTP {exc.code}: {body[:300]}") from exc
+            reason = f"HTTP {exc.code}"
+        except (OSError, IncompleteRead) as exc:
+            if attempt == max_retries or not temporary_read_failure(exc):
+                raise
+            reason = "Temporary read failure"
+        wait = min(60.0, (2**attempt) * 5.0) + random.uniform(0.5, 2.0)
+        print(f"       [jira] {reason}, retrying in {wait:.1f}s...")
+        time.sleep(wait)
 
     raise RuntimeError("Jira request exhausted retries.")
 
