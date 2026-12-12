@@ -1825,6 +1825,9 @@ export async function deleteTransaction(
     if (!iou) throw unverifiedEffect(id);
     const isOrigin = effects.iou.operation !== "iou_repayment";
     if (isOrigin !== (str(iou.source_tx_id) === id)) throw unverifiedEffect(id);
+    if (effects.split?.operation === "split_share") {
+      throw new HttpError(409, "split_share", "Cannot delete a single share. Undo the original split instead.");
+    }
     if (isOrigin) {
       if (num(iou.remaining_minor) !== num(iou.principal_minor)) {
         throw new HttpError(
