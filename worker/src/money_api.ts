@@ -9,12 +9,12 @@ import {
   deleteTransaction,
   editTransaction,
   ensureDefaultCategories,
-  exportTransactionsCsv,
   listAccounts,
   logTransaction,
   reconcileAccount,
   saveAccount,
   searchTransactions,
+  streamTransactionsCsv,
 } from "./money.ts";
 import { moneyDb, validMoneySettings } from "./money_currency.ts";
 import { checkAffordability, getCashflowForecast, getMoneySummary, postLogSummary } from "./money_guard.ts";
@@ -77,8 +77,11 @@ export async function handleMoneyApi(req: Request, ws: Db, url: URL): Promise<Re
     return json(await checkAffordability(ws, settings, b));
   }
   if (path === "/api/money/export.csv" && method === "GET") {
-    const csv = await exportTransactionsCsv(ws, {
+    const csv = await streamTransactionsCsv(ws, {
       q: url.searchParams.get("q") ?? undefined,
+      tag: url.searchParams.get("tag") ?? undefined,
+      since: url.searchParams.get("since") ?? undefined,
+      until: url.searchParams.get("until") ?? undefined,
       month: url.searchParams.get("month") ?? undefined,
       account: url.searchParams.get("account") ?? undefined,
       category: url.searchParams.get("category") ?? undefined,
