@@ -2,16 +2,21 @@
 @import "tailwindcss/theme.css" layer(theme) prefix(tw);
 @import "tailwindcss/utilities.css" layer(utilities) source(none) prefix(tw);
 
-@source "../playground";
+@source "../app";
+@source "../features";
+@source "../pages";
+@source "../components";
 @source "./";
 
 @theme inline {
+  --color-*: initial;
   --color-canvas: var(--wb-canvas);
   --color-surface: var(--wb-surface);
   --color-tint: var(--wb-tint);
   --color-rule: var(--wb-rule);
   --color-ink: var(--wb-text);
   --color-success: var(--wb-success);
+  --color-warning: var(--wb-warning);
   --color-danger: var(--wb-danger);
   --color-muted: var(--wb-muted);
   --color-accent: var(--wb-accent);
@@ -22,7 +27,7 @@
   --spacing-bottom: var(--wb-bottom);
   --container-page: calc(var(--wb-measure) + 2 * var(--wb-gutter));
   --container-form: 46rem;
-  --radius-control: var(--mantine-radius-sm);
+  --radius-control: var(--mantine-radius-default);
 
   --text-caption: var(--mantine-font-size-xs);
   --text-body: var(--mantine-font-size-sm);

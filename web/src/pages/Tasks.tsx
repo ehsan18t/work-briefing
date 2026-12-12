@@ -1,6 +1,6 @@
-import { Alert, Button, CloseButton, Loader, SegmentedControl, Select, Text, TextInput } from "@mantine/core";
+import { Alert, Button, Loader, SegmentedControl, Select, Text } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
-import { IconFilter, IconSearch } from "@tabler/icons-react";
+import { IconFilter } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,6 +9,8 @@ import { PRIORITY_LEVELS, type TaskView } from "../../../shared/types";
 import { api } from "../api";
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, PageHeader } from "../components/ui";
+import { LoadError } from "../design-system/composites/layout/LoadError";
+import { SearchInput } from "../design-system/primitives/SearchInput";
 import { PRIORITY_META } from "../format";
 import { isWorkTask, useScopeMode } from "../presentation";
 
@@ -81,17 +83,14 @@ export function TasksPage() {
     <div className="wb-page wb-all-tasks">
       <PageHeader title="All tasks" />
       <div className="wb-task-toolbar">
-        <TextInput
+        <SearchInput
           id="task-search"
           ref={searchInput}
-          type="search"
           aria-label="Search tasks"
           className="wb-task-search"
-          leftSection={<IconSearch size={18} stroke={1.8} />}
           placeholder="Search titles, notes, projects, or task IDs"
-          rightSection={q ? <CloseButton aria-label="Clear search" onClick={() => setQ("")} /> : null}
           value={q}
-          onChange={(e) => setQ(e.currentTarget.value)}
+          onChange={setQ}
         />
         {!workOnly && (
           <Select
@@ -137,12 +136,11 @@ export function TasksPage() {
         </div>
       )}
       {all.error && (
-        <Alert color="red" title="Tasks unavailable">
-          <Text size="sm">{workOnly ? "Could not load work tasks." : all.error.message}</Text>
-          <Button variant="light" color="red" size="xs" mt="xs" onClick={() => all.refetch()}>
-            Try again
-          </Button>
-        </Alert>
+        <LoadError
+          title="Tasks unavailable"
+          message={workOnly ? "Could not load work tasks." : all.error.message}
+          onRetry={() => all.refetch()}
+        />
       )}
       {shown && (
         <section className="wb-inbox" aria-label="Task results" aria-busy={searchingOlder}>
@@ -151,8 +149,8 @@ export function TasksPage() {
             {searchingOlder ? " · Searching older tasks…" : ""}
           </Text>
           {remote.error && needsRemote && debounced === q.trim() && (
-            <Alert color="yellow" title="Older tasks could not be searched" mb="sm">
-              <Button variant="light" color="yellow" size="xs" onClick={() => remote.refetch()}>
+            <Alert color="warning" title="Older tasks could not be searched" mb="sm">
+              <Button variant="light" color="warning" size="xs" onClick={() => remote.refetch()}>
                 Try again
               </Button>
             </Alert>

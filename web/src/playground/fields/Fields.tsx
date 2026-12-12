@@ -15,15 +15,13 @@ import {
   IconArmchair,
   IconCalendarEvent,
   IconCalendarWeek,
-  IconChevronDown,
   IconClock,
   IconDeviceProjector,
-  IconMapPin,
   IconPresentation,
   type TablerIcon,
 } from "@tabler/icons-react";
 import { type RefObject, useRef } from "react";
-import { searchableSelect } from "../../design-system/primitives/searchableSelect";
+import { SearchSelect } from "../../design-system/primitives/SearchSelect";
 import teamStyles from "../benchmark/Benchmark.module.css";
 import { teamIcons } from "../benchmark/constants/teams";
 import type { PreviewState } from "../types/PreviewState";
@@ -36,7 +34,6 @@ const fieldGrid = "tw:mt-4 tw:grid tw:grid-cols-1 tw:@xl:grid-cols-2 tw:items-st
 const calendarIcon = `${styles.calendarIcon} tw:box-content tw:rounded-control tw:bg-tint tw:p-1 tw:text-accent`;
 const calendarTarget = "tw:min-w-target tw:min-h-target tw:tabular-nums";
 const navigation = `${styles.target} ${calendarTarget}`;
-const chevron = <IconChevronDown size={18} aria-hidden="true" />;
 const modal = {
   withCloseButton: true,
   closeButtonProps: { "aria-label": "Close calendar", iconSize: 22 },
@@ -112,7 +109,6 @@ export function Fields({ state }: { state: PreviewState }) {
       <div className={`${fieldGrid} tw:mb-8`}>
         <Select
           label="Format"
-          rightSection={chevron}
           leftSection={<IconPresentation size={20} aria-hidden="true" />}
           placeholder="Choose a format"
           data={formats}
@@ -120,21 +116,11 @@ export function Fields({ state }: { state: PreviewState }) {
           {...field}
         />
         <div>
-          <Select
+          <SearchSelect
             label="Venue"
-            rightSection={chevron}
-            leftSection={<IconMapPin size={20} aria-hidden="true" />}
             placeholder="Search venues"
-            searchable
-            openOnFocus={false}
             clearable
-            clearSectionMode={venue.value && !locked ? "clear" : "rightSection"}
-            clearButtonProps={{
-              "aria-label": "Clear venue",
-              className: styles.clear,
-              "aria-hidden": false,
-              tabIndex: 0,
-            }}
+            clearButtonProps={{ "aria-label": "Clear venue" }}
             {...field}
             {...venue}
           />
@@ -148,14 +134,12 @@ export function Fields({ state }: { state: PreviewState }) {
         </div>
         <MultiSelect
           label="Invited teams"
-          rightSection={chevron}
           ref={teamSearch}
           placeholder={locked ? "" : "Find teams"}
           data={teams}
           nothingFoundMessage="No matching teams"
           defaultValue={empty ? [] : ["Research"]}
           renderPill={(props) => pill(props, teamSearch, teamIcons[props.option.label])}
-          {...searchableSelect}
           {...field}
         />
         <Autocomplete

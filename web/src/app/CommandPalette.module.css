@@ -1,0 +1,28 @@
+.panel,
+.header {
+  background: var(--wb-surface);
+}
+.panel {
+  --wb-well: var(--wb-canvas);
+}
+.results {
+  max-height: min(55dvh, 30rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 8px;
+}
+.option svg,
+.option small {
+  flex: none;
+  color: var(--wb-muted);
+}
+.option span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.results .option[data-combobox-selected] {
+  background: var(--wb-tint);
+  color: var(--wb-accent);
+}

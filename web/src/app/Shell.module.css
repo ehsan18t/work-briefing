@@ -1,0 +1,298 @@
+.shell {
+  display: grid;
+  --rail-width: 13.25rem;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+.skip {
+  position: fixed;
+  z-index: 210;
+  inset: 8px auto auto 8px;
+  padding: 12px;
+  background: var(--wb-surface);
+  color: var(--wb-accent);
+  transform: translateY(-150%);
+}
+.skip:focus {
+  transform: none;
+}
+.main {
+  width: 100%;
+  min-width: 0;
+  max-width: 84rem;
+  margin-inline: auto;
+  padding: clamp(20px, 2vw, 32px) clamp(20px, 2.5vw, 44px) 36px;
+}
+.main:focus {
+  outline: none;
+}
+.rail {
+  position: sticky;
+  top: 0;
+  z-index: 24;
+  height: 100dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  border-right: 1px solid var(--wb-rule);
+  padding: 18px 14px 12px;
+  background: var(--wb-surface);
+  font-size: var(--mantine-font-size-sm);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 680;
+  font-size: var(--mantine-h3-font-size);
+  letter-spacing: -0.035em;
+  text-decoration: none;
+  color: var(--wb-text);
+  min-height: var(--wb-target);
+  white-space: nowrap;
+}
+.rail .brand {
+  margin: 0 6px 10px;
+}
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.create {
+  margin-bottom: 10px;
+}
+.link,
+.search,
+.scope,
+.account,
+.signout {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: var(--wb-target);
+  gap: 10px;
+  padding: 6px 10px;
+  color: var(--wb-muted);
+  border-radius: var(--mantine-radius-default);
+  text-decoration: none;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  transition:
+    background-color var(--wb-hover) var(--wb-ease),
+    color var(--wb-hover) var(--wb-ease);
+}
+.search {
+  background: var(--wb-canvas);
+  margin-bottom: 4px;
+}
+.search kbd {
+  margin-left: auto;
+  font-family: inherit;
+  font-size: 0.75rem;
+  padding: 1px 6px;
+  border: 1px solid var(--wb-rule);
+  border-radius: 5px;
+}
+.scope {
+  margin-top: auto;
+  order: 2;
+  gap: 9px;
+}
+.indicator {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 1rem;
+  background: var(--wb-edge);
+  padding: 3px;
+}
+.indicator::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  background: var(--wb-surface);
+  border-radius: 50%;
+}
+.scope[aria-pressed="true"] .indicator {
+  background: var(--wb-accent);
+  justify-content: flex-end;
+}
+.account {
+  order: 3;
+  padding-block: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  color: var(--wb-text);
+  gap: 8px;
+}
+.account > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu {
+  display: grid;
+  gap: 16px;
+  background: var(--wb-surface);
+  border-color: var(--wb-rule);
+  font-size: var(--mantine-font-size-sm);
+}
+.account,
+.signout {
+  position: relative;
+}
+.signout::before,
+.account::before {
+  content: "";
+  position: absolute;
+  inset: -8px 0 auto;
+  height: 1px;
+  background: var(--wb-rule);
+}
+@media (width >= 62em) {
+  .account {
+    margin-top: 10px;
+  }
+}
+.link:hover,
+.search:hover,
+.scope:hover,
+.account:hover,
+.signout:hover {
+  color: var(--wb-text);
+  background: var(--wb-canvas);
+}
+.link[aria-current="page"],
+.scope[aria-pressed="true"] {
+  color: var(--wb-accent);
+  background: var(--wb-tint);
+  font-weight: 620;
+}
+.signIn {
+  min-height: 100dvh;
+  padding: max(var(--wb-gutter), 3vw);
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+.signIn section {
+  display: grid;
+  gap: 12px;
+  place-self: center;
+  width: min(100%, 26rem);
+  padding: clamp(22px, 4vw, 40px);
+  border: 1px solid var(--wb-rule);
+  background: var(--wb-surface);
+  border-radius: var(--mantine-radius-md);
+  margin-block: 32px 10vh;
+}
+@media (max-width: 61.999em) {
+  .shell {
+    display: block;
+    padding-bottom: calc(var(--wb-mobile-nav-height) + env(safe-area-inset-bottom));
+  }
+  .main {
+    padding: 16px var(--wb-gutter) 28px;
+  }
+  .rail {
+    height: auto;
+    flex-direction: row;
+    align-items: center;
+    padding: calc(6px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px var(--wb-gutter);
+    border-right: none;
+    border-bottom: 1px solid var(--wb-rule);
+    gap: 2px;
+    overflow: visible;
+  }
+  .rail .brand {
+    margin: 0 auto 0 0;
+  }
+  .search {
+    order: 2;
+    background: transparent;
+    margin: 0;
+  }
+  .scope {
+    order: 1;
+    margin: 0;
+    padding: 8px;
+    gap: 6px;
+    font-size: var(--mantine-font-size-xs);
+  }
+  .search span,
+  .search kbd,
+  .indicator,
+  .account::before,
+  .account > span:nth-child(2),
+  .account > svg {
+    display: none;
+  }
+  .search,
+  .account {
+    display: flex;
+    width: var(--wb-target);
+    padding: 0;
+    justify-content: center;
+  }
+  .nav {
+    position: fixed;
+    inset: auto 0 0;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-evenly;
+    min-height: calc(var(--wb-mobile-nav-height) + env(safe-area-inset-bottom));
+    padding: 4px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom))
+      max(4px, env(safe-area-inset-left));
+    border-top: 1px solid var(--wb-rule);
+    background: var(--wb-surface);
+    gap: 0;
+  }
+  .create {
+    margin: 0 6px;
+    order: 1;
+  }
+  .link {
+    flex: 1;
+    max-width: 9rem;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    font-size: 0.75rem;
+    padding: 0;
+    letter-spacing: -0.01em;
+  }
+  .link[aria-current="page"] {
+    background: transparent;
+  }
+  .link[aria-current="page"] svg {
+    stroke-width: 2.25;
+  }
+  .link:nth-of-type(n + 3),
+  .shell[data-work-only] .link:last-child {
+    order: 2;
+  }
+}
+@media (max-width: 26em) {
+  .rail .brand span {
+    display: none;
+  }
+}
+
+.shell:has(> [data-task-panel]) {
+  grid-template-columns: var(--rail-width) minmax(0, 1fr) clamp(25rem, 33vw, 34rem);
+}
+.shell:has(> [data-task-panel]) .main {
+  padding-inline: clamp(20px, 2.3vw, 40px);
+}
+
+@media (width < 62em) {
+  .notifications[data-position="top-right"] {
+    top: auto;
+    bottom: calc(var(--wb-mobile-nav-height) + env(safe-area-inset-bottom) + 8px);
+  }
+}

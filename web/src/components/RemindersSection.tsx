@@ -2,10 +2,8 @@ import {
   ActionIcon,
   Badge,
   Button,
-  Checkbox,
   Group,
   Menu,
-  Modal,
   Paper,
   Select,
   SimpleGrid,
@@ -21,6 +19,8 @@ import dayjs from "dayjs";
 import { useState } from "react";
 import { REPEAT_RULES, type ReminderView, type RepeatRule } from "../../../shared/types";
 import { api } from "../api";
+import { ResponsiveDialog } from "../design-system/composites/dialogs/ResponsiveDialog";
+import { CompletionCheckbox } from "../design-system/primitives/CompletionCheckbox";
 import { REPEAT_LABEL } from "../format";
 import { EmptyState, SectionHeader } from "./ui";
 
@@ -80,14 +80,14 @@ function AddReminderModal({ timezone, onClose }: { timezone: string; onClose: ()
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["brief"] });
-      notifications.show({ color: "teal", message: "Reminder scheduled" });
+      notifications.show({ color: "success", message: "Reminder scheduled" });
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Not saved", message: err.message }),
   });
 
   return (
-    <Modal opened onClose={onClose} title="New timed reminder" centered>
+    <ResponsiveDialog opened onClose={onClose} title="New timed reminder" centered>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -144,7 +144,7 @@ function AddReminderModal({ timezone, onClose }: { timezone: string; onClose: ()
           </Group>
         </Stack>
       </form>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -156,19 +156,19 @@ export function RemindersSection({ reminders, timezone }: { reminders: ReminderV
   const complete = useMutation({
     mutationFn: (id: string) => api.completeReminder(id),
     onSuccess: () => notifications.show({ message: "Reminder completed" }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Failed", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Failed", message: err.message }),
     onSettled: done,
   });
   const snooze = useMutation({
     mutationFn: ({ id, minutes }: { id: string; minutes: number }) => api.snoozeReminder(id, { minutes }),
     onSuccess: () => notifications.show({ message: "Reminder snoozed" }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Failed", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Failed", message: err.message }),
     onSettled: done,
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteReminder(id),
     onSuccess: () => notifications.show({ message: "Reminder removed" }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Failed", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Failed", message: err.message }),
     onSettled: done,
   });
 
@@ -194,10 +194,9 @@ export function RemindersSection({ reminders, timezone }: { reminders: ReminderV
         <Stack gap={6}>
           {reminders.map((r) => (
             <Paper key={r.id} px="sm" py={10} radius="md" className="wb-card">
-              <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-                <Group wrap="nowrap" align="flex-start" gap="sm" style={{ flex: 1, minWidth: 0 }}>
-                  <Checkbox
-                    mt={2}
+              <Group justify="space-between" wrap="nowrap" gap="sm">
+                <Group wrap="nowrap" gap="sm" style={{ flex: 1, minWidth: 0 }}>
+                  <CompletionCheckbox
                     aria-label={`Complete ${r.id}`}
                     checked={false}
                     disabled={complete.isPending}
@@ -209,18 +208,18 @@ export function RemindersSection({ reminders, timezone }: { reminders: ReminderV
                         {r.title}
                       </Text>
                       {r.sent_at && (
-                        <Badge size="xs" variant="light" color="orange">
+                        <Badge size="xs" variant="light" color="warning">
                           Sent
                         </Badge>
                       )}
                       {r.repeat_rule && (
-                        <Badge size="xs" variant="light" color="gray" leftSection={<IconRepeat size={10} />}>
+                        <Badge size="xs" variant="light" color="neutral" leftSection={<IconRepeat size={10} />}>
                           {REPEAT_LABEL[r.repeat_rule] ?? r.repeat_rule}
                         </Badge>
                       )}
                     </Group>
                     <Group gap={6} wrap="wrap">
-                      <IconBell size={12} style={{ color: "var(--wb-text-subtle)" }} />
+                      <IconBell size={12} style={{ color: "var(--wb-muted)" }} />
                       <Text size="xs" c="dimmed" className="wb-tabular">
                         {formatReminderAt(r.remind_at, timezone)}
                         {r.notes ? ` · ${r.notes}` : ""} · {r.id}
@@ -232,7 +231,7 @@ export function RemindersSection({ reminders, timezone }: { reminders: ReminderV
                   <Menu position="bottom-end" withinPortal>
                     <Menu.Target>
                       <Tooltip label="Snooze">
-                        <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Snooze reminder">
+                        <ActionIcon size="sm" variant="subtle" color="neutral" aria-label="Snooze reminder">
                           <IconClock size={15} stroke={1.8} />
                         </ActionIcon>
                       </Tooltip>
@@ -248,7 +247,7 @@ export function RemindersSection({ reminders, timezone }: { reminders: ReminderV
                     <ActionIcon
                       size="sm"
                       variant="subtle"
-                      color="red"
+                      color="danger"
                       aria-label="Delete reminder"
                       onClick={() => remove.mutate(r.id)}
                     >

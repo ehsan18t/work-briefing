@@ -3,7 +3,7 @@
 Run `npm ci` with Node 24, then `npm run dev:web`. Open **/playground.html** at the local Vite URL
 (usually http://localhost:5173/playground.html). No Worker, credentials, data sync or real examples
 are needed. Production still builds only `web/index.html`; never put gallery content under
-`web/public` or import it in the app. There is no new app route or change to the live theme.
+`web/public` or import it in the app. The app and playground share the Ledger theme and store appearance preferences separately.
 
 ## Using the playground
 
@@ -39,14 +39,17 @@ Use Mantine directly. Register `theme` and `cssVariablesResolver` from
 `web/src/design-system/theme.ts` on a MantineProvider after importing
 `@mantine/core/styles.layer.css`, `@mantine/dates/styles.layer.css` for dates and the shared `base.css`. See
 [`playground/main.tsx`](../web/src/playground/main.tsx) for the provider setup. Do not import
-the bootstrap into a feature. The development entry is the only consumer in this milestone.
+the bootstrap into a feature. The [app entry](../web/src/main.tsx) also loads notifications and compatibility styles for older routes.
 
 Task details is the visual reference. Let the editable title carry the hierarchy. Keep groups
 unboxed and reserve fine rules for major divisions. Fields sit on softly shaded surfaces rather
 than permanent outlines. Use icons to distinguish the project, team and reminder at a glance.
-Use a 16/24 system face for body text and inputs, 14/20 labels, 13/18 secondary metadata,
-tabular numerals for aligned figures, and 18–20 px line icons with an accessible action label.
-The default spacing scale is 8/12/16/24/32 px, radius 8 px (12 px for fields) and minimum target 44 px at 100% font size.
+Use 22 px page titles, 18 px section headings, 14/20 body text,
+13/18 desktop inputs and labels, and 12/17 secondary metadata. Use tabular numerals for aligned figures
+and 16–18 px line icons with accessible action labels. The spacing scale is 6/10/16/20/28 px.
+Standard desktop controls share a 36 px height and 8 px corner radius through
+`--wb-target` and `--mantine-radius-default`. On narrow screens and coarse pointers, keep
+44 px targets and 16 px editable text. These sizes assume the default browser font size.
 Use Mantine for behavior, semantics, and control slots. Start styling with literal `tw:`
 utilities for layout, spacing, color, type, and ordinary responsive states. For example, put
 `tw:@container` on a form and `tw:grid tw:grid-cols-1 tw:@xl:grid-cols-2 tw:gap-6` on its
@@ -61,16 +64,25 @@ Use CSS Modules for the remaining custom geometry, state-dependent Mantine overr
 forced colors. Keep each declaration in one place; avoid `@apply` and competing utility and
 component declarations.
 
-The playground imports [Tailwind](../web/src/design-system/tailwind.css) after Mantine's
-layered styles. Only the playground and design system are scanned. Preflight is intentionally
-omitted so the utilities do not reset Mantine controls. The app entry does not import this CSS.
+Both entries use [Tailwind](../web/src/design-system/tailwind.css) after Mantine's
+layered styles. The shared stylesheet scans the app, pages, components, features and design system.
+The preview adds its own sources in [playground.css](../web/src/playground/playground.css). Preflight is
+omitted so the utilities do not reset Mantine controls.
 
 - Colors: `--wb-canvas`, `--wb-surface`, `--wb-text`, `--wb-muted`, `--wb-rule` (decorative),
   `--wb-edge` (controls), `--wb-disabled`, `--wb-accent`, `--wb-on-accent`, `--wb-focus`,
   `--wb-success`, `--wb-warning`, `--wb-danger`. Status needs text, not color alone.
+- Change `brand` in [colors.ts](../web/src/design-system/tokens/colors.ts) to update both
+  themes. The logo and primary actions pair `--wb-brand` with `--wb-on-brand`. Links,
+  focus and selections use shades derived from the same value. Recheck contrast in
+  both modes when changing the brand.
+- Use `accent`, `neutral`, `success`, `warning` or `danger` for Mantine color props and
+  notifications. Use `c="dimmed"` for secondary text. CSS and Tailwind use the same
+  semantic colors. Keep raw palette values in the token file and library mappings in
+  [theme.ts](../web/src/design-system/theme.ts).
 - Fields: use `--wb-well` (surface by default; set to `var(--wb-canvas)` on a light or dark
   surface), `--wb-tint` for hover/selected fills and `--wb-halo` for the outer focus glow.
-  Standard single-line inputs are 50 px tall. Keep labels visible, make decorative input
+  Match single-line inputs to the adjacent buttons. Keep labels visible, make decorative input
   sections pointer-transparent and name interactive sections. A clear action needs a
   keyboard stop and must send focus back to the edited field.
 - Geometry: `--wb-measure`, `--wb-gutter`, `--wb-bottom`, `--wb-target`; use Mantine defaults for
@@ -80,23 +92,26 @@ omitted so the utilities do not reset Mantine controls. The app entry does not i
 
 | Public control and example | Defaults and behavior |
 | --- | --- |
-| `<Button type="submit" loading={pending}>Save task</Button>` | Primary filled; outline secondary, subtle quiet, filled `color="red"` destructive. Enter/Space or tap activates. Explain disabled and pending states in adjacent text. |
+| `<Button type="submit" loading={pending}>Save task</Button>` | Use filled for primary actions, outline for secondary actions and `color="danger"` for destructive actions. Enter/Space or tap activates. Explain disabled and pending states in adjacent text. |
 | `<ActionIcon aria-label="Clear task title" variant="subtle">` | Use an icon only with a programmatic name. Never hide the only action on a phone. Restore focus to the field after clearing. |
 | `<TextInput label="Task title" required error={message} />` | Visible labels and optional description; errors belong to the field. Focus the first invalid input, not only the error summary. Read-only is selectable; disabled is not interactive. |
 | `<PasswordInput label="Preview code" visibilityToggleButtonProps={{ "aria-label": "Show preview code" }} />` | Hidden by default. Focusable reveal button announces pressed state; use a stable accessible name. |
-| `<Select label="Project" data={projects} searchable nothingFoundMessage="No matches" />` | Choose one listed value. Arrows/Enter select, Escape dismisses, tapping an option selects. Keep long values visible outside a single-line field. |
-| `<Checkbox label="Review the brief" />` | Use for selection or completion. Space or tap the label toggles. Human-readable text must remain visible when checked. |
+| `<SearchSelect label="Project" data={projects} />` | Typing replaces the selected label. Arrows and Enter choose a result. Escape restores the saved label. Use `Select` for short lists without search. |
+| `<Checkbox label="Review the brief" />` | Use the rounded square for selection and `CompletionCheckbox` for tasks. Space or tap the label toggles. Keep the label readable when checked. |
 | `<Switch label="Remind me" />` | Change a setting immediately in the sample. Space or tap toggles. Preserve a stable label. |
 | `<Radio.Group label="Schedule">` with labeled `Radio` children | Exactly one choice; Tab to the group, arrows to change, tap the desired label. Disable the group when immutable. |
 
-Spread [`searchableSelect`](../web/src/design-system/primitives/searchableSelect.ts) into a
-searchable `Select` or `MultiSelect` backed by a local list. The first match is highlighted even
+Use [SearchSelect](../web/src/design-system/primitives/SearchSelect.tsx) for one searchable
+value and the themed `MultiSelect` for several. Local lists highlight the first match even
 when a paste opens the menu and removes the old selection from the results. Verify with
 “Oper” → Enter → Tab: the project stays Operations. Do not transfer this policy to a free-text
-or remote suggestion list. Options grow from 44 px for wrapped labels. Keep selected
-labels in 28 px pills with named 44 px removal targets and 12 px glyphs. With a custom
+or remote suggestion list. Options grow as labels wrap. Keep selected
+labels in 24 px pills with named removal buttons that use the shared target size and 12 px glyphs. With a custom
 `renderPill`, explicitly unhide each remove button from assistive technology, allow Tab,
 restore focus to the input after removal and omit removal for locked values.
+
+Center checkboxes and row actions vertically against the entire item, including metadata and
+wrapped titles. Use the row layout for alignment. Keep the activation area at the shared target size.
 
 Keep a single named component per TSX file; put handlers, state and effects in its owning hook.
 Use existing Mantine APIs before adding wrappers. See [architecture and review checks](ui-checks.md)
@@ -106,6 +121,12 @@ keyboard behavior, touch, focus restoration, assistive technology output or moti
 
 ## Composing the examples
 
+- [FieldGroup](../web/src/design-system/composites/layout/FieldGroup.tsx) aligns related
+  inputs and actions. Columns stack automatically when each field would get less than 12rem.
+- [SectionNavigation](../web/src/design-system/composites/layout/SectionNavigation.tsx)
+  uses the same section list and active tab for desktop tabs and a phone picker.
+- [ResponsiveDialog](../web/src/design-system/composites/dialogs/ResponsiveDialog.tsx)
+  handles standard forms in a centered desktop modal or full-screen phone dialog.
 - [PageHeader](../web/src/design-system/composites/layout/PageHeader.tsx) pairs a section title
   and description with actions that wrap below them. Use a descriptive `title`, short `description`
   and `actions` such as a named button. It renders an h2 under the page title; controls retain

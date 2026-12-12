@@ -1,5 +1,4 @@
 import {
-  Alert,
   Anchor,
   Breadcrumbs,
   Button,
@@ -22,7 +21,6 @@ import {
   Title,
 } from "@mantine/core";
 import {
-  IconAlertCircle,
   IconChartBar,
   IconCheck,
   IconChevronDown,
@@ -33,6 +31,7 @@ import {
   IconListCheck,
   IconSparkles,
 } from "@tabler/icons-react";
+import { LoadError } from "../../design-system/composites/layout/LoadError";
 import type { PreviewState } from "../types/PreviewState";
 import { entries } from "./constants/entries";
 import { useHandoff } from "./hooks/useHandoff";
@@ -57,16 +56,7 @@ export function Interaction({ state }: { state: PreviewState }) {
     );
   }
   if (draft.failed) {
-    return (
-      <Alert color="red" title="Sample unavailable" icon={<IconAlertCircle aria-hidden="true" />}>
-        <Stack align="start">
-          The draft could not be opened.
-          <Button variant="outline" onClick={draft.recover}>
-            Retry locally
-          </Button>
-        </Stack>
-      </Alert>
-    );
+    return <LoadError title="Sample unavailable" message="The draft could not be opened." onRetry={draft.recover} />;
   }
   return (
     <Container size="34rem" px={0}>
@@ -192,7 +182,7 @@ export function Interaction({ state }: { state: PreviewState }) {
           <Notification
             role="status"
             withCloseButton={false}
-            icon={<IconCheck size={18} color="var(--wb-on-accent)" aria-hidden="true" />}
+            icon={<IconCheck size={18} color="var(--wb-on-brand)" aria-hidden="true" />}
             className="tw:bg-surface"
             withBorder={false}
           >
@@ -219,11 +209,6 @@ export function Interaction({ state }: { state: PreviewState }) {
             data={["Brief", "Full"]}
             value={draft.format}
             onChange={draft.setFormat}
-            className="tw:bg-canvas"
-            classNames={{
-              label: `${styles.segment} ${centered} tw:text-muted`,
-              indicator: "tw:bg-tint tw:shadow-none",
-            }}
           />
           {!draft.selected.length && <Text>Select sections in Draft to include them here.</Text>}
           {draft.selected.map(({ id, title, detail }) => (
@@ -238,8 +223,7 @@ export function Interaction({ state }: { state: PreviewState }) {
             </Button>
             <Button
               variant="subtle"
-              color="red"
-              c="var(--wb-danger)"
+              color="danger"
               onClick={draft.clear}
               disabled={draft.locked || !draft.selected.length}
             >

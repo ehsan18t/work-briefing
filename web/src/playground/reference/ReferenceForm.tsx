@@ -1,6 +1,7 @@
-import { ActionIcon, Button, Checkbox, Group, PasswordInput, Radio, Select, Switch, TextInput } from "@mantine/core";
-import { IconBell, IconCheck, IconChevronDown, IconLock, IconPencil, IconX } from "@tabler/icons-react";
-import { searchableSelect } from "../../design-system/primitives/searchableSelect";
+import { ActionIcon, Button, Group, PasswordInput, Radio, Switch, TextInput } from "@mantine/core";
+import { IconBell, IconCheck, IconLock, IconPencil, IconX } from "@tabler/icons-react";
+import { CompletionCheckbox } from "../../design-system/primitives/CompletionCheckbox";
+import { SearchSelect } from "../../design-system/primitives/SearchSelect";
 import { ProjectMark } from "../benchmark/ProjectMark";
 import type { PreviewState } from "../types/PreviewState";
 import { projects } from "./constants/projects";
@@ -22,7 +23,7 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
       autoComplete="off"
     >
       <div className={`${styles.preview} ${summary} tw:gap-x-3 tw:@xl:gap-6 tw:border-b tw:pb-3 tw:*:min-w-0`}>
-        <Checkbox
+        <CompletionCheckbox
           className="tw:col-span-full tw:@xl:col-auto"
           label={
             <span
@@ -62,16 +63,13 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
           {...field}
           {...form.getInputProps("title")}
         />
-        <Select
+        <SearchSelect
           required
-          {...searchableSelect}
           label="Project"
           placeholder="Search projects"
           data={projects}
           leftSection={<ProjectMark project={project} />}
           leftSectionPointerEvents="none"
-          rightSection={<IconChevronDown size={18} aria-hidden="true" />}
-          rightSectionPointerEvents="none"
           nothingFoundMessage="No matching projects"
           {...field}
           {...form.getInputProps("project")}

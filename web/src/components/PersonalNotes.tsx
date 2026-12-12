@@ -3,9 +3,7 @@ import {
   Alert,
   Badge,
   Button,
-  Checkbox,
   Group,
-  Modal,
   Paper,
   SimpleGrid,
   Stack,
@@ -22,6 +20,8 @@ import { useState } from "react";
 import { parseChecklist } from "../../../shared/checklist";
 import type { PersonalNoteView } from "../../../shared/types";
 import { ApiError, api } from "../api";
+import { ResponsiveDialog } from "../design-system/composites/dialogs/ResponsiveDialog";
+import { CompletionCheckbox } from "../design-system/primitives/CompletionCheckbox";
 import { EmptyState, SectionHeader } from "./ui";
 
 function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (note: PersonalNoteView) => void }) {
@@ -37,13 +37,13 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
     onSuccess: (_data, vars) => {
       if (vars.add_items?.length) setNewItem("");
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not saved", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Not saved", message: err.message }),
     onSettled: invalidate,
   });
   const remove = useMutation({
     mutationFn: () => api.deletePersonalNote(note.id),
     onSuccess: () => notifications.show({ message: `Deleted ${note.title}` }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not deleted", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Not deleted", message: err.message }),
     onSettled: invalidate,
   });
 
@@ -62,7 +62,7 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
               <Badge
                 size="xs"
                 variant="light"
-                color={note.checklist.done === note.checklist.total ? "teal" : "brand"}
+                color={note.checklist.done === note.checklist.total ? "success" : "accent"}
                 className="wb-tabular"
               >
                 {note.checklist.done}/{note.checklist.total}
@@ -74,7 +74,7 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
               <ActionIcon
                 size="sm"
                 variant="subtle"
-                color={note.pinned ? "brand" : "gray"}
+                color={note.pinned ? "accent" : "neutral"}
                 aria-label={note.pinned ? "Unpin" : "Pin"}
                 onClick={() => update.mutate({ pinned: !note.pinned })}
               >
@@ -82,7 +82,13 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
               </ActionIcon>
             </Tooltip>
             <Tooltip label="Edit note">
-              <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Edit note" onClick={() => onEdit(note)}>
+              <ActionIcon
+                size="sm"
+                variant="subtle"
+                color="neutral"
+                aria-label="Edit note"
+                onClick={() => onEdit(note)}
+              >
                 <IconEdit size={15} stroke={1.8} />
               </ActionIcon>
             </Tooltip>
@@ -90,7 +96,7 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
               <ActionIcon
                 size="sm"
                 variant="subtle"
-                color="red"
+                color="danger"
                 aria-label="Delete note"
                 onClick={() => {
                   if (window.confirm(`Delete "${note.title}"?`)) remove.mutate();
@@ -111,9 +117,8 @@ function PersonalNoteCard({ note, onEdit }: { note: PersonalNoteView; onEdit: (n
         {checklist.length > 0 && (
           <Stack gap={5}>
             {checklist.map((item) => (
-              <Checkbox
+              <CompletionCheckbox
                 key={`${item.index}-${item.text}`}
-                size="xs"
                 checked={item.checked}
                 disabled={update.isPending}
                 label={
@@ -178,12 +183,12 @@ function NoteEditorModal({ note, onClose }: { note: PersonalNoteView | "new"; on
           return;
         }
       }
-      notifications.show({ color: "red", title: "Not saved", message: err.message });
+      notifications.show({ color: "danger", title: "Not saved", message: err.message });
     },
   });
 
   return (
-    <Modal opened onClose={onClose} title={isNew ? "New personal list or note" : `Edit ${note.id}`}>
+    <ResponsiveDialog opened onClose={onClose} title={isNew ? "New personal list or note" : `Edit ${note.id}`}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -192,7 +197,7 @@ function NoteEditorModal({ note, onClose }: { note: PersonalNoteView | "new"; on
       >
         <Stack gap="sm">
           {conflict && (
-            <Alert color="orange" title="Updated elsewhere">
+            <Alert color="warning" title="Updated elsewhere">
               <Stack gap="xs">
                 <Text size="xs">
                   This list was modified in another session. Load the latest version to avoid losing changes.
@@ -247,7 +252,7 @@ function NoteEditorModal({ note, onClose }: { note: PersonalNoteView | "new"; on
           </Group>
         </Stack>
       </form>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 

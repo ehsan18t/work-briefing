@@ -73,10 +73,10 @@ export function meetingTime(start: string, end: string, tz: string, allDay: bool
 }
 
 export const PRIORITY_META: Record<string, { label: string; color: string }> = {
-  urgent: { label: "Urgent", color: "red" },
-  high: { label: "High", color: "orange" },
-  medium: { label: "Medium", color: "brand" },
-  low: { label: "Low", color: "gray" },
+  urgent: { label: "Urgent", color: "danger" },
+  high: { label: "High", color: "warning" },
+  medium: { label: "Medium", color: "accent" },
+  low: { label: "Low", color: "neutral" },
 };
 
 export const REPEAT_LABEL: Record<string, string> = {
@@ -112,14 +112,14 @@ export const RUN_LABEL: Record<string, string> = {
 };
 
 export const RUN_COLOR: Record<string, string> = {
-  queued: "gray",
-  dispatched: "brand",
-  running: "brand",
-  succeeded: "teal",
-  partial: "yellow",
-  failed: "red",
-  needs_update: "orange",
-  cancelled: "gray",
+  queued: "neutral",
+  dispatched: "accent",
+  running: "accent",
+  succeeded: "success",
+  partial: "warning",
+  failed: "danger",
+  needs_update: "warning",
+  cancelled: "neutral",
 };
 
 export const SOURCE_LABEL: Record<string, string> = {
@@ -133,15 +133,15 @@ export const SOURCE_LABEL: Record<string, string> = {
 };
 
 export const SOURCE_STATE: Record<string, { label: string; color: string }> = {
-  ok: { label: "OK", color: "teal" },
-  off: { label: "Off", color: "gray" },
-  failed: { label: "Failed", color: "red" },
-  needs_reconnection: { label: "Reconnect", color: "orange" },
-  needs_connection: { label: "Not connected", color: "orange" },
-  not_configured: { label: "Not configured", color: "gray" },
-  quota: { label: "Quota used", color: "yellow" },
-  partial: { label: "Partly done", color: "yellow" },
-  blocked: { label: "Blocked", color: "red" },
+  ok: { label: "OK", color: "success" },
+  off: { label: "Off", color: "neutral" },
+  failed: { label: "Failed", color: "danger" },
+  needs_reconnection: { label: "Reconnect", color: "warning" },
+  needs_connection: { label: "Not connected", color: "warning" },
+  not_configured: { label: "Not configured", color: "neutral" },
+  quota: { label: "Quota used", color: "warning" },
+  partial: { label: "Partly done", color: "warning" },
+  blocked: { label: "Blocked", color: "danger" },
 };
 
 /** True when a YYYY-MM-DD date is within two weeks, or past. */

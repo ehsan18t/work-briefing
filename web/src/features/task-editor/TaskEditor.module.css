@@ -1,0 +1,70 @@
+.trigger {
+  width: 100%;
+}
+.triggerLabel {
+  margin-inline-start: var(--mantine-spacing-xs);
+}
+@media (width < 62em) {
+  .trigger {
+    width: var(--wb-target);
+    padding-inline: 0;
+  }
+  .triggerLabel {
+    display: none;
+  }
+}
+
+.panel {
+  --wb-well: var(--wb-canvas);
+  --panel-padding: max(var(--wb-gutter), clamp(1rem, 5vw, 1.25rem));
+  display: flex;
+  flex-direction: column;
+  background: var(--wb-surface);
+  overflow: hidden;
+}
+.header {
+  flex: none;
+  background: var(--wb-surface);
+  border-block-end: 1px solid var(--wb-rule);
+  padding: var(--mantine-spacing-sm) var(--panel-padding);
+  padding-block-start: max(var(--mantine-spacing-sm), env(safe-area-inset-top));
+}
+.body {
+  flex: auto;
+  min-height: 0;
+  padding: var(--mantine-spacing-lg) var(--panel-padding);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.panel .body .title {
+  font-size: var(--mantine-font-size-xl);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--mantine-spacing-xs);
+  flex-wrap: wrap;
+  padding: var(--mantine-spacing-md) var(--panel-padding) var(--wb-bottom);
+  border-block-start: 1px solid var(--wb-rule);
+}
+.calendar {
+  padding: clamp(0px, (100vw - 7 * var(--wb-target)) / 2 - 0.5rem, var(--mantine-spacing-sm));
+  max-height: calc(100dvh - 1rem);
+  overflow-y: auto;
+}
+.day {
+  inline-size: min(var(--wb-target), calc((100vw - 1.5rem) / 7));
+  block-size: var(--wb-target);
+}
+
+.inspector {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  min-width: 0;
+  border-left: 1px solid var(--wb-rule);
+}

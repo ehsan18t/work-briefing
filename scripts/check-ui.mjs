@@ -12,6 +12,30 @@ const files = new Set(
     .sort(),
 );
 const graph = new Map();
+const stockColor =
+  /^(?:black|white|dark|gray|grey|red|pink|grape|violet|indigo|blue|cyan|teal|green|lime|yellow|orange)(?:\.\d+)?$/i;
+
+function checkPalette(file, source, report) {
+  if (file === "design-system/tokens/colors.ts") return;
+  const literal = /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color)\(/i.exec(
+    source,
+  );
+  if (literal) report("Define palette values in design-system/tokens/colors.ts", literal.index);
+  if (file === "design-system/theme.ts") return;
+  const raw =
+    /--mantine-(?:primary-color|color-(?!scheme\b))|\btw:[\w:-]*(?:bg|text|border|ring|fill|stroke|outline)-(?:black|white|[a-z]+-\d{2,3})\b/.exec(
+      source,
+    );
+  if (raw) report("Use a semantic color instead of a library shade", raw.index);
+  const mix = source.indexOf("color-mix(");
+  if (mix >= 0 && file !== "design-system/theme.module.css") report("Define tints in the theme", mix);
+  if (!file.endsWith(".css")) return;
+  for (const match of source.matchAll(
+    /(?:^|\s)(?:color|background(?:-color)?|fill|stroke|border-color):\s*([a-z]+)\s*;/gim,
+  )) {
+    if (stockColor.test(match[1])) report("Use a --wb color token", match.index);
+  }
+}
 
 function layer(file) {
   if (file.startsWith("playground/")) return 4;
@@ -34,11 +58,16 @@ function* walk(node) {
 function check(file) {
   const source = readFileSync(root + file, "utf8");
   const level = layer(file);
+  const migrated =
+    /^(app\/|features\/|pages\/today\/|pages\/Today\.tsx$|components\/(CommandPalette|ContextDrawer|TaskRow|TaskDrawer|NewTask)\.tsx$|main\.tsx$)/.test(
+      file,
+    );
+  const enforce = level || migrated;
   const imports = [];
   const report = (message, offset = 0) => {
     const line = source.slice(0, offset).split("\n").length;
     console.error(`${root + file}:${line}: ${message}`);
-    if (level || !inventory) process.exitCode = 1;
+    if (enforce || !inventory) process.exitCode = 1;
   };
   function dependency(path, offset) {
     if (!path.startsWith(".") && !path.startsWith("/")) return;
@@ -49,22 +78,21 @@ function check(file) {
     const to = layer(resolved ?? target);
     if (level ? !to || to > level : to === 4) report(`Invalid layer import: ${path}`, offset);
     if (level && !resolved) report(`Unresolved local import: ${path}`, offset);
-    if (level && resolved) imports.push(resolved);
+    if (enforce && resolved) imports.push(resolved);
   }
 
-  const scoped = level || inventory;
+  const scoped = enforce || inventory;
+  checkPalette(file, source, report);
   if (scoped) {
     const suppression = /(?:biome-ignore|@ts-(?:ignore|expect-error|nocheck))\b/.exec(source);
     if (suppression) report("Remove suppression", suppression.index);
-    const color = /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgba?|hsla?|hwb|oklch|oklab)\(/i.exec(source);
-    if (color && !file.startsWith("design-system/tokens/")) report("Use a color token", color.index);
   }
   if (file.endsWith(".css")) {
     const selector = /\.(?:mantine-[\w-]+|m_[a-f0-9]+)\b/i.exec(source);
     if (scoped && selector) report("Use the Mantine styles API", selector.index);
     for (const match of source.matchAll(/@import\s+(?:url\()?["']([^"']+)["']/g)) dependency(match[1], match.index);
   } else checkModule(file, source, scoped, dependency, report);
-  if (level) graph.set(file, imports);
+  if (enforce) graph.set(file, imports);
 }
 
 function checkModule(file, source, scoped, dependency, report) {
@@ -77,6 +105,22 @@ function checkModule(file, source, scoped, dependency, report) {
     if (type === "ImportDeclaration" || type.startsWith("Export") || type === "ImportExpression") {
       if (typeof node.source?.value === "string") dependency(node.source.value, node.start);
       else if (type === "ImportExpression" && scoped) report("Use a literal import path", node.start);
+    }
+    const key =
+      type === "JSXAttribute" ? node.name.name : type === "Property" ? (node.key.name ?? node.key.value) : undefined;
+    const colorMap = type === "VariableDeclarator" && /(?:Color|_COLOR)$/.test(node.id.name);
+    if (colorMap || /^(?:color|c|bg|fill|stroke|background|backgroundColor|borderColor|iconColor)$/.test(key)) {
+      for (const part of walk(colorMap ? node.init : node.value)) {
+        if (part.type === "Literal" && stockColor.test(part.value)) report("Use a semantic color", part.start);
+      }
+    }
+    if (
+      type === "JSXOpeningElement" &&
+      node.name.name === "Select" &&
+      file !== "design-system/primitives/SearchSelect.tsx" &&
+      node.attributes.some((attr) => attr.name?.name === "searchable")
+    ) {
+      report("Use SearchSelect for searchable fields", node.start);
     }
     if (!scoped) continue;
     if (type === "FunctionDeclaration" || type === "ClassDeclaration" || type === "VariableDeclarator") {
@@ -104,7 +148,7 @@ function checkModule(file, source, scoped, dependency, report) {
         report("Move state/effects to hooks/", node.start);
     }
   }
-  const expected = file === "playground/main.tsx" ? "" : posix.basename(file, ".tsx");
+  const expected = file === "playground/main.tsx" || file === "main.tsx" ? "" : posix.basename(file, ".tsx");
   if (view && components.join(", ") !== expected) {
     report(`Expected ${expected || "bootstrap only"}; found ${components.join(", ") || "no named component"}`);
   }

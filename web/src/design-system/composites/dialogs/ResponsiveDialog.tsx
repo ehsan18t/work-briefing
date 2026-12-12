@@ -1,22 +1,17 @@
-import { Modal, useMatches } from "@mantine/core";
+import { Modal, type ModalProps, useMatches } from "@mantine/core";
 import { dialogStyles } from "./dialogStyles";
-import type { DialogProps } from "./types/Dialog";
 
-export function ResponsiveDialog({ opened, onClose, title, children }: DialogProps) {
+export function ResponsiveDialog({ closeButtonProps, ...props }: ModalProps) {
   const fullScreen = useMatches({ base: true, sm: false });
 
   return (
     <Modal
-      opened={opened}
-      onClose={onClose}
-      title={title}
+      {...props}
       fullScreen={fullScreen}
       radius="md"
       centered
       classNames={dialogStyles}
-      closeButtonProps={{ "aria-label": "Close dialog" }}
-    >
-      {children}
-    </Modal>
+      closeButtonProps={{ "aria-label": "Close dialog", ...closeButtonProps }}
+    />
   );
 }

@@ -7,7 +7,6 @@ import {
   Divider,
   Group,
   Loader,
-  Modal,
   NumberInput,
   Paper,
   Progress,
@@ -71,6 +70,12 @@ import {
 } from "../components/money/MoneyModals";
 import { useMoneyIntent } from "../components/money/useMoneyIntent";
 import { PageHeader } from "../components/ui";
+import { ResponsiveDialog } from "../design-system/composites/dialogs/ResponsiveDialog";
+import { FieldGroup } from "../design-system/composites/layout/FieldGroup";
+import { LoadError } from "../design-system/composites/layout/LoadError";
+import { SectionNavigation } from "../design-system/composites/layout/SectionNavigation";
+import { SearchInput } from "../design-system/primitives/SearchInput";
+import { SearchSelect } from "../design-system/primitives/SearchSelect";
 import { newOpId } from "../format";
 
 const PRIVACY_KEY = "wb:money_hidden";
@@ -85,27 +90,27 @@ function shiftMonth(ym: string, delta: number): string {
 function urgencyBadge(b: MoneyBillView) {
   if (b.status === "paused")
     return (
-      <Badge color="gray" variant="light">
+      <Badge color="neutral" variant="light">
         Paused
       </Badge>
     );
   if (b.status === "trial")
     return (
-      <Badge color="violet" variant="light">
+      <Badge color="accent" variant="light">
         Trial
       </Badge>
     );
-  if (b.urgency === "overdue") return <Badge color="red">Overdue</Badge>;
-  if (b.urgency === "hard_due") return <Badge color="red">Hard deadline today</Badge>;
-  if (b.urgency === "soft_due") return <Badge color="orange">Soft deadline</Badge>;
+  if (b.urgency === "overdue") return <Badge color="danger">Overdue</Badge>;
+  if (b.urgency === "hard_due") return <Badge color="danger">Hard deadline today</Badge>;
+  if (b.urgency === "soft_due") return <Badge color="warning">Soft deadline</Badge>;
   if (b.urgency === "soon")
     return (
-      <Badge color="yellow" variant="light">
+      <Badge color="warning" variant="light">
         Due soon
       </Badge>
     );
   return (
-    <Badge color="gray" variant="outline">
+    <Badge color="neutral" variant="outline">
       Upcoming
     </Badge>
   );
@@ -247,12 +252,12 @@ export function MoneyPage() {
     onSuccess: (res) => {
       invalidate();
       notifications.show({
-        color: "teal",
+        color: "success",
         title: "Transaction undone",
         message: res.reversed.length ? `Reversed: ${res.reversed.join(", ")}` : `${res.deleted.id} removed.`,
       });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const assignTx = useMutation({
@@ -261,15 +266,15 @@ export function MoneyPage() {
       invalidate();
       if (res.errors.length > 0) {
         notifications.show({
-          color: "red",
+          color: "danger",
           title: "Assignment failed",
           message: maskMoneyText(res.errors[0]?.error ?? "Failed.", summary.data?.guardrails.currency || "BDT", hidden),
         });
         return;
       }
-      notifications.show({ color: "teal", message: "Account assigned." });
+      notifications.show({ color: "success", message: "Account assigned." });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const snoozeBillMut = useMutation({
@@ -277,29 +282,29 @@ export function MoneyPage() {
     onSuccess: (res) => {
       invalidate();
       notifications.show({
-        color: "blue",
+        color: "accent",
         message: `Snoozed ${res.bill.name} (${res.bill.next_soft_due_date ? `soft -> ${res.bill.next_soft_due_date}` : `due -> ${res.bill.next_due_date}`}).`,
       });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Snooze failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Snooze failed", message: errText(e) }),
   });
 
   const toggleBillStatusMut = useMutation({
     mutationFn: (b: MoneyBillView) => api.moneySaveBill({ status: b.status === "paused" ? "active" : "paused" }, b.id),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "blue", message: `${res.bill.name} is now ${res.bill.status}.` });
+      notifications.show({ color: "accent", message: `${res.bill.name} is now ${res.bill.status}.` });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const deleteBillMut = useMutation({
     mutationFn: (id: string) => api.moneyDeleteBill(id),
     onSuccess: () => {
       invalidate();
-      notifications.show({ color: "gray", message: "Bill deleted." });
+      notifications.show({ color: "neutral", message: "Bill deleted." });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Delete failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Delete failed", message: errText(e) }),
   });
 
   const payPlannedMut = useMutation({
@@ -315,7 +320,7 @@ export function MoneyPage() {
     onSuccess: (res) => {
       invalidate();
       notifications.show({
-        color: "teal",
+        color: "success",
         message: res.message ?? `Updated "${res.planned.title}" (${res.planned.status}).`,
       });
       setPayPlannedItem(null);
@@ -323,7 +328,7 @@ export function MoneyPage() {
     },
     onError: (e: Error) => {
       setPlanPaymentUncertain(!(e instanceof ApiError && e.status < 500));
-      notifications.show({ color: "red", title: "Payment not confirmed", message: errText(e) });
+      notifications.show({ color: "danger", title: "Payment not confirmed", message: errText(e) });
     },
   });
 
@@ -331,9 +336,9 @@ export function MoneyPage() {
     mutationFn: (id: string) => api.moneyCancelPlanned(id),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "gray", message: `Cancelled "${res.planned.title}".` });
+      notifications.show({ color: "neutral", message: `Cancelled "${res.planned.title}".` });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Cancel failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Cancel failed", message: errText(e) }),
   });
 
   const rolloverMut = useMutation({
@@ -341,11 +346,11 @@ export function MoneyPage() {
     onSuccess: (res) => {
       invalidate();
       notifications.show({
-        color: "teal",
+        color: "success",
         message: `Rolled ${res.moved.length} planned item(s) into ${res.to_month}.`,
       });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Rollover failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Rollover failed", message: errText(e) }),
   });
 
   const settleIouMut = useMutation({
@@ -361,13 +366,13 @@ export function MoneyPage() {
     },
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "teal", message: `Updated IOU with ${res.iou.person} (${res.iou.status}).` });
+      notifications.show({ color: "success", message: `Updated IOU with ${res.iou.person} (${res.iou.status}).` });
       settlementIntent.reset();
       setSettleIouItem(null);
     },
     onError: (e: Error) => {
       settlementIntent.failed(e);
-      notifications.show({ color: "red", title: "Repayment not confirmed", message: errText(e) });
+      notifications.show({ color: "danger", title: "Repayment not confirmed", message: errText(e) });
     },
   });
   const closeSettlement = () => {
@@ -381,19 +386,19 @@ export function MoneyPage() {
     mutationFn: (id: string) => api.moneyForgiveIou(id),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "gray", message: `Forgave remaining IOU with ${res.iou.person}.` });
+      notifications.show({ color: "neutral", message: `Forgave remaining IOU with ${res.iou.person}.` });
       setForgiveIouItem(null);
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const archiveAccMut = useMutation({
     mutationFn: (id: string) => api.moneyArchiveAccount(id),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "gray", message: `Archived account "${res.account.name}".` });
+      notifications.show({ color: "neutral", message: `Archived account "${res.account.name}".` });
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const saveGoalMut = useMutation({
@@ -406,24 +411,24 @@ export function MoneyPage() {
       }),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "teal", message: `Created goal "${res.goal.name}".` });
+      notifications.show({ color: "success", message: `Created goal "${res.goal.name}".` });
       setGoalName("Save 100k");
       setGoalTarget(100000);
       setGoalOpening(0);
       setGoalLinkedAcc(null);
       setGoalModalOpen(false);
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const setMonthlyTargetMut = useMutation({
     mutationFn: () => api.moneySetMonthlyTarget({ target: Number(monthTargetVal || 0), month: summary.data?.month }),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "teal", message: `Set ${res.month} savings target.` });
+      notifications.show({ color: "success", message: `Set ${res.month} savings target.` });
       setTargetModalOpen(false);
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const setBudgetMut = useMutation({
@@ -438,10 +443,10 @@ export function MoneyPage() {
     },
     onSuccess: () => {
       invalidate();
-      notifications.show({ color: "teal", message: `Saved budget for ${budgetCat}.` });
+      notifications.show({ color: "success", message: `Saved budget for ${budgetCat}.` });
       setBudgetLimit("");
     },
-    onError: (e: Error) => notifications.show({ color: "red", title: "Failed", message: errText(e) }),
+    onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
   const handleExportCsv = async () => {
@@ -468,7 +473,7 @@ export function MoneyPage() {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       notifications.show({
-        color: "red",
+        color: "danger",
         title: "CSV export failed",
         message: err instanceof Error ? errText(err) : "Could not export.",
       });
@@ -492,9 +497,7 @@ export function MoneyPage() {
     return (
       <div className="wb-page">
         <PageHeader title="Money" />
-        <Alert color="red" title="Could not load money summary">
-          {summary.error instanceof Error ? summary.error.message : "Unknown error"}
-        </Alert>
+        <LoadError title="Could not load money summary" message={summary.error?.message ?? "Unknown error"} />
       </div>
     );
   }
@@ -508,7 +511,7 @@ export function MoneyPage() {
     .filter((a) => a.type === "savings" || a.type === "dps_fdr")
     .map((a) => ({ value: a.id, label: a.name }));
   const expenseCatNames = d.categories.filter((c) => !c.archived && c.kind === "expense").map((c) => c.name);
-  const statusColor = g.status === "on_track" ? "teal" : g.status === "caution" ? "yellow" : "red";
+  const statusColor = g.status === "on_track" ? "success" : g.status === "caution" ? "warning" : "danger";
   const statusLabel = g.status === "on_track" ? "On track" : g.status === "caution" ? "Caution" : "At risk";
   const maxCatSpend = Math.max(1, ...d.expense_by_category.map((x) => x.amount_minor));
   const maxIncSource = Math.max(1, ...d.income_by_source.map((x) => x.amount_minor));
@@ -524,7 +527,7 @@ export function MoneyPage() {
       <PageHeader
         title="Money"
         action={
-          <Group gap="xs" wrap="wrap">
+          <Group gap="xs" className="wb-money-actions">
             <Group gap={4}>
               <ActionIcon
                 variant="subtle"
@@ -541,7 +544,7 @@ export function MoneyPage() {
               </ActionIcon>
             </Group>
             <Tooltip label={hidden ? "Show amounts" : "Hide amounts for privacy"}>
-              <ActionIcon variant="default" size="lg" onClick={togglePrivacy} aria-label="Toggle privacy blur">
+              <ActionIcon variant="light" onClick={togglePrivacy} aria-label="Toggle privacy blur">
                 {hidden ? <IconEye size={17} /> : <IconEyeOff size={17} />}
               </ActionIcon>
             </Tooltip>
@@ -570,7 +573,7 @@ export function MoneyPage() {
       />
 
       {activeAccounts.length === 0 && (
-        <Alert color="blue" mb="md" title="Set up your money locations first">
+        <Alert color="accent" mb="md" title="Set up your money locations first">
           <Group justify="space-between" align="center" wrap="wrap">
             <Text size="sm">
               Add your Bank, Mobile Banking (bKash / Nagad), and Cash accounts with your current starting balances (not
@@ -584,7 +587,7 @@ export function MoneyPage() {
       )}
 
       {d.previous_month_unfinished_planned.length > 0 && (
-        <Alert color="orange" variant="light" mb="md" title="Unfinished planned expenses from earlier months">
+        <Alert color="warning" variant="light" mb="md" title="Unfinished planned expenses from earlier months">
           <Group justify="space-between" align="center" wrap="wrap">
             <Text size="sm">
               {d.previous_month_unfinished_planned.length} planned spend(s) from previous months weren&apos;t paid yet:{" "}
@@ -593,7 +596,7 @@ export function MoneyPage() {
             <Button
               size="xs"
               variant="light"
-              color="orange"
+              color="warning"
               onClick={() => rolloverMut.mutate()}
               loading={rolloverMut.isPending}
             >
@@ -615,7 +618,7 @@ export function MoneyPage() {
               {statusLabel}
             </Badge>
           </Group>
-          <Title order={2} {...(g.safe_to_spend_minor < 0 ? { c: "red" } : {})}>
+          <Title order={2} {...(g.safe_to_spend_minor < 0 ? { c: "danger" } : {})}>
             {fmtMoney(g.safe_to_spend_minor, cur, hidden)}
           </Title>
           <Text size="xs" c="dimmed" mt={4}>
@@ -625,7 +628,7 @@ export function MoneyPage() {
             {showBreakdown ? "Hide math" : "Show exact breakdown"}
           </Button>
           {showBreakdown && (
-            <Stack gap={3} mt={6} pt={6} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+            <Stack gap={3} mt={6} pt={6} style={{ borderTop: "1px solid var(--wb-rule)" }}>
               <Group justify="space-between">
                 <Text size="xs">Liquid (Bank+MFS+Cash)</Text>
                 <Text size="xs" fw={500}>
@@ -634,7 +637,7 @@ export function MoneyPage() {
               </Group>
               {g.unassigned_net_outflow_minor !== 0 && (
                 <Group justify="space-between">
-                  <Text size="xs" c={g.unassigned_net_outflow_minor > 0 ? "orange" : "teal"}>
+                  <Text size="xs" c={g.unassigned_net_outflow_minor > 0 ? "warning" : "success"}>
                     {g.unassigned_net_outflow_minor > 0 ? "− Unassigned spends" : "+ Unassigned inflows"}
                   </Text>
                   <Text size="xs">
@@ -667,7 +670,7 @@ export function MoneyPage() {
               )}
               {g.early_salary_ringfenced_minor > 0 && (
                 <Group justify="space-between">
-                  <Text size="xs" c="teal">
+                  <Text size="xs" c="success">
                     − Next month&apos;s early salary
                   </Text>
                   <Text size="xs">−{fmtMoney(g.early_salary_ringfenced_minor, cur, hidden)}</Text>
@@ -686,7 +689,7 @@ export function MoneyPage() {
             {d.locations.unassigned_count > 0 && (
               <Badge
                 size="xs"
-                color="orange"
+                color="warning"
                 style={{ cursor: "pointer" }}
                 onClick={() => {
                   setTxUnassignedOnly(true);
@@ -719,20 +722,20 @@ export function MoneyPage() {
             </Group>
             {d.locations.savings_minor > 0 && (
               <Group justify="space-between">
-                <Text size="sm" c="teal">
+                <Text size="sm" c="success">
                   Savings / DPS
                 </Text>
-                <Text size="sm" fw={600} c="teal">
+                <Text size="sm" fw={600} c="success">
                   {fmtMoney(d.locations.savings_minor, cur, hidden)}
                 </Text>
               </Group>
             )}
             {g.credit_card_debt_minor > 0 && (
               <Group justify="space-between">
-                <Text size="sm" c="red">
+                <Text size="sm" c="danger">
                   Credit Card owed
                 </Text>
-                <Text size="sm" fw={600} c="red">
+                <Text size="sm" fw={600} c="danger">
                   {fmtMoney(g.credit_card_debt_minor, cur, hidden)}
                 </Text>
               </Group>
@@ -748,13 +751,13 @@ export function MoneyPage() {
           <Stack gap={4}>
             <Group justify="space-between">
               <Text size="sm">Income</Text>
-              <Text size="sm" fw={600} c="teal">
+              <Text size="sm" fw={600} c="success">
                 +{fmtMoney(g.month_income_minor, cur, hidden)}
               </Text>
             </Group>
             <Group justify="space-between">
               <Text size="sm">Spent</Text>
-              <Text size="sm" fw={600} c="red">
+              <Text size="sm" fw={600} c="danger">
                 −{fmtMoney(g.month_expense_minor, cur, hidden)}
               </Text>
             </Group>
@@ -765,7 +768,7 @@ export function MoneyPage() {
               </Text>
             </Group>
             {g.projected_savings_breach_date && (
-              <Text size="xs" c="orange" mt={2}>
+              <Text size="xs" c="warning" mt={2}>
                 At this pace, dips into savings ~{g.projected_savings_breach_date}. Cap at{" "}
                 {fmtMoney(g.required_daily_cap_minor, cur, hidden)}/d.
               </Text>
@@ -796,7 +799,7 @@ export function MoneyPage() {
           <Progress
             mt={6}
             mb={8}
-            color="teal"
+            color="success"
             value={
               hidden
                 ? 0
@@ -811,7 +814,7 @@ export function MoneyPage() {
                 <Text size="xs" fw={600}>
                   {d.goals[0].name}
                 </Text>
-                <Text size="xs" c="teal">
+                <Text size="xs" c="success">
                   {hidden ? "••%" : `${d.goals[0].pct}%`}
                 </Text>
               </Group>
@@ -819,13 +822,7 @@ export function MoneyPage() {
                 {fmtMoney(d.goals[0].saved_minor, cur, hidden)} / {fmtMoney(d.goals[0].target_minor, cur, hidden)}
                 {d.goals[0].planned_eta_month ? ` · ETA ${d.goals[0].planned_eta_month}` : ""}
               </Text>
-              <Button
-                size="compact-xs"
-                variant="light"
-                color="teal"
-                mt={4}
-                onClick={() => setContribGoal(d.goals[0] ?? null)}
-              >
+              <Button size="compact-xs" variant="light" mt={4} onClick={() => setContribGoal(d.goals[0] ?? null)}>
                 + Save / Earmark
               </Button>
             </Stack>
@@ -850,34 +847,29 @@ export function MoneyPage() {
         </Alert>
       )}
 
-      <Tabs value={tab} onChange={(v) => setTab(v ?? "overview")}>
-        <Tabs.List mb="md">
-          <Tabs.Tab value="overview" leftSection={<IconCash size={15} />}>
-            Overview
-          </Tabs.Tab>
-          <Tabs.Tab
-            value="transactions"
-            leftSection={<IconArrowsLeftRight size={15} />}
-            rightSection={
-              d.locations.unassigned_count > 0 ? (
-                <Badge size="xs" color="orange" circle>
-                  {d.locations.unassigned_count}
-                </Badge>
-              ) : undefined
-            }
-          >
-            Transactions
-          </Tabs.Tab>
-          <Tabs.Tab value="bills" leftSection={<IconCalendarEvent size={15} />}>
-            Bills &amp; Planned
-          </Tabs.Tab>
-          <Tabs.Tab value="people" leftSection={<IconUsers size={15} />}>
-            People (IOUs)
-          </Tabs.Tab>
-          <Tabs.Tab value="accounts" leftSection={<IconPigMoney size={15} />}>
-            Accounts &amp; Goals
-          </Tabs.Tab>
-        </Tabs.List>
+      <Tabs variant="unstyled" value={tab} onChange={(v) => setTab(v ?? "overview")}>
+        <div className="tw:mb-4">
+          <SectionNavigation
+            label="Money section"
+            sections={[
+              { value: "overview", label: "Overview", icon: <IconCash size={16} /> },
+              {
+                value: "transactions",
+                label: "Transactions",
+                icon: <IconArrowsLeftRight size={16} />,
+                badge:
+                  d.locations.unassigned_count > 0 ? (
+                    <Badge size="xs" color="warning" circle>
+                      {d.locations.unassigned_count}
+                    </Badge>
+                  ) : null,
+              },
+              { value: "bills", label: "Bills & Planned", icon: <IconCalendarEvent size={16} /> },
+              { value: "people", label: "People (IOUs)", icon: <IconUsers size={16} /> },
+              { value: "accounts", label: "Accounts & Goals", icon: <IconPigMoney size={16} /> },
+            ]}
+          />
+        </div>
 
         {/* TAB 1: OVERVIEW */}
         <Tabs.Panel value="overview">
@@ -915,7 +907,7 @@ export function MoneyPage() {
                         <Text size="sm" fw={600}>
                           {fmtMoney(b.expected_amount_minor, cur, hidden)}
                         </Text>
-                        <Button size="compact-xs" variant="light" color="teal" onClick={() => setPayBillItem(b)}>
+                        <Button size="compact-xs" variant="light" onClick={() => setPayBillItem(b)}>
                           Pay
                         </Button>
                       </Group>
@@ -946,7 +938,7 @@ export function MoneyPage() {
                           <Text size="sm" fw={500} style={{ overflowWrap: "anywhere" }}>
                             {p.title}
                           </Text>
-                          <Badge size="xs" variant="light" color={p.target_month === d.month ? "blue" : "gray"}>
+                          <Badge size="xs" variant="light" color={p.target_month === d.month ? "accent" : "neutral"}>
                             {p.due_date ?? (p.target_month ? `${p.target_month} (TBD)` : "Undated")}
                           </Badge>
                         </Group>
@@ -991,7 +983,7 @@ export function MoneyPage() {
                       <Progress
                         value={hidden ? 0 : Math.round((row.amount_minor / maxCatSpend) * 100)}
                         size="sm"
-                        color="orange"
+                        color="warning"
                       />
                     </div>
                   ))}
@@ -1014,14 +1006,14 @@ export function MoneyPage() {
                     <div key={row.source}>
                       <Group justify="space-between" mb={2}>
                         <Text size="sm">{row.source}</Text>
-                        <Text size="sm" fw={600} c="teal">
+                        <Text size="sm" fw={600} c="success">
                           +{fmtMoney(row.amount_minor, cur, hidden)}
                         </Text>
                       </Group>
                       <Progress
                         value={hidden ? 0 : Math.round((row.amount_minor / maxIncSource) * 100)}
                         size="sm"
-                        color="teal"
+                        color="success"
                       />
                     </div>
                   ))}
@@ -1045,7 +1037,7 @@ export function MoneyPage() {
                         </Text>
                         <Text
                           size="xs"
-                          c={b.pace_status === "over" ? "red" : b.pace_status === "watch" ? "orange" : "dimmed"}
+                          c={b.pace_status === "over" ? "danger" : b.pace_status === "watch" ? "warning" : "dimmed"}
                         >
                           {fmtMoney(b.spent_minor, cur, hidden)} / {fmtMoney(b.limit_minor, cur, hidden)} (
                           {hidden ? "••%" : `${b.pct}%`})
@@ -1054,7 +1046,7 @@ export function MoneyPage() {
                       <Progress
                         value={hidden ? 0 : Math.min(100, b.pct)}
                         size="sm"
-                        color={b.pace_status === "over" ? "red" : b.pace_status === "watch" ? "orange" : "teal"}
+                        color={b.pace_status === "over" ? "danger" : b.pace_status === "watch" ? "warning" : "success"}
                       />
                     </div>
                   ))}
@@ -1065,9 +1057,9 @@ export function MoneyPage() {
 
           {/* 3-Month Cashflow Forecast */}
           {forecast.error && (
-            <Alert color="red" mt="md" title="Could not load forecast">
-              {forecast.error instanceof Error ? forecast.error.message : "Failed to load cashflow forecast."}
-            </Alert>
+            <div className="tw:mt-4">
+              <LoadError title="Could not load forecast" message={forecast.error.message} />
+            </div>
           )}
           {forecast.data && forecast.data.forecast.length > 0 && (
             <Paper withBorder p="md" radius="md" mt="md">
@@ -1080,7 +1072,7 @@ export function MoneyPage() {
                     <Group justify="space-between" mb={4}>
                       <Text fw={600}>{f.month}</Text>
                       {f.ringfenced_income_minor > 0 && (
-                        <Badge size="xs" color="teal" variant="light">
+                        <Badge size="xs" color="success" variant="light">
                           Early salary in
                         </Badge>
                       )}
@@ -1090,7 +1082,7 @@ export function MoneyPage() {
                         <Text size="xs" c="dimmed">
                           Expected income
                         </Text>
-                        <Text size="xs" c="teal">
+                        <Text size="xs" c="success">
                           {fmtMoney(f.expected_income_minor, cur, hidden)}
                         </Text>
                       </Group>
@@ -1117,7 +1109,7 @@ export function MoneyPage() {
                         <Text size="xs" fw={600}>
                           Projected free
                         </Text>
-                        <Text size="xs" fw={700} c={f.projected_free_minor < 0 ? "red" : "teal"}>
+                        <Text size="xs" fw={700} c={f.projected_free_minor < 0 ? "danger" : "success"}>
                           {fmtMoney(f.projected_free_minor, cur, hidden)}
                         </Text>
                       </Group>
@@ -1132,30 +1124,32 @@ export function MoneyPage() {
         {/* TAB 2: TRANSACTIONS */}
         <Tabs.Panel value="transactions">
           <Paper withBorder p="md" radius="md">
-            <Group mb="sm" gap="sm" wrap="wrap">
-              <TextInput
-                placeholder="Search merchant, note, #tag..."
+            <FieldGroup mb="sm" spacing="sm">
+              <SearchInput
+                aria-label="Search transactions"
+                placeholder="Search merchant, note, #tag…"
                 value={txQuery}
-                onChange={(e) => setTxQuery(e.currentTarget.value)}
-                style={{ flex: 1, minWidth: 180 }}
+                onChange={setTxQuery}
               />
               <Select
+                aria-label="Transaction kind"
                 placeholder="All kinds"
                 clearable
                 data={["expense", "income", "transfer", "refund", "adjustment"]}
                 value={txKind}
                 onChange={setTxKind}
-                w={140}
               />
               <Select
+                aria-label="Transaction account"
                 placeholder="All accounts"
                 clearable
                 data={accSelectData}
                 value={txAcc}
                 onChange={setTxAcc}
-                w={170}
                 disabled={txUnassignedOnly}
               />
+            </FieldGroup>
+            <Group mb="sm">
               <Switch
                 label="Unassigned only"
                 checked={txUnassignedOnly}
@@ -1169,9 +1163,7 @@ export function MoneyPage() {
             </Group>
 
             {txList.error ? (
-              <Alert color="red" title="Could not load transactions">
-                {txList.error instanceof Error ? txList.error.message : "Failed to load."}
-              </Alert>
+              <LoadError title="Could not load transactions" message={txList.error.message} />
             ) : txList.isPending ? (
               <Loader size="sm" />
             ) : (txList.data?.transactions.length ?? 0) === 0 ? (
@@ -1201,7 +1193,7 @@ export function MoneyPage() {
                           <Table.Td>
                             <Text size="xs">{t.occurred_on}</Text>
                             {t.budget_month !== t.occurred_on.slice(0, 7) && (
-                              <Badge size="xs" variant="light" color="teal">
+                              <Badge size="xs" variant="light" color="success">
                                 for {t.budget_month}
                               </Badge>
                             )}
@@ -1209,11 +1201,11 @@ export function MoneyPage() {
                           <Table.Td>
                             <Group gap={6}>
                               {isPositive ? (
-                                <IconArrowDownLeft size={14} color="var(--mantine-color-teal-6)" />
+                                <IconArrowDownLeft size={14} color="var(--wb-success)" />
                               ) : isTransfer ? (
-                                <IconArrowsLeftRight size={14} color="var(--mantine-color-blue-6)" />
+                                <IconArrowsLeftRight size={14} color="var(--wb-accent)" />
                               ) : (
-                                <IconArrowUpRight size={14} color="var(--mantine-color-red-6)" />
+                                <IconArrowUpRight size={14} color="var(--wb-danger)" />
                               )}
                               <Text size="sm" fw={500}>
                                 {t.merchant || t.category}
@@ -1263,7 +1255,7 @@ export function MoneyPage() {
                             </Badge>
                           </Table.Td>
                           <Table.Td ta="right">
-                            <Text size="sm" fw={600} c={isPositive ? "teal" : isTransfer ? "blue" : "red"}>
+                            <Text size="sm" fw={600} c={isPositive ? "success" : isTransfer ? "accent" : "danger"}>
                               {isPositive ? "+" : t.kind === "expense" ? "−" : ""}
                               {fmtMoney(
                                 t.kind === "adjustment" ? t.amount_minor : Math.abs(t.amount_minor),
@@ -1282,7 +1274,7 @@ export function MoneyPage() {
                               <ActionIcon
                                 size="sm"
                                 variant="subtle"
-                                color="red"
+                                color="danger"
                                 onClick={() => deleteTx.mutate(t.id)}
                                 loading={deleteTx.isPending && deleteTx.variables === t.id}
                               >
@@ -1343,7 +1335,6 @@ export function MoneyPage() {
                       <Group gap="xs" mt="xs" wrap="wrap">
                         <Button
                           size="compact-xs"
-                          color="teal"
                           variant="light"
                           leftSection={<IconCheck size={13} />}
                           onClick={() => setPayBillItem(b)}
@@ -1367,7 +1358,7 @@ export function MoneyPage() {
                           <ActionIcon
                             size="sm"
                             variant="subtle"
-                            color="red"
+                            color="danger"
                             loading={deleteBillMut.isPending && deleteBillMut.variables === b.id}
                             onClick={() => {
                               if (window.confirm(`Delete recurring bill "${b.name}"?`)) deleteBillMut.mutate(b.id);
@@ -1420,13 +1411,13 @@ export function MoneyPage() {
                         </Text>
                       </Group>
                       <Group gap="xs" mt="xs">
-                        <Button size="compact-xs" color="teal" variant="light" onClick={() => openPlanPayment(p)}>
+                        <Button size="compact-xs" variant="light" onClick={() => openPlanPayment(p)}>
                           Mark paid
                         </Button>
                         <Button
                           size="compact-xs"
                           variant="subtle"
-                          color="red"
+                          color="danger"
                           loading={cancelPlannedMut.isPending && cancelPlannedMut.variables === p.id}
                           onClick={() => {
                             if (window.confirm(`Cancel planned expense "${p.title}"?`)) cancelPlannedMut.mutate(p.id);
@@ -1468,7 +1459,7 @@ export function MoneyPage() {
                   <Paper key={person.person} withBorder p="sm" radius="sm">
                     <Group justify="space-between" mb="xs">
                       <Text fw={600}>{person.person}</Text>
-                      <Badge color={person.net_minor >= 0 ? "teal" : "red"} size="md">
+                      <Badge color={person.net_minor >= 0 ? "success" : "danger"} size="md">
                         {person.net_minor >= 0
                           ? `Owes you ${fmtMoney(person.net_minor, cur, hidden)}`
                           : `You owe ${fmtMoney(-person.net_minor, cur, hidden)}`}
@@ -1486,7 +1477,6 @@ export function MoneyPage() {
                           <Group gap={6}>
                             <Button
                               size="compact-xs"
-                              color="teal"
                               variant="light"
                               onClick={() => {
                                 setSettleIouItem(item);
@@ -1499,7 +1489,7 @@ export function MoneyPage() {
                             <Button
                               size="compact-xs"
                               variant="subtle"
-                              color="gray"
+                              color="neutral"
                               onClick={() => setForgiveIouItem(item)}
                             >
                               Forgive
@@ -1540,7 +1530,7 @@ export function MoneyPage() {
                           </Badge>
                         </Group>
                         {a.earmarked_minor > 0 && (
-                          <Text size="xs" c="teal">
+                          <Text size="xs" c="success">
                             Earmarked: {fmtMoney(a.earmarked_minor, cur, hidden)} · Free:{" "}
                             {fmtMoney(a.available_minor, cur, hidden)}
                           </Text>
@@ -1564,7 +1554,7 @@ export function MoneyPage() {
                           <ActionIcon
                             size="sm"
                             variant="subtle"
-                            color="gray"
+                            color="neutral"
                             loading={archiveAccMut.isPending && archiveAccMut.variables === a.id}
                             onClick={() => {
                               if (window.confirm(`Archive account "${a.name}"?`)) archiveAccMut.mutate(a.id);
@@ -1601,9 +1591,9 @@ export function MoneyPage() {
                           <Text fw={600} size="sm">
                             {goal.name}
                           </Text>
-                          <Badge color="teal">{hidden ? "••%" : `${goal.pct}%`}</Badge>
+                          <Badge color="success">{hidden ? "••%" : `${goal.pct}%`}</Badge>
                         </Group>
-                        <Progress value={hidden ? 0 : goal.pct} color="teal" mb={6} />
+                        <Progress value={hidden ? 0 : goal.pct} color="success" mb={6} />
                         <Text size="xs">
                           {fmtMoney(goal.saved_minor, cur, hidden)} / {fmtMoney(goal.target_minor, cur, hidden)} (
                           {fmtMoney(goal.remaining_minor, cur, hidden)} left)
@@ -1612,13 +1602,7 @@ export function MoneyPage() {
                           Planned pace ETA: {goal.planned_eta_month ?? "Set monthly target"}
                           {goal.actual_eta_month ? ` · Actual avg pace ETA: ${goal.actual_eta_month}` : ""}
                         </Text>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          color="teal"
-                          mt="xs"
-                          onClick={() => setContribGoal(goal)}
-                        >
+                        <Button size="compact-xs" variant="light" mt="xs" onClick={() => setContribGoal(goal)}>
                           + Contribute / Earmark
                         </Button>
                       </Paper>
@@ -1631,15 +1615,8 @@ export function MoneyPage() {
                 <Title order={4} mb="sm">
                   Monthly category budgets
                 </Title>
-                <Group align="flex-end" mb="sm" wrap="wrap">
-                  <Select
-                    label="Category"
-                    searchable
-                    data={expenseCatNames}
-                    value={budgetCat}
-                    onChange={setBudgetCat}
-                    style={{ flex: 1, minWidth: 150 }}
-                  />
+                <FieldGroup mb="sm">
+                  <SearchSelect label="Category" data={expenseCatNames} value={budgetCat} onChange={setBudgetCat} />
                   <NumberInput
                     label={`Limit (${cur})`}
                     placeholder="0 removes"
@@ -1647,16 +1624,16 @@ export function MoneyPage() {
                     allowNegative={false}
                     value={budgetLimit}
                     onChange={setBudgetLimit}
-                    w={130}
                   />
                   <Button
+                    className="tw:col-span-full"
                     onClick={() => setBudgetMut.mutate()}
                     loading={setBudgetMut.isPending}
                     disabled={budgetLimit === "" || !Number.isFinite(Number(budgetLimit)) || Number(budgetLimit) < 0}
                   >
-                    Set
+                    Set budget
                   </Button>
-                </Group>
+                </FieldGroup>
                 <Stack gap={6}>
                   {d.budgets.map((b) => (
                     <Group key={b.category} justify="space-between">
@@ -1751,7 +1728,7 @@ export function MoneyPage() {
       )}
 
       {/* Pay Planned Expense Modal */}
-      <Modal
+      <ResponsiveDialog
         opened={Boolean(payPlannedItem)}
         onClose={() => {
           if (!payPlannedMut.isPending) setPayPlannedItem(null);
@@ -1762,7 +1739,7 @@ export function MoneyPage() {
       >
         <Stack gap="sm">
           {planPaymentUncertain && (
-            <Alert color="orange">
+            <Alert color="warning">
               The payment may have been recorded. Retry here with the same details, or check the plan before starting
               another payment.
             </Alert>
@@ -1797,7 +1774,6 @@ export function MoneyPage() {
               Cancel
             </Button>
             <Button
-              color="teal"
               onClick={() => payPlannedMut.mutate()}
               loading={payPlannedMut.isPending}
               disabled={payPlannedPartial && !(Number(payPlannedAmt) > 0)}
@@ -1810,10 +1786,10 @@ export function MoneyPage() {
             </Button>
           </Group>
         </Stack>
-      </Modal>
+      </ResponsiveDialog>
 
       {/* Settle IOU Modal (Full or Partial + Account selector) */}
-      <Modal
+      <ResponsiveDialog
         opened={Boolean(settleIouItem)}
         onClose={closeSettlement}
         closeButtonProps={{ disabled: settleIouMut.isPending }}
@@ -1822,7 +1798,7 @@ export function MoneyPage() {
       >
         <Stack gap="sm">
           {settlementIntent.uncertain && (
-            <Alert color="orange">
+            <Alert color="warning">
               This repayment may already be recorded. Retry here with the same details, or close and check the People
               ledger before making another payment.
             </Alert>
@@ -1851,15 +1827,15 @@ export function MoneyPage() {
             <Button variant="default" disabled={settleIouMut.isPending} onClick={closeSettlement}>
               {settlementIntent.uncertain ? "Close and check ledger" : "Cancel"}
             </Button>
-            <Button color="teal" onClick={() => settleIouMut.mutate()} loading={settleIouMut.isPending}>
+            <Button onClick={() => settleIouMut.mutate()} loading={settleIouMut.isPending}>
               {settlementIntent.uncertain ? "Retry repayment" : "Record repayment"}
             </Button>
           </Group>
         </Stack>
-      </Modal>
+      </ResponsiveDialog>
 
       {/* Confirm Forgive IOU Modal */}
-      <Modal
+      <ResponsiveDialog
         opened={Boolean(forgiveIouItem)}
         onClose={() => setForgiveIouItem(null)}
         title="Forgive remaining IOU?"
@@ -1876,7 +1852,7 @@ export function MoneyPage() {
               Cancel
             </Button>
             <Button
-              color="red"
+              color="danger"
               onClick={() => forgiveIouItem && forgiveIouMut.mutate(forgiveIouItem.id)}
               loading={forgiveIouMut.isPending}
             >
@@ -1884,10 +1860,15 @@ export function MoneyPage() {
             </Button>
           </Group>
         </Stack>
-      </Modal>
+      </ResponsiveDialog>
 
       {/* New Savings Goal Modal */}
-      <Modal opened={goalModalOpen} onClose={() => setGoalModalOpen(false)} title="Create savings goal" size="sm">
+      <ResponsiveDialog
+        opened={goalModalOpen}
+        onClose={() => setGoalModalOpen(false)}
+        title="Create savings goal"
+        size="sm"
+      >
         <Stack gap="sm">
           <TextInput label="Goal name" value={goalName} onChange={(e) => setGoalName(e.currentTarget.value)} required />
           <NumberInput label={`Target amount (${cur})`} min={1} value={goalTarget} onChange={setGoalTarget} required />
@@ -1911,7 +1892,6 @@ export function MoneyPage() {
               Cancel
             </Button>
             <Button
-              color="teal"
               onClick={() => saveGoalMut.mutate()}
               loading={saveGoalMut.isPending}
               disabled={!goalName.trim() || !(Number(goalTarget) > 0)}
@@ -1920,10 +1900,10 @@ export function MoneyPage() {
             </Button>
           </Group>
         </Stack>
-      </Modal>
+      </ResponsiveDialog>
 
       {/* Override Monthly Savings Target Modal */}
-      <Modal
+      <ResponsiveDialog
         opened={targetModalOpen}
         onClose={() => setTargetModalOpen(false)}
         title={`Savings target for ${d.month}`}
@@ -1951,7 +1931,7 @@ export function MoneyPage() {
             </Button>
           </Group>
         </Stack>
-      </Modal>
+      </ResponsiveDialog>
     </div>
   );
 }

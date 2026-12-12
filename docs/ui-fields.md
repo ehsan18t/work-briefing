@@ -11,19 +11,19 @@ date. Choosing a day clears its message. Use Default for live interactions.
 - **Format** — `<Select label="Format" data={formats} />` restricts the value to one option.
   Open with a click, tap or arrow key. Move with arrows, press Enter to select or Escape to close.
   Online is unavailable. Selecting the active format again deselects it.
-- **Venue** — add `searchable`, `clearable`, `value` and `onChange` when a saved selection and query
+- **Venue** — use `SearchSelect` with `clearable`, `value` and `onChange` when a saved selection and query
   differ. Clear the example, type “studio” and wait 350 ms. The sample withholds options while
   typing; there is no remote request. “xyz” shows no matches. A query alone is not a selection.
   Choose an available result to resolve Error. The named clear button returns focus to the field.
   The selected label also wraps below the input. Loading pins the wait state.
-- **Invited teams** — `<MultiSelect {...searchableSelect} data={teams} />` holds a list of known values.
+- **Invited teams** — `<MultiSelect data={teams} />` holds a list of known values.
   Choose multiple options, tap a pill’s remove control or press Backspace with an empty search
   to remove the last item. Escape closes the list without clearing committed selections.
   The static list highlights its first match on opening and filtering. Venue waits for results instead.
 - **Equipment** — `<Autocomplete data={equipment} />` suggests choices but accepts custom text.
   **Topics** uses `<TagsInput data={topics} />` for free-form values. Type a comma, press Enter
   or blur to commit; duplicates are ignored. Backspace on an empty input removes the last topic.
-  Teams and topics use 28px chips with named 44px removal buttons. Tab to one and press Enter or
+  Teams and topics use 24px chips with named removal buttons sized to the current input target. Tab to one and press Enter or
   Space to remove its value and return focus to the corresponding field. Locked chips omit the button.
 
 ## Quantities, notes and time

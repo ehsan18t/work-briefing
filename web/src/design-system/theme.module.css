@@ -1,3 +1,7 @@
+.target {
+  --cb-icon-size: 1.125rem;
+}
+
 .button,
 .target {
   min-inline-size: var(--wb-target);
@@ -64,11 +68,12 @@
 }
 
 .wrapper {
-  --input-height-sm: calc(var(--wb-target) + 6px);
+  --input-height-xs: var(--wb-target);
+  --input-height-sm: var(--wb-target);
+  --input-height-md: var(--wb-target);
   --input-left-section-size: var(--wb-target);
   --input-right-section-size: var(--wb-target);
   min-inline-size: 0;
-  --input-height-md: calc(var(--wb-target) + 6px);
   --input-section-color: var(--wb-muted);
   --input-bg: var(--wb-well);
 }
@@ -80,13 +85,26 @@
   text-overflow: ellipsis;
   min-inline-size: 0;
   max-inline-size: 100%;
-  font-size: var(--mantine-font-size-md);
-  border-radius: var(--mantine-radius-md);
-  box-shadow: 0 2px 5px color-mix(in srgb, var(--wb-text) 6%, transparent);
+  font-size: var(--mantine-font-size-sm);
+  border-radius: var(--input-radius);
+  box-shadow: inset 0 0 0 1px var(--wb-rule);
   transition:
     background-color var(--wb-hover) var(--wb-ease),
     box-shadow var(--wb-hover) var(--wb-ease);
-  font-weight: 500;
+  font-weight: 400;
+}
+
+@media (pointer: coarse), (width < 48em) {
+  /* Keep editable text large enough to avoid zooming when a phone keyboard opens. */
+  .wrapper :is(input, textarea).control:not([readonly]),
+  .wrapper .control[role="combobox"],
+  .wrapper .control input {
+    font-size: 1rem;
+  }
+}
+
+.control[type="search"]::-webkit-search-cancel-button {
+  appearance: none;
 }
 
 .multiple[data-multiline] .control {
@@ -119,10 +137,32 @@
   color: var(--wb-accent);
 }
 
+.chevron {
+  transition: transform var(--wb-toggle) var(--wb-ease);
+}
+
+.wrapper:has([aria-expanded="true"]) .chevron {
+  transform: rotate(180deg);
+}
+
+.wrapper:has([data-combined-clear-section]) {
+  --input-right-section-size: calc(var(--wb-target) + 1.625rem);
+}
+
+.icon .target {
+  --input-bg: transparent;
+  --cb-icon-size: 1rem;
+  color: var(--wb-muted);
+}
+
+.icon .target:focus-visible {
+  outline-offset: calc(-2 * var(--wb-offset));
+}
+
 .wrapper .control:is(:focus, :has(input:focus)) {
   outline: none;
   box-shadow:
-    0 0 0 2px var(--wb-accent),
+    inset 0 0 0 1.5px var(--wb-focus),
     var(--wb-halo);
 }
 
@@ -140,7 +180,7 @@
   overflow-wrap: anywhere;
   min-block-size: var(--wb-target);
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border-radius: var(--mantine-radius-sm);
+  border-radius: var(--mantine-radius-default);
   gap: var(--mantine-spacing-sm);
   transition: background-color var(--wb-press) var(--wb-ease);
 }
@@ -149,21 +189,33 @@
   flex-shrink: 0;
 }
 
-.option[data-checked] {
-  font-weight: 600;
-  color: var(--wb-accent);
+.option[data-combobox-option] + .option {
+  margin-block-start: 2px;
+}
+
+.option[data-combobox-selected] {
+  color: var(--wb-text);
   background-color: var(--wb-tint);
 }
 
-.option[data-combobox-selected],
-.option[data-hovered],
-.option:not([data-combobox-disabled], [data-disabled]):hover {
-  color: var(--wb-on-accent);
-  background-color: var(--wb-accent);
+.option[data-checked] {
+  font-weight: 600;
+  color: var(--wb-accent);
 }
 
-.option:is([data-combobox-selected], :hover) > svg {
-  color: inherit;
+.option[data-combobox-option]:not([data-combobox-disabled]):hover {
+  background-color: var(--wb-tint);
+}
+
+.option[data-hovered],
+.option:not([data-combobox-option], [data-disabled]):hover {
+  color: var(--menu-item-color, var(--wb-on-accent));
+  background-color: var(--menu-item-hover, var(--wb-accent));
+}
+
+.control[role="combobox"]::selection {
+  background: color-mix(in srgb, var(--wb-accent) 20%, transparent);
+  color: var(--wb-text);
 }
 
 .empty {
@@ -178,7 +230,7 @@
 }
 
 .tag {
-  --pill-height-sm: 1.75rem;
+  --pill-height-sm: 1.5rem;
   margin-block: calc((var(--wb-target) - var(--pill-height)) / 2);
   border-radius: var(--mantine-radius-sm);
   flex: none;
@@ -190,25 +242,38 @@
 
 .tagLabel {
   display: inline-flex;
-  gap: calc(var(--mantine-spacing-xs) / 2);
+  gap: 0.375rem;
   align-items: center;
 }
 
 .tag .remove svg {
-  inline-size: var(--mantine-spacing-sm);
-  block-size: var(--mantine-spacing-sm);
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
 }
 
 .tag .remove {
+  --cb-icon-size: 0.75rem;
   min-inline-size: var(--wb-target);
   min-block-size: var(--wb-target);
   padding: 0;
   border-radius: 0;
-  margin-inline: calc(-1 * var(--mantine-spacing-sm)) calc(-1 * var(--mantine-spacing-xs));
+  margin-inline: calc(-1 * var(--mantine-spacing-xs));
   color: inherit;
 }
 
+.tag:has(.remove:is(:hover, :focus-visible)) {
+  background: color-mix(in srgb, var(--wb-tag-tone, var(--wb-accent)) 18%, var(--wb-surface));
+}
+
 @container (max-width: 20rem) {
+  .pills {
+    column-gap: calc(var(--mantine-spacing-xs) / 2);
+  }
+
+  .tagLabel {
+    gap: calc(var(--mantine-spacing-xs) / 2);
+  }
+
   .multiple[data-multiline] {
     --input-right-section-size: var(--mantine-spacing-xl);
   }
@@ -219,13 +284,13 @@
 }
 
 .remove:focus-visible {
-  /* Frame the glyph, not the 44px target that extends over the label. */
+  /* Frame the glyph within the larger tap target. */
   outline: var(--wb-ring);
   outline-offset: calc((var(--mantine-spacing-md) - var(--wb-target)) / 2);
 }
 
 .search {
-  font-size: var(--mantine-font-size-md);
+  font-size: var(--mantine-font-size-sm);
   block-size: var(--wb-target);
   min-width: min(100%, var(--wb-target));
 }
@@ -255,10 +320,39 @@
   inset: 0;
 }
 
-.row .mark {
-  border-radius: 0.375rem;
+[data-mantine-color-scheme="dark"] .segments {
+  --sc-color: var(--wb-tint-hover);
+  --sc-label-color: var(--wb-text);
+  background-color: var(--wb-canvas);
+  box-shadow: inset 0 0 0 1px var(--wb-rule);
 }
-.row :is(.mark, .radio) {
+
+[data-mantine-color-scheme="dark"] .segmentControl {
+  --separator-color: var(--wb-rule);
+}
+
+.segments[data-full-width] .segmentControl {
+  min-width: 0;
+}
+
+.segment {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: calc(var(--wb-target) - 0.5rem);
+}
+
+.segments[data-full-width] .segment {
+  height: 100%;
+  white-space: normal;
+  padding-inline: 4px;
+}
+
+[data-mantine-color-scheme="dark"] .segment:not([data-active], :hover) {
+  color: var(--wb-muted);
+}
+
+.row .radio {
   background: var(--wb-surface);
   border-color: var(--wb-edge);
   transition:
@@ -267,9 +361,9 @@
 }
 
 .row .track {
-  --switch-height: 1.5rem;
-  --switch-width: var(--wb-target);
-  --switch-thumb-size: 1.125rem;
+  --switch-height: 1.25rem;
+  --switch-width: 2.25rem;
+  --switch-thumb-size: 0.875rem;
   --switch-track-label-padding: 0.1875rem;
   background: var(--wb-muted);
   border: 1px solid transparent;
@@ -284,8 +378,7 @@
   transition-duration: var(--wb-toggle);
 }
 
-.row :is(.mark, .radio):checked,
-.row .mark:is(:indeterminate, [data-indeterminate]),
+.row .radio:checked,
 .row input:checked + .track {
   border-color: var(--wb-accent);
   background-color: var(--wb-accent);
@@ -298,7 +391,7 @@
   box-shadow: var(--mantine-shadow-xs);
 }
 
-.row :is(.mark, .radio):focus-visible,
+.row .radio:focus-visible,
 .row input:focus-visible + .track {
   outline: 2px solid var(--wb-accent);
   outline-offset: 2px;
@@ -309,24 +402,23 @@
   color: var(--wb-muted);
 }
 
-.row:has(:disabled) :is(.track, .mark, .radio) {
+.row:has(:disabled) :is(.track, .radio) {
   background-color: var(--wb-disabled);
   border: 1px solid var(--wb-edge);
 }
 
-.row:has(:disabled:checked) :is(.track, .mark, .radio),
-.row .mark:disabled:is(:indeterminate, [data-indeterminate]),
+.row:has(:disabled:checked) :is(.track, .radio),
 .row:has(:disabled:not(:checked)) .thumb {
   background-color: var(--wb-muted);
 }
 
 @media (hover: hover) {
   .button:is([data-variant="outline"], [data-variant="default"]):not([data-disabled]):hover {
-    background: color-mix(in srgb, var(--wb-accent) 16%, var(--wb-surface));
+    background: var(--wb-tint-hover);
   }
 
   .wrapper:not(:focus-within) .control:not(:disabled, :has(input:disabled)):hover,
-  .row:hover :is(.mark, .radio):enabled:not(:checked, [data-indeterminate]) {
+  .row:hover .radio:enabled:not(:checked) {
     background: var(--wb-tint);
   }
 
@@ -350,7 +442,7 @@
     color: currentColor;
   }
 
-  .row :is(.mark, .radio, .check, .track) {
+  .row :is(.radio, .check, .track) {
     forced-color-adjust: none;
     border-color: CanvasText;
     box-shadow: none;
@@ -374,7 +466,7 @@
   }
 
   .wrapper .control:is(:focus, :has(input:focus)),
-  .row :is(.mark, .radio):focus-visible,
+  .row .radio:focus-visible,
   .row input:focus-visible + .track {
     outline: 2px solid Highlight;
     outline-offset: 2px;

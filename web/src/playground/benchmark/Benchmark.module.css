@@ -20,6 +20,15 @@
   margin: 0;
 }
 
+.property:not(:has([aria-expanded="true"])) .searchIcon,
+.property:has([aria-expanded="true"]) svg:has(+ .searchIcon) {
+  display: none;
+}
+
+.teamSearch:not(:focus):not(:first-child)::placeholder {
+  color: transparent;
+}
+
 .editor .wrapper .title {
   background: transparent;
   font-size: clamp(var(--mantine-font-size-xl), 6.5cqi, 1.75rem);
@@ -41,7 +50,7 @@
 }
 
 .tag[data-team="Design"] {
-  --wb-tag-tone: color-mix(in oklab, var(--wb-focus) 68%, var(--wb-danger));
+  --wb-tag-tone: var(--wb-success);
 }
 
 .tag[data-team="QA"] {

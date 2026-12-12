@@ -3,7 +3,7 @@
 }
 
 .row[data-selected] {
-  background: color-mix(in srgb, var(--wb-accent) 5%, var(--wb-canvas));
+  background: var(--wb-tint-subtle);
 }
 
 @container (width < 38rem) {
@@ -36,7 +36,8 @@
 
   .row > :first-child {
     grid-column: 1;
-    grid-row: 1;
+    grid-row: 1 / span 3;
+    align-self: center;
   }
 
   .context {

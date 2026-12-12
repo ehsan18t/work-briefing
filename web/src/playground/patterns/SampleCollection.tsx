@@ -23,7 +23,7 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
       <Alert
         className="tw:w-full"
         icon={state === "empty" ? <IconInbox aria-hidden="true" /> : <IconAlertCircle aria-hidden="true" />}
-        color={state === "empty" ? "lagoon" : "red"}
+        color={state === "empty" ? "accent" : "danger"}
         title={state === "empty" ? `No ${label.toLowerCase()} yet` : "Sample unavailable"}
       >
         <Button variant="outline" onClick={sample.recover}>
