@@ -4,6 +4,7 @@
 
 import type {
   MoneyAffordabilityResult,
+  MoneyBillView,
   MoneyBudgetStatus,
   MoneyForecastMonth,
   MoneyGuardrails,
@@ -42,6 +43,21 @@ const NON_CONSUMPTION_CATEGORIES = new Set([
   "transfer",
   "savings",
 ]);
+
+/** next_due_date is the first unpaid occurrence, including any arrears. */
+function* unpaidBillDates(bill: MoneyBillView, through: string): Generator<string> {
+  if (bill.status !== "active" && bill.status !== "trial") return;
+  let due = bill.next_due_date;
+  // Strict calendar progress bounds the walk by the inclusive date range, not a fixed count.
+  while (due <= through) {
+    yield due;
+    if (due === through) return;
+    // Month arithmetic can omit the leading zero of a three-digit year.
+    const next = advanceDateByCycle(due, bill.cycle, bill.due_day).padStart(10, "0");
+    if (next.length !== 10 || next <= due) return;
+    due = next;
+  }
+}
 
 /**
  * Loads the complete financial snapshot in ONE Turso HTTP subrequest (plus one seed transaction for missing defaults).
@@ -285,20 +301,13 @@ export async function getMoneySummary(
   const cardBillByAcc = new Map<string, number>();
   let unpaidNonCardBills = 0;
   for (const b of bills) {
-    if ((b.status !== "active" && b.status !== "trial") || b.next_due_date > monthEnd) continue;
     if (b.pay_to_account_id && savingsAccIds.has(b.pay_to_account_id)) continue;
-    let cursor = b.next_due_date;
-    let guard = 0;
-    while (cursor <= monthEnd && guard < 10) {
-      guard += 1;
-      if (b.pay_to_account_id && creditCardIds.has(b.pay_to_account_id)) {
-        cardBillByAcc.set(b.pay_to_account_id, (cardBillByAcc.get(b.pay_to_account_id) ?? 0) + b.expected_amount_minor);
-      } else {
-        unpaidNonCardBills += b.expected_amount_minor;
-      }
-      const next = advanceDateByCycle(cursor, b.cycle, b.due_day);
-      if (next <= cursor) break;
-      cursor = next;
+    let scheduled = 0;
+    for (const _date of unpaidBillDates(b, monthEnd)) scheduled += b.expected_amount_minor;
+    if (b.pay_to_account_id && creditCardIds.has(b.pay_to_account_id)) {
+      cardBillByAcc.set(b.pay_to_account_id, (cardBillByAcc.get(b.pay_to_account_id) ?? 0) + scheduled);
+    } else {
+      unpaidNonCardBills += scheduled;
     }
   }
   // Reserve max(actual card debt, scheduled card bill) per credit card so card spending is ALWAYS reflected in Safe-to-Spend
@@ -705,20 +714,12 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
   const billsByMonth = new Map<string, MoneyForecastMonth["bill_items"]>();
   for (const b of bills) {
     if (b.pay_to_account_id && savingsAccIds.has(b.pay_to_account_id)) continue;
-    let cursor = b.next_due_date;
-    let guard = 0;
-    while (cursor <= endMonthLastDay && guard < 80) {
-      guard += 1;
-      let bucket = monthOf(cursor);
+    for (const due of unpaidBillDates(b, endMonthLastDay)) {
+      let bucket = monthOf(due);
       if (bucket < startMonth) bucket = startMonth;
-      if (bucket >= startMonth && bucket <= endMonth) {
-        const list = billsByMonth.get(bucket) ?? [];
-        list.push({ id: b.id, name: b.name, due_date: cursor, amount_minor: b.expected_amount_minor });
-        billsByMonth.set(bucket, list);
-      }
-      const next = advanceDateByCycle(cursor, b.cycle, b.due_day);
-      if (next <= cursor) break;
-      cursor = next;
+      const list = billsByMonth.get(bucket) ?? [];
+      list.push({ id: b.id, name: b.name, due_date: due, amount_minor: b.expected_amount_minor });
+      billsByMonth.set(bucket, list);
     }
   }
 
