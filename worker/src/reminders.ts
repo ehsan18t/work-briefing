@@ -374,6 +374,22 @@ export async function snoozeReminder(
   return reminderView(row);
 }
 
+/** A Telegram button can consume only the exact delivery that created it. */
+export async function snoozeSentReminder(
+  ws: Db,
+  id: string,
+  remindAt: string,
+  sentAt: string,
+  nextIso: string,
+): Promise<boolean> {
+  const row = await ws.one(
+    `UPDATE reminders SET remind_at = ?, sent_at = NULL, updated_at = ?
+     WHERE id = ? AND remind_at = ? AND sent_at = ? AND done_at IS NULL RETURNING id`,
+    [nextIso, now(), id, remindAt, sentAt],
+  );
+  return !!row;
+}
+
 /** Completion of one observed occurrence, reusable in a linked plan's guarded transaction. */
 export function reminderCompletionWrite(existing: ReminderView, tz: string): Stmt | null {
   const at = now();

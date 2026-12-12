@@ -93,16 +93,18 @@ async function sendReminderAlert(
 
   const remindMs = Date.parse(r.remind_at);
   const doneToken = Number.isFinite(remindMs) ? `${r.id}:${remindMs}` : r.id;
-  const buttons: InlineButton[][] = [
-    [
-      { text: "Done", callback_data: `rem:done:${doneToken}` },
-      { text: "+15m", callback_data: `rem:snooze:${r.id}:15` },
-      { text: "+1h", callback_data: `rem:snooze:${r.id}:60` },
-      { text: "Tomorrow 9am", callback_data: `rem:tomorrow:${r.id}` },
-    ],
-  ];
+  const row: InlineButton[] = [{ text: "Done", callback_data: `rem:done:${doneToken}` }];
+  // A distinct prefix keeps older handlers from interpreting a new button as an unguarded snooze.
+  const occurrence = `${r.id}:${remindMs}:${Date.parse(nowIso)}`;
+  if (Number.isFinite(remindMs) && new TextEncoder().encode(`rem:at:${occurrence}:15`).length <= 64) {
+    row.push(
+      { text: "+15m", callback_data: `rem:at:${occurrence}:15` },
+      { text: "+1h", callback_data: `rem:at:${occurrence}:60` },
+      { text: "Tomorrow 9am", callback_data: `rem:at:${occurrence}:am` },
+    );
+  }
   try {
-    await sendTelegram(env, chatId, lines.join("\n"), buttons);
+    await sendTelegram(env, chatId, lines.join("\n"), [row]);
   } catch (err) {
     // Revert sent_at so the next cron tick can retry after transient Telegram failures.
     await ws
