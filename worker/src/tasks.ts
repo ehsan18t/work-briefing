@@ -23,6 +23,7 @@ import {
   type UpcomingMeeting,
 } from "../../shared/types.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
+import { CURRENT_CALENDAR } from "./google.ts";
 import { HttpError } from "./http.ts";
 import { noteView } from "./personal_notes.ts";
 import {
@@ -287,7 +288,7 @@ export async function brief(
     {
       // Bound the indexed scan by local date, allowing for offsets before comparing exact instants.
       sql: `SELECT source_key, item_timestamp, payload_json FROM raw_items
-            WHERE source_type = 'calendar'
+            WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR}
               AND item_timestamp >= date(?, '-2 days') AND item_timestamp < date(?, '+2 days')
               AND julianday(item_timestamp) BETWEEN julianday(?) AND julianday(?)
             ORDER BY julianday(item_timestamp), source_key LIMIT 120`,
