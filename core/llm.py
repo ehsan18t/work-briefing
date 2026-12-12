@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -44,6 +45,21 @@ def _is_daily_limit(exc: Exception) -> bool:
 
 
 def _is_network(exc: Exception) -> bool:
+    # urllib stores socket errors in reason, not necessarily in the exception chain.
+    # Do not infer retryability from a message, an HTTP status, or an incidental context.
+    seen: set[int] = set()
+    while isinstance(exc, urllib.error.URLError):
+        if isinstance(exc, urllib.error.HTTPError) or id(exc) in seen:
+            return False
+        seen.add(id(exc))
+        cause = exc.reason if isinstance(exc.reason, Exception) else exc.__cause__
+        if not isinstance(cause, Exception):
+            return False
+        exc = cause
+    if isinstance(exc, socket.gaierror):
+        return exc.errno == socket.EAI_AGAIN
+    if seen:
+        return isinstance(exc, (TimeoutError, ConnectionError))
     # google-genai's HTTP library has its own exceptions, unrelated to ConnectionError.
     names = {c.__name__ for c in type(exc).__mro__}
     return isinstance(exc, (TimeoutError, ConnectionError)) or "TransportError" in names
