@@ -45,7 +45,14 @@ Ledger uses flat surfaces and fine rules. On a 390 px direction study the unboxe
 Use a 16/24 system face for body text and inputs, 14/20 labels, 13/18 secondary metadata,
 tabular numerals for aligned figures, and 18–20 px line icons with an accessible action label.
 The default spacing scale is 8/12/16/24/32 px, radius 8 px and target 44 px at 100% font size.
-Use Mantine's spacing, radius and typography props; CSS Modules handle local layout.
+Use Mantine’s spacing, radius and typography props. For simple layout, use literal Tailwind v4
+utilities with the `tw:` prefix (e.g. `tw:flex tw:items-center`). Use `tw:text-muted` and
+`tw:text-accent` for Ledger colors that follow the active theme. Keep component states and
+container rules in local CSS Modules.
+
+The playground imports [Tailwind](../web/src/design-system/tailwind.css) after Mantine's
+layered styles. Only the playground and design system are scanned. Preflight is intentionally
+omitted so the utilities do not reset Mantine controls. The app entry does not import this CSS.
 
 - Colors: `--wb-canvas`, `--wb-surface`, `--wb-text`, `--wb-muted`, `--wb-rule` (decorative),
   `--wb-edge` (controls), `--wb-disabled`, `--wb-accent`, `--wb-on-accent`, `--wb-focus`,
