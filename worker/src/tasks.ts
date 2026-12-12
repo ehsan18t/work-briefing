@@ -4,6 +4,7 @@ import {
   addChecklistItems,
   appendText,
   checklistSummary,
+  parseChecklist,
   resetChecklist,
   toggleChecklistItems,
 } from "../../shared/checklist.ts";
@@ -736,14 +737,27 @@ function checkChecklistInput(v: unknown, field: string): string[] {
   });
 }
 
-function checkChecklistToggles(v: unknown): { item: number | string; checked?: boolean }[] {
+function checkChecklistToggles(v: unknown, notes: string): { item: number; checked?: boolean }[] {
   if (!Array.isArray(v)) throw new HttpError(422, "invalid", "toggle_checklist_items must be a list.");
+  const items = parseChecklist(notes);
   return v.map((entry) => {
     if (!entry || typeof entry !== "object") throw new HttpError(422, "invalid", "Invalid toggle entry.");
     const rec = entry as Record<string, unknown>;
-    const item = rec.item;
-    if (typeof item !== "number" && typeof item !== "string")
-      throw new HttpError(422, "invalid", "Each toggle entry needs an item index or text.");
+    let item: number;
+    if (typeof rec.item === "number") {
+      if (!Number.isInteger(rec.item) || rec.item < 0 || rec.item >= items.length)
+        throw new HttpError(422, "invalid", "Checklist index must be a valid zero-based integer in range.");
+      item = rec.item;
+    } else {
+      if (typeof rec.item !== "string" || !rec.item.trim())
+        throw new HttpError(422, "invalid", "Each toggle entry needs an item index or non-empty text.");
+      const needle = rec.item.trim().toLowerCase();
+      const exact = items.filter((i) => i.text.toLowerCase() === needle);
+      const matches = exact.length ? exact : items.filter((i) => i.text.toLowerCase().includes(needle));
+      if (!matches[0]) throw new HttpError(422, "invalid", "Checklist item not found.");
+      if (matches.length > 1) throw new HttpError(422, "invalid", "Ambiguous checklist item. Use a zero-based index.");
+      item = matches[0].index;
+    }
     const checked = rec.checked;
     if (checked !== undefined && typeof checked !== "boolean")
       throw new HttpError(422, "invalid", "checked must be true or false.");
@@ -961,9 +975,9 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     notesChanged = true;
   }
   if (input.toggle_checklist_items !== undefined) {
-    const res = toggleChecklistItems(nextNotes, checkChecklistToggles(input.toggle_checklist_items));
-    nextNotes = res.body;
-    notesChanged = true;
+    const res = toggleChecklistItems(nextNotes, checkChecklistToggles(input.toggle_checklist_items, nextNotes));
+    if (res.changed) nextNotes = res.body;
+    notesChanged = nextNotes !== str(row.notes);
   }
   if (notesChanged) {
     if (nextNotes.length > 4000) throw new HttpError(422, "invalid", "notes is longer than 4000 characters.");
@@ -1001,6 +1015,7 @@ export async function editTask(ws: Db, id: string, input: EditInput, actor: Acto
     args.push(priority, priority ? 1 : 0);
     changes.priority = priority || null;
   }
+  if (!sets.length && input.toggle_checklist_items !== undefined) return guarded(ws, id, input.revision, []);
   if (!sets.length)
     throw new HttpError(
       422,
