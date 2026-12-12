@@ -1307,8 +1307,17 @@ async function writeTransaction(
       at,
     ),
   );
-  const parentIndex = stmts.length;
   const payment = link && "advance" in link ? link : null;
+  if (payment?.operation === "bill_payment") {
+    // Capture the estimate under the occurrence guard, before the payment replaces it.
+    stmts.push({
+      sql: `INSERT INTO money_meta (key, value)
+            SELECT 'bill-estimate:' || ?, expected_amount_minor FROM money_bills
+            WHERE id = ? AND amount_kind = 'variable'`,
+      args: [id, payment.target],
+    });
+  }
+  const parentIndex = stmts.length;
   if (payment) {
     stmts.push(
       payment.advance(at, id, accountId),
@@ -1928,22 +1937,24 @@ export async function deleteTransaction(
     const [bill, latestBillTxs] = await ws.many([
       { sql: "SELECT * FROM money_bills WHERE id = ?", args: [billId] },
       {
-        sql: `SELECT t.id, r.amount_minor FROM money_transactions t LEFT JOIN money_domain_receipts r
+        sql: `SELECT t.id, r.amount_minor, m.value AS estimate_before FROM money_transactions t LEFT JOIN money_domain_receipts r
               ON r.tx_id = t.id AND r.operation = 'bill_payment' AND r.target_id = t.bill_id
-              WHERE t.bill_id = ? AND t.deleted_at IS NULL ORDER BY t.created_at DESC, t.id DESC LIMIT 3`,
+              LEFT JOIN money_meta m ON m.key = 'bill-estimate:' || t.id
+              WHERE t.bill_id = ? AND t.deleted_at IS NULL ORDER BY t.created_at DESC, t.rowid DESC LIMIT 3`,
         args: [billId],
       },
     ]);
     const bRow = bill?.[0];
     // Do not derive cached payment amounts or schedule decisions from uncertified history.
     if (!bRow || latestBillTxs?.some((tx) => tx.amount_minor === null)) throw unverifiedEffect(id);
+    // Ties use insertion order: textual IDs sort incorrectly across TX-9999 → TX-10000.
     // A prior payment can be undone without bumping the bill revision. Pin the entire
     // ordered window used below, not just the bill or the transaction being deleted.
     guardClauses.push(
       "EXISTS (SELECT 1 FROM money_bills WHERE id = ? AND revision = ? AND created_at = ? AND next_due_date = ?)",
       `(SELECT json_group_array(id) FROM (
           SELECT id FROM money_transactions WHERE bill_id = ? AND deleted_at IS NULL
-          ORDER BY created_at DESC, id DESC LIMIT 3
+          ORDER BY created_at DESC, rowid DESC LIMIT 3
         )) = ?`,
     );
     guardArgs.push(
@@ -1958,12 +1969,32 @@ export async function deleteTransaction(
     const prevPriorTx = latestBillTxs?.[2];
     const billStatus = bRow ? str(bRow.status) : "";
     const billUntouchedSincePay = bRow ? str(bRow.updated_at) <= str(existing.created_at) : false;
-    if (bRow && str(latestBillTxs?.[0]?.id) === id && (billStatus === "active" || billStatus === "trial")) {
+    if (bRow && str(latestBillTxs?.[0]?.id) === id) {
       const priorAmt = priorTx ? num(priorTx.amount_minor) : null;
       const prevPriorAmt = prevPriorTx ? num(prevPriorTx.amount_minor) : null;
-      const isVariable = str(bRow.amount_kind) === "variable";
-      const nextExpected = isVariable ? (priorAmt ?? 0) : num(bRow.expected_amount_minor);
-      if (billUntouchedSincePay) {
+      // An earlier payment amount is not proof of the previous estimate. Preserve
+      // the current value for legacy payments and superseding manual decisions.
+      const latest = latestBillTxs?.[0];
+      const expected = num(bRow.expected_amount_minor);
+      const previous = Number(latest?.estimate_before);
+      const nextExpected =
+        bRow.amount_kind === "variable" &&
+        expected === num(latest?.amount_minor) &&
+        String(previous) === latest?.estimate_before &&
+        Number.isSafeInteger(previous) &&
+        previous >= 0
+          ? previous
+          : expected;
+      if (billStatus !== "active" && billStatus !== "trial") {
+        // Pausing or cancelling a bill freezes its schedule, not the estimate it had before payment.
+        if (nextExpected !== expected) {
+          stmts.push({
+            sql: "UPDATE money_bills SET expected_amount_minor = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+            args: [nextExpected, at, billId],
+          });
+          reversed.push(`bill ${billId} estimate restored`);
+        }
+      } else if (billUntouchedSincePay) {
         const prevDue = retreatDateByCycle(
           str(bRow.next_due_date),
           str(bRow.cycle) || "monthly",
