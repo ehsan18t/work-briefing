@@ -418,8 +418,12 @@ export function resolveAccountFromList(
   const pool = opts?.allowArchived ? accounts : accounts.filter((a) => !a.archived);
   const byId = pool.find((a) => a.id.toLowerCase() === low);
   if (byId) return byId;
-  const exact = pool.find((a) => a.name.toLowerCase() === low || a.aliases.some((al) => al.toLowerCase() === low));
-  if (exact) return exact;
+  const byName = pool.filter((a) => a.name.trim().toLowerCase() === low);
+  if (byName.length > 1) return null;
+  if (byName[0]) return byName[0];
+  const byAlias = pool.filter((a) => a.aliases.some((alias) => alias.trim().toLowerCase() === low));
+  if (byAlias.length > 1) return null;
+  if (byAlias[0]) return byAlias[0];
   const typeMap: Record<string, MoneyAccountType> = {
     bank: "bank",
     mfs: "mfs",
