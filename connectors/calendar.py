@@ -105,7 +105,10 @@ def sync_calendar(
     doc_start_utc: dict[str, str] = {}
     now_utc = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    # Match the Worker namespace in calendar_sync.ts, including recurring RSVP identity.
+    epoch = db.get_sync_value("calendar_epoch")
     for cal_id in calendar_ids:
+        prefix = f"calendar@{epoch}:{hashlib.sha256(cal_id.encode()).hexdigest()}:" if epoch else f"calendar:{cal_id}:"
         page_token: str | None = None
         while True:
             resp = execute_with_retry(
@@ -129,7 +132,7 @@ def sync_calendar(
 
             for event in events:
                 event_id = event["id"]
-                source_key = f"calendar:{cal_id}:{event_id}"
+                source_key = f"{prefix}{event_id}"
                 status = event.get("status", "confirmed")
                 prev = db.get_raw_item_payload(source_key)
 
@@ -264,10 +267,11 @@ def sync_calendar(
                     item_ts = localtime.day_start_utc(item_ts)
                 item_ts = localtime.utc_stamp(item_ts)
 
+                series = event.get("recurringEventId")
                 result = db.upsert_raw_item(
                     source_key=source_key,
                     source_type="calendar",
-                    thread_id=event.get("recurringEventId"),
+                    thread_id=f"{prefix}series:{series}" if epoch and series else series,
                     container=cal_id,
                     item_timestamp=item_ts,
                     modified_token=mod_hash,

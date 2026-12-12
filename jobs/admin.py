@@ -201,6 +201,10 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
         snapshot.download(ws, local, require_idle=True)
         snapshot.copy(local, base)
         with closing(sqlite3.connect(local)) as dst, closing(sqlite3.connect(source)) as src:
+            # Selective import overlays the download, so a missing source marker
+            # would otherwise inherit the destination epoch with stale RSVP changes.
+            if src.execute(snapshot.CALENDAR_EPOCH).fetchone() != dst.execute(snapshot.CALENDAR_EPOCH).fetchone():
+                raise SystemExit("Import stopped: the calendar account does not match. Keep the source and pull a fresh copy.")
             clashes = _import_clashes(dst, src)
             if clashes:
                 shown = "\n  ".join(clashes[:20])
@@ -211,7 +215,8 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
                 src_cols = {r[1] for r in src.execute(f'PRAGMA table_info("{table}")')}
                 cols = [c for c in dst_cols if c in src_cols]
                 pk, _ = snapshot._pk(dst, table)
-                rows = src.execute(f'SELECT {", ".join(cols)} FROM "{table}"').fetchall()
+                where = " WHERE key <> 'calendar_epoch'" if table == "sync_state" else ""
+                rows = src.execute(f'SELECT {", ".join(cols)} FROM "{table}"{where}').fetchall()
                 # Only the local columns are replaced: hosted ones such as planned_date are kept.
                 sets = ", ".join(f'"{c}" = excluded."{c}"' for c in cols if c != pk)
                 dst.executemany(
