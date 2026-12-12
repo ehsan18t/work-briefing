@@ -1638,11 +1638,13 @@ export async function editTransaction(
     },
   ];
 
-  // Propagate account assignment only to certified sibling lending transactions.
-  const splitGroupId = existing.split_group_id ? str(existing.split_group_id) : null;
-  if (splitGroupId && !existing.iou_id && accountId !== prevAccountId) {
-    await transactionEffects(ws, existing);
-    stmts.push(assignSplitShares(id, splitGroupId, accountId, at, unassignedOnly));
+  let editIndex = 0;
+  if (existing.split_group_id && accountId !== prevAccountId) {
+    if (!existing.iou_id) await transactionEffects(ws, existing);
+    const { receivables, shares } = assignSplitShares(existing, accountId, at, unassignedOnly);
+    stmts.unshift(receivables);
+    editIndex = 1;
+    if (shares) stmts.push(shares);
   }
 
   if (transferScAction.mode === "update") {
@@ -1724,7 +1726,7 @@ export async function editTransaction(
     }
     throw err;
   }
-  const row = txResults[0]?.[0];
+  const row = txResults[editIndex]?.[0];
   return txView(row ?? {}, nameMap);
 }
 
@@ -1809,16 +1811,21 @@ export async function assignTransactionAccounts(
     const stmts: Stmt[] = [];
     const writes = new Map<string, number>();
     for (const u of validUpdates) {
+      const guard = {
+        sql: `id = ? AND deleted_at IS NULL AND account_id IS NULL AND revision = ?
+              AND EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND archived = 0)`,
+        args: [u.id, num(u.row.revision), u.accId],
+      };
+      const split = u.row.split_group_id ? assignSplitShares(u.row, u.accId, at, true, guard) : null;
+      if (split) stmts.push(split.receivables);
       writes.set(u.id, stmts.length);
       // Keep the update, conditional audit and optional propagation adjacent:
       // each changes() reads the previous statement on this same transaction.
       stmts.push(
         {
           sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
-                WHERE id = ? AND deleted_at IS NULL AND account_id IS NULL AND revision = ?
-                  AND EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND archived = 0)
-                RETURNING *`,
-          args: [u.accId, at, u.id, num(u.row.revision), u.accId],
+                WHERE ${guard.sql} RETURNING *`,
+          args: [u.accId, at, ...guard.args],
         },
         moneyAuditStatement(
           "transaction",
@@ -1830,9 +1837,7 @@ export async function assignTransactionAccounts(
           true,
         ),
       );
-      if (u.row.split_group_id && !u.row.iou_id) {
-        stmts.push(assignSplitShares(u.id, str(u.row.split_group_id), u.accId, at, true));
-      }
+      if (split?.shares) stmts.push(split.shares);
     }
     const results = await ws.tx(stmts);
     for (const [id, index] of writes) {
