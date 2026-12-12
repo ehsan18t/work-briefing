@@ -47,7 +47,11 @@ class Names:
         self.users = load_chat_users(db, config)
         self.me = {str(user.get("name", "")).lower(), str(user.get("email", "")).lower()} - {""}
 
-        calls = [str(user.get("name", "")), *(str(a) for a in user.get("aliases") or [])]
+        aliases = user.get("aliases") or []
+        self.sender_aliases = {
+            a.lower().strip() for a in aliases if isinstance(a, str) and a.strip()
+        } if isinstance(aliases, list) else set()
+        calls = [str(user.get("name", "")), *(str(a) for a in aliases)]
         words = {w for c in calls for w in _normal(c).split()}
         self.called = {w for w in words if len(w) >= 4}
 
@@ -55,16 +59,24 @@ class Names:
         low = name.lower().strip()
         return low in self.me or any("@" in m and f"<{m}>" in low for m in self.me)
 
+    def is_my_sender(self, name: str) -> bool:
+        # Only message identities use aliases, not the Jira reporter fallback.
+        low = name.lower().strip()
+        if self.is_me(name) or low in self.sender_aliases:
+            return True
+        mailbox = re.fullmatch(r"[^<>@]*<([^<>\s@]+@[^<>\s@]+)>", low)
+        return bool(mailbox and mailbox[1] in self.sender_aliases)
+
     def sender(self, name: str) -> str:
         name = self.users.get(name, name)
-        return "me" if self.is_me(name) else name
+        return "me" if self.is_my_sender(name) else name
 
     def text(self, text: str) -> str:
         def swap(m: re.Match[str]) -> str:
             if m.group(1) == "users/all":
                 return "@all"
             name = self.users.get(m.group(1), "")
-            return "@me" if self.is_me(name) else f"@{name or 'someone'}"
+            return "@me" if self.is_my_sender(name) else f"@{name or 'someone'}"
 
         return _MENTION_RE.sub(swap, text)
 
@@ -436,7 +448,8 @@ def _asked_by_me(db: WorkspaceDB, names: Names, sources: list[str]) -> bool:
         return False
     first = min(sources, key=lambda s: _source_time(db, s))
     p = db.get_raw_item_payload(first) or {}
-    return first.startswith("chat:") and names.is_me(names.users.get(p.get("sender"), p.get("sender") or ""))
+    sender = p.get("sender") or ""
+    return first.startswith("chat:") and names.is_my_sender(names.users.get(sender, sender))
 
 
 def _same_work(

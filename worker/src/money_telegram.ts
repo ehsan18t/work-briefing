@@ -676,9 +676,18 @@ export async function processMoneyCronAlerts(
       const urgent = bills.filter((b) => b.urgency !== "ok");
       if (urgent.length > 0 && (await claim(billsKey))) {
         try {
+          const rank = { overdue: 0, hard_due: 1, soft_due: 2, soon: 3, ok: 4 };
+          urgent.sort(
+            (a, b) =>
+              rank[a.urgency] - rank[b.urgency] ||
+              a.next_due_date.localeCompare(b.next_due_date) ||
+              a.id.localeCompare(b.id),
+          );
+          const visible = urgent.slice(0, 6);
           const lines = ["<b>Bill Deadlines</b>"];
+          if (urgent.length > visible.length) lines.push(`Showing ${visible.length} of ${urgent.length} bills`);
           const buttons: InlineButton[][] = [];
-          for (const b of urgent.slice(0, 6)) {
+          for (const b of visible) {
             const label =
               b.urgency === "overdue"
                 ? "🔴 OVERDUE"
@@ -687,8 +696,11 @@ export async function processMoneyCronAlerts(
                   : b.urgency === "soft_due"
                     ? "🟠 Soft deadline warning"
                     : "🟡 Due soon";
+            // Six heavily escaped names must still fit Telegram's HTML message budget.
+            const name = escHtml(b.name);
+            const displayName = name.length > 500 ? `${escHtml(Array.from(b.name).slice(0, 96).join(""))}…` : name;
             lines.push(
-              `${label}: <b>${escHtml(b.name)}</b> — ${escHtml(formatMinor(b.expected_amount_minor, cur))} (hard: ${escHtml(b.next_due_date)})`,
+              `${label}: <b>${displayName}</b> — ${escHtml(formatMinor(b.expected_amount_minor, cur))} (hard: ${escHtml(b.next_due_date)})`,
             );
             if (buttons.length < 3) {
               const row: InlineButton[] = [];
