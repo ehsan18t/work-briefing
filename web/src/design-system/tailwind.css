@@ -6,6 +6,28 @@
 @source "./";
 
 @theme inline {
+  --color-canvas: var(--wb-canvas);
+  --color-surface: var(--wb-surface);
+  --color-tint: var(--wb-tint);
+  --color-rule: var(--wb-rule);
+  --color-ink: var(--wb-text);
+  --color-success: var(--wb-success);
+  --color-danger: var(--wb-danger);
   --color-muted: var(--wb-muted);
   --color-accent: var(--wb-accent);
+
+  --spacing-target: var(--wb-target);
+  --spacing-gutter: var(--wb-gutter);
+  --spacing-safe-top: max(var(--mantine-spacing-md), env(safe-area-inset-top));
+  --spacing-bottom: var(--wb-bottom);
+  --container-page: calc(var(--wb-measure) + 2 * var(--wb-gutter));
+  --container-form: 46rem;
+  --radius-control: var(--mantine-radius-sm);
+
+  --text-caption: var(--mantine-font-size-xs);
+  --text-body: var(--mantine-font-size-sm);
+  --text-field: var(--mantine-font-size-md);
+  --text-heading: var(--mantine-h1-font-size);
+  --font-weight-heading: 650;
+  --tracking-heading: -0.035em;
 }

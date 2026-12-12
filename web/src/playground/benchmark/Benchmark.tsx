@@ -18,7 +18,7 @@ import { teamIcons, teams } from "./constants/teams";
 import { useBenchmark } from "./hooks/useBenchmark";
 import { ProjectMark } from "./ProjectMark";
 
-const property = { root: styles.property, label: styles.label };
+const property = { root: `${styles.property} tw:grid tw:items-center tw:gap-2 tw:*:min-w-0`, label: styles.label };
 
 export function Benchmark({ state }: { state: PreviewState }) {
   const form = useBenchmark(state);
@@ -38,13 +38,21 @@ export function Benchmark({ state }: { state: PreviewState }) {
   const success = state === "success" && !!form.values.title.trim();
   const TitleIcon = disabled || readOnly ? IconLock : success ? IconCheck : IconPencil;
   return (
-    <section className={`${styles.editor} tw:mx-auto tw:grid tw:gap-6`} aria-label="Task details">
+    <section
+      className={`${styles.editor} tw:@container tw:mx-auto tw:grid tw:gap-6 tw:*:min-w-0`}
+      aria-label="Task details"
+    >
       <TextInput
         label="Task title"
         placeholder="What needs doing?"
         required
         withAsterisk={false}
-        classNames={{ input: styles.title, wrapper: styles.wrapper, label: styles.eyebrow, section: styles.icon }}
+        classNames={{
+          input: `${styles.title} tw:tracking-heading`,
+          wrapper: styles.wrapper,
+          label: `${styles.eyebrow} tw:uppercase tw:tracking-widest`,
+          section: styles.icon,
+        }}
         rightSectionPointerEvents="none"
         rightSection={<TitleIcon size={20} aria-hidden="true" />}
         success={success && "Title looks good."}
@@ -122,7 +130,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
           {...form.getInputProps("teams")}
         />
       </div>
-      <div className={`${styles.choices} tw:grid tw:gap-2`}>
+      <div className="tw:grid tw:gap-2 tw:border-t tw:border-rule tw:pt-4">
         <Checkbox
           label={
             <>

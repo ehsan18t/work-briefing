@@ -1,18 +1,6 @@
 .editor {
-  container-type: inline-size;
   max-inline-size: 34rem;
   padding-block: clamp(var(--mantine-spacing-sm), 6vi, 3rem);
-}
-
-.editor > *,
-.property > * {
-  min-inline-size: 0;
-}
-
-.property {
-  display: grid;
-  align-items: center;
-  gap: var(--mantine-spacing-xs);
 }
 
 @container (min-width: 28rem) {
@@ -24,8 +12,6 @@
 .editor .eyebrow {
   font-size: var(--mantine-font-size-xs);
   color: var(--wb-accent);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
   font-weight: 700;
   margin-block-end: calc(var(--mantine-spacing-xs) / 2);
 }
@@ -34,15 +20,10 @@
   margin: 0;
 }
 
-.signal {
-  color: var(--wb-accent);
-}
-
 .editor .wrapper .title {
   background: transparent;
   font-size: clamp(var(--mantine-font-size-xl), 6.5cqi, 1.75rem);
   font-weight: 650;
-  letter-spacing: -0.035em;
   padding-inline-start: 0;
   box-shadow: none;
   border-radius: var(--mantine-radius-sm);
@@ -65,11 +46,6 @@
 
 .tag[data-team="QA"] {
   --wb-tag-tone: var(--wb-warning);
-}
-
-.choices {
-  border-block-start: 1px solid var(--wb-rule);
-  padding-block-start: var(--mantine-spacing-md);
 }
 
 @media (hover: hover) {

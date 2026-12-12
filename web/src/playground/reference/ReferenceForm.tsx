@@ -7,23 +7,38 @@ import { projects } from "./constants/projects";
 import { useReferenceForm } from "./hooks/useReferenceForm";
 import styles from "./ReferenceForm.module.css";
 
+const summary = "tw:grid tw:items-center tw:text-muted tw:text-body tw:border-rule";
+
 export function ReferenceForm({ state }: { state: PreviewState }) {
   const { form, pending, saved, status, statusRef, disabled, readOnly, clearTitle, submit } = useReferenceForm(state);
   const { title, project, done, day } = form.values;
   const field = { disabled, readOnly };
   return (
-    <form className={styles.form} onSubmit={submit} aria-label="Sample task" noValidate autoComplete="off">
-      <div className={styles.preview}>
+    <form
+      className="tw:@container tw:mx-auto tw:max-w-form tw:wrap-anywhere tw:text-ink"
+      onSubmit={submit}
+      aria-label="Sample task"
+      noValidate
+      autoComplete="off"
+    >
+      <div className={`${styles.preview} ${summary} tw:gap-x-3 tw:@xl:gap-6 tw:border-b tw:pb-3 tw:*:min-w-0`}>
         <Checkbox
-          label={<span className={done ? styles.done : styles.title}>{title.trim() || "Untitled task"}</span>}
+          className="tw:col-span-full tw:@xl:col-auto"
+          label={
+            <span
+              className={`tw:text-field tw:font-semibold ${done ? "tw:text-muted tw:line-through" : "tw:text-ink"}`}
+            >
+              {title.trim() || "Untitled task"}
+            </span>
+          }
           aria-readonly={readOnly}
           {...field}
           {...form.getInputProps("done", { type: "checkbox" })}
         />
         <span>{project || "No project"}</span>
-        <span className={styles.time}>{day}, 3:30 PM</span>
+        <span className="tw:tabular-nums">{day}, 3:30 PM</span>
       </div>
-      <div className={`${styles.fields} tw:grid tw:gap-6`}>
+      <div className="tw:grid tw:grid-cols-1 tw:@xl:grid-cols-2 tw:gap-6 tw:py-6 tw:*:min-w-0">
         <TextInput
           required
           label="Task title"
@@ -92,8 +107,8 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
           {...form.getInputProps("code")}
         />
       </div>
-      <div className={styles.footer}>
-        <span ref={statusRef} tabIndex={-1} role="status" className={saved ? styles.saved : undefined}>
+      <div className={`${styles.footer} ${summary} tw:gap-3 tw:border-t tw:pt-4`}>
+        <span ref={statusRef} tabIndex={-1} role="status" className={saved ? "tw:text-success" : undefined}>
           {status}
         </span>
         <Button
