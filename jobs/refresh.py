@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator
 from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
 JOB_VERSION = 5
+REVIEW_PENDING = "hosted_review_pending"
 MAX_BACKFILL_DAYS = 90
 # Sources with a saved read position; one without gets the first-run window once.
 INITIAL_CURSORS = (("gmail", "last_sync_gmail"), ("chat", "last_sync_chat"), ("drive_transcripts", "last_sync_drive"))
@@ -590,6 +591,8 @@ class Job:
         else:
             self.stage("ai")
             self.extract(wdb, config, fresh)
+        if wdb.get_sync_value(REVIEW_PENDING) == "1":
+            self.sources["ai"]["detail"] += " Evidence review pending."
         failed = [n for n, s in self.sources.items() if s["state"] not in ("ok", "off")]
         return "partial" if failed or not self.ai_done else "succeeded"
 
@@ -642,12 +645,13 @@ class Job:
             unfinished = len(wdb.get_pending_transcripts())
             self.log.event(run=self.run_id, stage="transcripts", items=len(pending), pending=unfinished)
             self.checkpoint("transcripts")
+            review_pending = wdb.get_sync_value(REVIEW_PENDING) == "1"
             if env("BRIEFING_SKIP_BRIEFING").lower() == "true":
                 left = self.pending(wdb)
-                self.ai_done = left == 0
+                self.ai_done = left == 0 and not review_pending
                 self.sources["ai"] = {
-                    "state": "partial" if left else "ok",
-                    "detail": f"Transcripts extracted; {left} item(s) left for manual briefing." if left else "Transcripts extracted; nothing pending.",
+                    "state": "ok" if self.ai_done else "partial",
+                    "detail": f"Transcripts extracted; {left} item(s) left for manual briefing." if left else "Transcripts extracted.",
                 }
                 return
             client = clients[spec.name]
@@ -666,6 +670,12 @@ class Job:
                                            attempted=tried, oversized=oversized)
                         if batch is None:
                             break
+                        # Arm before any extraction write: a retry can salvage progress
+                        # before raising, and a large checkpoint can split across writes.
+                        if not review_pending:
+                            wdb.set_sync_value(REVIEW_PENDING, "1")
+                            self.checkpoint("review-pending")
+                            review_pending = True
                         _, prompt = batch
                         try:
                             app.process_chunk(prompt, config, wdb, client, retries)
@@ -687,8 +697,8 @@ class Job:
                 self.checkpoint("chunk")
             with self.log.engine():
                 sync_structured(wdb, config, fresh)
-                if chunks_done:
-                    app.review_open(config, wdb, client)
+                if review_pending and app.review_open(config, wdb, client):
+                    wdb.set_sync_value(REVIEW_PENDING, "0")
             self.checkpoint("review")
         except DailyLimitReached:
             self.ai_done = False
@@ -696,7 +706,8 @@ class Job:
             left = self.pending(wdb)
             self.sources["ai"] = {
                 "state": "quota",
-                "detail": f"Today's model allowance ran out after {chunks_done} chunk(s); {left} item(s) wait for the next run.",
+                "detail": f"Today's model allowance ran out after {chunks_done} chunk(s)."
+                          + (f" {left} item(s) wait for the next run." if left else ""),
             }
             return
         except RuntimeError as exc:
@@ -714,6 +725,8 @@ class Job:
             problems.append(f"{too_large} meeting statement(s) exceed the chunk budget; raise the token limit or shorten the extraction")
         if rejected:
             problems.append(f"{rejected} chunk(s) had no usable reply")
+        if wdb.get_sync_value(REVIEW_PENDING) == "1":
+            problems.append("Evidence review had an incomplete or unusable reply")
         if self.counts["pending_ai"]:
             problems.append(f"{self.counts['pending_ai']} item(s) still pending")
         if unfinished:
