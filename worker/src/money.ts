@@ -445,6 +445,35 @@ export function resolveAccountFromList(
   return null;
 }
 
+// SQLite LOWER is ASCII-only. Check names in JS and guard the exact ordered
+// identity set in the write transaction, so a concurrent rename cannot invalidate it.
+const ACTIVE_NAMES = `SELECT json_group_array(json_array(id, name)) AS names
+  FROM (SELECT id, name FROM money_accounts WHERE archived = 0 ORDER BY id)`;
+
+async function accountNameGuard(ws: Db, name: string, ownId?: string): Promise<Stmt> {
+  const snapshot = str((await ws.one(ACTIVE_NAMES))?.names);
+  const names: [string, string][] = JSON.parse(snapshot);
+  const key = name.trim().toLowerCase();
+  const dup = names.find(([id, active]) => id !== ownId && active.trim().toLowerCase() === key);
+  if (dup) throw new HttpError(409, "duplicate", `An active account named '${name}' already exists (${dup[0]}).`);
+  return { sql: `(${ACTIVE_NAMES}) = ?`, args: [snapshot] };
+}
+
+async function writeAccount(ws: Db, id: string, write: Stmt, audit: Stmt, guard?: Stmt): Promise<MoneyAccountView> {
+  let result: Row[][];
+  try {
+    result = await ws.tx([write, audit, { sql: `${ACCOUNT_PROJECTION} WHERE a.id = ?`, args: [id] }], guard);
+  } catch (err) {
+    if (err instanceof DbError && err.guard)
+      throw new HttpError(409, "conflict", "Accounts changed. Reload and retry.");
+    throw err;
+  }
+  if (!result[0]?.[0]) throw new HttpError(409, "conflict", `Account ${id} changed. Reload and retry.`);
+  const found = result[2]?.[0];
+  if (!found) throw new HttpError(500, "missing", "Failed to reload account.");
+  return accountView(found);
+}
+
 export async function saveAccount(
   ws: Db,
   settings: Settings,
@@ -534,7 +563,9 @@ export async function saveAccount(
 
   if (idStr && existing) {
     const archived = input.archived === undefined ? num(existing.archived) : input.archived ? 1 : 0;
-    const [updated, , accounts] = await ws.tx([
+    return writeAccount(
+      ws,
+      idStr,
       {
         sql: `UPDATE money_accounts
               SET name = ?, aliases_json = ?, type = ?, opening_balance_minor = ?, credit_limit_minor = ?,
@@ -555,63 +586,62 @@ export async function saveAccount(
         ],
       },
       moneyAuditStatement("account", idStr, actor, "update", `Updated account ${name} (${type})`, at, true),
-      { sql: `${ACCOUNT_PROJECTION} WHERE a.id = ?`, args: [idStr] },
-    ]);
-    if (!updated?.[0]) throw new HttpError(409, "conflict", `Account ${idStr} changed. Reload and retry.`);
-    const found = accounts?.[0];
-    if (!found) throw new HttpError(500, "missing", "Failed to reload account.");
-    return accountView(found);
+      archived ? undefined : await accountNameGuard(ws, name, idStr),
+    );
   }
 
-  const dup = await ws.one("SELECT id FROM money_accounts WHERE archived = 0 AND LOWER(name) = LOWER(?)", [name]);
-  if (dup) throw new HttpError(409, "duplicate", `An active account named '${name}' already exists (${str(dup.id)}).`);
-
+  const guard = await accountNameGuard(ws, name);
   const id = await nextMoneyId(ws, "ACC", "money_accounts", 3);
-  await ws.run(
-    `INSERT INTO money_accounts
+  return writeAccount(
+    ws,
+    id,
+    {
+      sql: `INSERT INTO money_accounts
        (id, name, aliases_json, type, currency, opening_balance_minor, credit_limit_minor, statement_day, due_day, archived, revision, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`,
-    [
-      id,
-      name,
-      JSON.stringify(aliases),
-      type,
-      (settings.money?.currency || "BDT").toUpperCase(),
-      openingMinor,
-      limitMinor,
-      statementDay,
-      dueDay,
-      at,
-      at,
-    ],
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?) RETURNING id`,
+      args: [
+        id,
+        name,
+        JSON.stringify(aliases),
+        type,
+        (settings.money?.currency || "BDT").toUpperCase(),
+        openingMinor,
+        limitMinor,
+        statementDay,
+        dueDay,
+        at,
+        at,
+      ],
+    },
+    moneyAuditStatement("account", id, actor, "create", `Created ${type} account ${name}`, at, true),
+    guard,
   );
-  await logMoneyAudit(ws, "account", id, actor, "create", `Created ${type} account ${name}`);
-  const all = await listAccounts(ws, { includeArchived: true });
-  const found = all.find((a) => a.id === id);
-  if (!found) throw new HttpError(500, "missing", "Failed to reload account.");
-  return found;
 }
 
 export async function archiveAccount(ws: Db, id: string, archived: boolean, actor = "web"): Promise<MoneyAccountView> {
   const existing = await ws.one("SELECT * FROM money_accounts WHERE id = ?", [id]);
   if (!existing) throw new HttpError(404, "not_found", `Account ${id} was not found.`);
-  await ws.run("UPDATE money_accounts SET archived = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [
-    archived ? 1 : 0,
-    now(),
-    id,
-  ]);
-  await logMoneyAudit(
+  const at = now();
+  const name = str(existing.name);
+  return writeAccount(
     ws,
-    "account",
     id,
-    actor,
-    archived ? "archive" : "unarchive",
-    `${archived ? "Archived" : "Restored"} ${str(existing.name)}`,
+    {
+      sql: `UPDATE money_accounts SET archived = ?, revision = revision + 1, updated_at = ?
+          WHERE id = ? AND revision = ? RETURNING id`,
+      args: [archived ? 1 : 0, at, id, num(existing.revision)],
+    },
+    moneyAuditStatement(
+      "account",
+      id,
+      actor,
+      archived ? "archive" : "unarchive",
+      `${archived ? "Archived" : "Restored"} ${name}`,
+      at,
+      true,
+    ),
+    archived ? undefined : await accountNameGuard(ws, name, id),
   );
-  const all = await listAccounts(ws, { includeArchived: true });
-  const found = all.find((a) => a.id === id);
-  if (!found) throw new HttpError(404, "not_found", `Account ${id} was not found.`);
-  return found;
 }
 
 type ReconcileResult = { account: MoneyAccountView; adjustment: MoneyTransactionView | null; delta_minor: number };
