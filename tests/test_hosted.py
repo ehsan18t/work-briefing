@@ -921,6 +921,74 @@ class JobRun(unittest.TestCase):
         self.assertEqual((seen, self.remote.execute("SELECT status FROM transcripts")[0]["status"]),
                          (["Start", "One", "Two", "Three", "Four"], "bundled"))
 
+    def test_pending_review_survives_interrupted_and_skipped_runs_without_new_input(self):
+        from core import extract
+        from core.groups import estimate_tokens
+        from core.llm import LLMResult
+        from core.models import DailyLimitReached
+
+        add_task(self.remote, "T-001", "Share blueprint")
+        self.env["GEMINI_API_KEY"] = "offline-fixture"
+        calls = []
+        replies = iter([DailyLimitReached("cap"), RuntimeError("busy"), "invalid", '{"verdicts":[]}',
+                        '{"verdicts":[{"id":"T-001","verdict":"keep"}]}'])
+
+        def marker():
+            return self.remote.execute("SELECT value FROM sync_state WHERE key = ?", (refresh.REVIEW_PENDING,))
+
+        class Model:
+            def __init__(self, spec, counter):
+                self.spec = spec
+
+            count_tokens = staticmethod(estimate_tokens)
+
+            def generate(self, history, **_):
+                data = json.loads(history[0][1].split("\nDATA\n", 1)[1])
+                if "groups" in data:
+                    calls.append(("extract", marker()))
+                    ms = [m["a"] for g in data["groups"] for m in g["messages"]]
+                    reply = {"batch_id": data["batch_id"], **{s: [] for s in extract.SECTIONS}, "ignored": {"handled": ms}}
+                    return LLMResult(json.dumps(reply))
+                calls.append(("review", marker()))
+                reply = next(replies)
+                if isinstance(reply, Exception):
+                    raise reply
+                return LLMResult(reply)
+
+        def run(expected, pending, skip=False):
+            self.env["BRIEFING_SKIP_BRIEFING"] = "true" if skip else "false"
+            with mock.patch("core.llm.LLMClient", Model):
+                code, _ = self.run_job(lambda *a, **kw: set())
+            row = self.run_row()
+            self.assertEqual((code, json.loads(row["sources_json"])["ai"]["state"]), (0, expected))
+            self.assertEqual(json.loads(row["counts_json"])["pending_ai"], 0)
+            self.assertEqual("Evidence review pending" in json.loads(row["sources_json"])["ai"]["detail"], bool(pending))
+            if pending:
+                self.assertEqual(row["state"], "partial")
+                self.assertEqual(marker(), [{"value": "1"}])
+            self.run_id = self.env["BRIEFING_RUN_ID"] = str(uuid.uuid4())
+            self.remote.execute("INSERT INTO runs(id,trigger,state,created_at) VALUES (?,'web','dispatched','now')", (self.run_id,))
+
+        run("ok", 0)
+        self.assertEqual((calls, marker()), ([], []))
+        self.remote.execute(
+            "INSERT INTO raw_items (source_key, source_type, thread_id, container, item_timestamp, "
+            "modified_token, payload_json, processed, fetched_at) "
+            "VALUES ('chat:m1', 'chat', 't1', 'Team (SPACE)', '2026-12-08T10:00:00+00:00', 'm', ?, 0, 'x')",
+            (json.dumps({"sender": "Ana", "text": "Morning", "channel_role": "work"}),),
+        )
+        run("quota", 1)
+        self.assertEqual(self.remote.execute("SELECT processed FROM raw_items"), [{"processed": 1}])
+        run("partial", 1, skip=True)
+        self.assertEqual(len(calls), 2)
+        run("failed", 1)
+        run("partial", 1)
+        run("partial", 1)
+        run("ok", 0)
+        self.assertEqual(marker(), [{"value": "0"}])
+        run("ok", 0)
+        self.assertEqual(calls, [(stage, [{"value": "1"}]) for stage in ["extract"] + ["review"] * 5])
+
     def test_hosted_review_scopes_each_verdict_and_rechecks_duplicate_survivor_at_checkpoint(self):
         from core import extract
         from core.groups import estimate_tokens
@@ -950,7 +1018,8 @@ class JobRun(unittest.TestCase):
                     items = {i["id"]: i for i in data["items"]}
                     alias = items["T-001"]["later"][0]["a"]
                     reply = {"verdicts": [{"id": i, "verdict": "done", "proof": alias} for i in ("T-001", "T-002")]
-                             + [{"id": "W-001", "verdict": "duplicate", "duplicate_of": "W-002"}]}
+                             + [{"id": "W-001", "verdict": "duplicate", "duplicate_of": "W-002"},
+                                {"id": "W-002", "verdict": "keep"}]}
                 return LLMResult(json.dumps(reply))
 
         def sync(db, config, **_):
@@ -1029,7 +1098,7 @@ class JobRun(unittest.TestCase):
 
         self.env["GEMINI_API_KEY"] = "test-key"
         with mock.patch("core.llm.LLMClient", SalvageClient), \
-                mock.patch("app.review_open", lambda *a, **k: None):
+                mock.patch("app.review_open", return_value=True):
             code, _ = self.run_job(lambda db, config, **_: set())
         self.assertEqual(code, 0)
         row = self.run_row()

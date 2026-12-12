@@ -18,7 +18,7 @@ from connectors.drive import (
 )
 from core import about, localtime, review
 from core.db import WorkspaceDB, utc_now_iso
-from core.extract import PatchError, Report, apply, build_prompt, get_batch, next_batch
+from core.extract import PatchError, Report, apply, build_prompt, get_batch, next_batch, parse_reply
 from core.groups import build_groups, estimate_tokens, plan_chunks
 from core.meeting_progress import WorkKey
 from core.models import DailyCounter, DailyLimitReached, ModelSpec, load_profile
@@ -362,15 +362,26 @@ def process_chunk(prompt: str, config: dict[str, Any], db: WorkspaceDB, client: 
 
 def review_open(
     config: dict[str, Any], db: WorkspaceDB, client: Any
-) -> None:
-    """Checks every open ask against what was said and done after it."""
+) -> bool:
+    """Apply usable evidence as before; report whether every batch was answered."""
+    complete = True
     for prompt, batch in review.build(db, config, estimate_tokens, client.spec.chunk_input):
         reply = client.generate([("user", prompt)], step="briefing", schema=REVIEW_SCHEMA).text
         try:
+            # apply deliberately ignores unusable verdicts. A partial response
+            # can still have useful effects, but must not retire the hosted retry.
+            verdicts = parse_reply(reply).get("verdicts")
+            if not isinstance(verdicts, list) or len(verdicts) != len(batch["ids"]) or {
+                v["id"] for v in verdicts if isinstance(v, dict) and isinstance(v.get("id"), str)
+                and v.get("verdict") in review.VERDICTS
+            } != set(batch["ids"]):
+                complete = False
             for line in review.apply(db, config, reply, batch):
                 print(f"[review] {line}")
         except PatchError as exc:
+            complete = False
             print(f"[review] Unusable reply, nothing changed: {exc}")
+    return complete
 
 
 def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
