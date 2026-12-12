@@ -16,6 +16,11 @@ from the repository root. No additional formatter or linter is needed.
   Same-layer imports are fine without cycles. Keep application and domain imports out of these
   trees. Production modules must not import the playground. Keep examples out of `web/public/`
   and verify the built assets contain neither the preview entry nor sample data.
+- Palette checks cover all of `web/src`, including older pages. They flag literal colors,
+  direct Mantine color variables, stock color props and common Tailwind shade utilities.
+  Review dynamic color choices and library defaults in both themes.
+- The component, state, type and cycle checks cover the app shell, features,
+  Today and migrated shared components. Add each remaining route as it moves over.
 - Use a single PascalCase component named after its TSX file, with no nested components.
   `playground/main.tsx` only boots the preview. Keep hooks and state in `hooks/`, types in `types/`,
   and network calls out of views. Use color tokens, CSS Modules and the public Mantine styles API.
@@ -33,6 +38,19 @@ visible focus, accessible names, error text and touch targets around 44 × 44 CS
 real viewport resizing for portaled overlays. Exercise keyboard selection, Escape, visible close
 controls, focus return, pending actions, empty results, failure and retry. Record what was not
 verified.
+
+## Visual review before handoff
+
+1. Capture each Today queue, open and closed tasks, every Settings and Money tab,
+   the refresh log, sign-in and each playground example at desktop and phone widths
+   in both light and dark. Include narrow phones and tablet breakpoints when layout changes.
+2. Capture transient regions separately. Include account hover and appearance, filters,
+   search results, task menus, drawers, dialogs and the lower sections of long forms.
+3. Compare similar controls side by side across routes. Check heights, corners, icon size,
+   label alignment, wrapping, hover fills, keyboard focus and sticky bars over the last row.
+   Inspect the actual CSS dimensions when two controls look different.
+4. Fix shared styles or components first. Recapture all consumers after changes, including
+   the opposite theme and screen size. Identify sample data and unverified states in the handoff.
 
 The retired browser suites and their two CI jobs are not replaced. Before migrating product
 workflows, use disposable data to check Work-only privacy across tabs, reloads, deep links and

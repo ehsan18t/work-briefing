@@ -16,8 +16,9 @@ import { IconArrowLeft, IconExternalLink } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ACTIVE_RUN, api } from "../api";
-import { CancelRunButton } from "../components/RunStatus";
 import { PageHeader, StatTile } from "../components/ui";
+import { LoadError } from "../design-system/composites/layout/LoadError";
+import { CancelRunButton } from "../features/refresh/CancelRunButton";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
 
 const route = getRouteApi("/runs/$runId");
@@ -62,12 +63,7 @@ export function RunPage() {
         </div>
       )}
       {q.error && (
-        <Alert title="Refresh details unavailable" color="red">
-          <Text size="sm">{q.error.message}</Text>
-          <Button variant="light" color="red" size="xs" mt="xs" onClick={() => q.refetch()}>
-            Try again
-          </Button>
-        </Alert>
+        <LoadError title="Refresh details unavailable" message={q.error.message} onRetry={() => q.refetch()} />
       )}
       {run && (
         <>
@@ -91,7 +87,7 @@ export function RunPage() {
               }
             />
             <Group gap="xs" wrap="wrap" mt={6}>
-              <Badge color={RUN_COLOR[run.state] ?? "gray"} variant="light">
+              <Badge color={RUN_COLOR[run.state] ?? "neutral"} variant="light">
                 {RUN_LABEL[run.state] ?? run.state}
               </Badge>
               <Text size="sm" c="dimmed" className="wb-tabular">
@@ -106,7 +102,7 @@ export function RunPage() {
           </Stack>
 
           {run.problem && (
-            <Alert color={run.state === "failed" ? "red" : "yellow"}>
+            <Alert color={run.state === "failed" ? "danger" : "warning"}>
               <Text size="sm">{run.problem}</Text>
             </Alert>
           )}
@@ -131,7 +127,7 @@ export function RunPage() {
                       {SOURCE_LABEL[name] ?? name}
                     </Text>
                     <dd>
-                      <Badge size="sm" color={SOURCE_STATE[s.state]?.color ?? "red"} variant="light">
+                      <Badge size="sm" color={SOURCE_STATE[s.state]?.color ?? "danger"} variant="light">
                         {SOURCE_STATE[s.state]?.label ?? s.state}
                       </Badge>
                     </dd>

@@ -4,7 +4,6 @@ import {
   Button,
   Checkbox,
   Group,
-  Modal,
   NumberInput,
   SegmentedControl,
   Select,
@@ -25,6 +24,9 @@ import type {
   MoneySavingsGoalView,
 } from "../../../../shared/types";
 import { api } from "../../api";
+import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
+import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
+import { SearchSelect } from "../../design-system/primitives/SearchSelect";
 import { useMoneyIntent } from "./useMoneyIntent";
 import { useMoneyPosting } from "./useMoneyPosting";
 
@@ -100,20 +102,20 @@ export function ReconcileAccountModal({
     onClose,
     onReceipt: (res) =>
       notifications.show({
-        color: "teal",
+        color: "success",
         message: res.adjustment
           ? `Reconciled ${res.account.name} (adjustment ${fmtMoney(res.delta_minor, res.account.currency, hidden)}).`
           : `Reconciliation confirmed for ${res.account.name}. No adjustment was needed.`,
       }),
     onError: (err) =>
       notifications.show({
-        color: "red",
+        color: "danger",
         title: "Reconciliation not confirmed",
         message: maskMoneyText(err.message, currency, hidden),
       }),
   });
   return (
-    <Modal
+    <ResponsiveDialog
       opened
       onClose={posting.close}
       closeButtonProps={{ disabled: posting.pending }}
@@ -122,7 +124,7 @@ export function ReconcileAccountModal({
     >
       <Stack gap="sm">
         {posting.uncertain && (
-          <Alert color="orange">
+          <Alert color="warning">
             This reconciliation may already be recorded. Retry it here with the same balance, or close and check the
             ledger.
           </Alert>
@@ -150,7 +152,7 @@ export function ReconcileAccountModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -188,14 +190,14 @@ export function PayBillModal({
     onReceipt: (res) => {
       if (res.already_handled) {
         notifications.show({
-          color: "blue",
+          color: "accent",
           title: "Bill already handled",
           message: `No new payment recorded for ${bill.name} due ${bill.next_due_date}. Next due ${res.bill.next_due_date}.`,
         });
         return;
       }
       notifications.show({
-        color: "teal",
+        color: "success",
         title: `Paid ${res.bill.name}`,
         message:
           res.price_jump_pct && !hidden
@@ -205,7 +207,7 @@ export function PayBillModal({
     },
     onError: (err) =>
       notifications.show({
-        color: "red",
+        color: "danger",
         title: "Payment not confirmed",
         message: maskMoneyText(err.message, currency, hidden),
       }),
@@ -213,7 +215,7 @@ export function PayBillModal({
   const amountPaid = amount === "" ? defaultAmount : Number(amount);
 
   return (
-    <Modal
+    <ResponsiveDialog
       opened
       onClose={posting.close}
       closeButtonProps={{ disabled: posting.pending }}
@@ -223,7 +225,7 @@ export function PayBillModal({
       <Stack gap="sm">
         <Text size="sm">Due {bill.next_due_date}</Text>
         {posting.uncertain && (
-          <Alert color="orange">
+          <Alert color="warning">
             This payment may already be recorded. Retry the same payment here, or close and check the bill before paying
             again.
           </Alert>
@@ -250,7 +252,6 @@ export function PayBillModal({
             {posting.uncertain ? "Close and check bill" : "Cancel"}
           </Button>
           <Button
-            color="teal"
             loading={posting.pending}
             disabled={!(amountPaid > 0)}
             onClick={() =>
@@ -261,7 +262,7 @@ export function PayBillModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -313,7 +314,7 @@ export function LogTransactionModal({
     onClose,
     onReceipt: (res) => {
       notifications.show({
-        color: "teal",
+        color: "success",
         title: `Logged ${res.transaction.kind}`,
         message: res.pulse
           ? maskMoneyText(res.pulse, currency, hidden)
@@ -321,12 +322,12 @@ export function LogTransactionModal({
         autoClose: 6000,
       });
       if (res.duplicate_warning) {
-        notifications.show({ color: "yellow", title: "Possible duplicate", message: res.duplicate_warning });
+        notifications.show({ color: "warning", title: "Possible duplicate", message: res.duplicate_warning });
       }
     },
     onError: (err) =>
       notifications.show({
-        color: "red",
+        color: "danger",
         title: "Transaction not confirmed",
         message: maskMoneyText(err.message, currency, hidden),
       }),
@@ -350,7 +351,7 @@ export function LogTransactionModal({
     });
 
   return (
-    <Modal
+    <ResponsiveDialog
       opened
       onClose={posting.close}
       closeButtonProps={{ disabled: posting.pending }}
@@ -359,7 +360,7 @@ export function LogTransactionModal({
     >
       <Stack gap="sm">
         {posting.uncertain && (
-          <Alert color="orange">
+          <Alert color="warning">
             This transaction may already be recorded. Retry the same transaction here, or close and check the ledger
             before starting another.
           </Alert>
@@ -376,11 +377,11 @@ export function LogTransactionModal({
           data={[
             { value: "expense", label: "Expense" },
             { value: "income", label: "Income" },
-            { value: "transfer", label: "Transfer / Withdraw" },
+            { value: "transfer", label: "Transfer" },
             { value: "refund", label: "Refund" },
           ]}
         />
-        <Group grow>
+        <FieldGroup>
           <NumberInput
             disabled={posting.locked}
             label={`Amount (${currency})`}
@@ -402,34 +403,31 @@ export function LogTransactionModal({
               onChange={setFee}
             />
           )}
-        </Group>
-        <Select
+        </FieldGroup>
+        <SearchSelect
           disabled={posting.locked}
           label={kind === "transfer" ? "From account" : "Account (leave empty for Unassigned)"}
           placeholder={kind === "transfer" ? "Pick source account" : "Unassigned — label later"}
           clearable
-          searchable
           data={accOptions}
           value={account}
           onChange={setAccount}
         />
         {kind === "transfer" && (
-          <Select
+          <SearchSelect
             disabled={posting.locked}
             label="To account (defaults to Cash for withdrawals)"
             placeholder="Pick destination account"
             clearable
-            searchable
             data={accOptions}
             value={toAccount}
             onChange={setToAccount}
           />
         )}
         {kind !== "transfer" && (
-          <Select
+          <SearchSelect
             disabled={posting.locked}
             label={kind === "income" ? "Income source" : "Category"}
-            searchable
             data={catOptions}
             value={category}
             onChange={setCategory}
@@ -442,7 +440,7 @@ export function LogTransactionModal({
           value={merchant}
           onChange={(e) => setMerchant(e.currentTarget.value)}
         />
-        <Group grow>
+        <FieldGroup>
           <TextInput
             disabled={posting.locked}
             label="Date (optional)"
@@ -459,7 +457,7 @@ export function LogTransactionModal({
               onChange={(e) => setBudgetMonth(e.currentTarget.value)}
             />
           )}
-        </Group>
+        </FieldGroup>
         {kind === "expense" && (
           <TagsInput
             disabled={posting.locked}
@@ -492,7 +490,7 @@ export function LogTransactionModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -525,22 +523,20 @@ export function AffordabilityModal({
     mutationFn: () => api.moneyAffordability({ amount: Number(amount), month, ...(title ? { title } : {}) }),
     onSuccess: (d) => setResult(d),
     onError: (err: Error) =>
-      notifications.show({ color: "red", title: "Error", message: maskMoneyText(err.message, currency, hidden) }),
+      notifications.show({ color: "danger", title: "Error", message: maskMoneyText(err.message, currency, hidden) }),
   });
 
   const verdictColor =
     result?.verdict === "comfortable"
-      ? "teal"
-      : result?.verdict === "tight"
-        ? "yellow"
-        : result?.verdict === "cuts_savings"
-          ? "orange"
-          : "red";
+      ? "success"
+      : result?.verdict === "tight" || result?.verdict === "cuts_savings"
+        ? "warning"
+        : "danger";
 
   return (
-    <Modal opened={opened} onClose={onClose} title={`Can I afford this? (${month})`} size="md">
+    <ResponsiveDialog opened={opened} onClose={onClose} title={`Can I afford this? (${month})`} size="md">
       <Stack gap="sm">
-        <Group grow>
+        <FieldGroup>
           <NumberInput
             label={`Amount (${currency})`}
             placeholder="e.g. 6500"
@@ -554,7 +550,7 @@ export function AffordabilityModal({
             value={title}
             onChange={(e) => setTitle(e.currentTarget.value)}
           />
-        </Group>
+        </FieldGroup>
         <Button onClick={() => check.mutate()} loading={check.isPending} disabled={!(Number(amount) > 0)}>
           Check impact
         </Button>
@@ -577,7 +573,7 @@ export function AffordabilityModal({
           </Alert>
         )}
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -630,7 +626,7 @@ export function SaveBillModal({
       }),
     onSuccess: () => {
       invalidate();
-      notifications.show({ color: "teal", message: `Saved bill "${name}".` });
+      notifications.show({ color: "success", message: `Saved bill "${name}".` });
       setName("");
       setAmount("");
       setAmountKind("fixed");
@@ -644,11 +640,12 @@ export function SaveBillModal({
       setAutoPay(false);
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Could not save bill", message: err.message }),
+    onError: (err: Error) =>
+      notifications.show({ color: "danger", title: "Could not save bill", message: err.message }),
   });
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Add recurring bill" size="md">
+    <ResponsiveDialog opened={opened} onClose={onClose} title="Add recurring bill" size="md">
       <Stack gap="sm">
         <TextInput
           label="Bill name"
@@ -657,7 +654,7 @@ export function SaveBillModal({
           onChange={(e) => setName(e.currentTarget.value)}
           required
         />
-        <Group grow>
+        <FieldGroup>
           <SegmentedControl
             value={amountKind}
             onChange={(v) => setAmountKind(v as "fixed" | "variable")}
@@ -667,12 +664,12 @@ export function SaveBillModal({
             ]}
           />
           <NumberInput label={`Expected (${currency})`} min={0} value={amount} onChange={setAmount} />
-        </Group>
-        <Group grow>
-          <Select label="Category" searchable data={catOptions} value={category} onChange={setCategory} />
+        </FieldGroup>
+        <FieldGroup>
+          <SearchSelect label="Category" data={catOptions} value={category} onChange={setCategory} />
           <Select label="Cycle" data={["weekly", "monthly", "quarterly", "yearly"]} value={cycle} onChange={setCycle} />
-        </Group>
-        <Group grow>
+        </FieldGroup>
+        <FieldGroup>
           <NumberInput
             label="Hard deadline day (1–31)"
             description="Late fee / problem starts after this"
@@ -692,11 +689,11 @@ export function SaveBillModal({
             value={softDueDay}
             onChange={setSoftDueDay}
           />
-        </Group>
-        <Group grow>
+        </FieldGroup>
+        <FieldGroup>
           <Select label="Default pay from" clearable data={accOptions} value={account} onChange={setAccount} />
           <Select label="Status" data={["active", "trial", "paused"]} value={status} onChange={setStatus} />
-        </Group>
+        </FieldGroup>
         {cardOptions.length > 0 && (
           <Select
             label="Credit card bill? Pay to card (books as Transfer)"
@@ -720,7 +717,7 @@ export function SaveBillModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -769,7 +766,7 @@ export function SavePlannedModal({
     onSuccess: (res) => {
       invalidate();
       notifications.show({
-        color: "teal",
+        color: "success",
         message: res.emi_created
           ? `Planned ${res.emi_created.length} monthly installments for "${title}".`
           : `Planned "${title}" (${fmtMoney(res.planned.estimated_minor, currency, hidden)}).`,
@@ -783,11 +780,11 @@ export function SavePlannedModal({
       onClose();
     },
     onError: (err: Error) =>
-      notifications.show({ color: "red", title: "Could not plan expense", message: err.message }),
+      notifications.show({ color: "danger", title: "Could not plan expense", message: err.message }),
   });
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Plan a future expense" size="md">
+    <ResponsiveDialog opened={opened} onClose={onClose} title="Plan a future expense" size="md">
       <Stack gap="sm">
         <TextInput
           label="What are you planning to spend on?"
@@ -796,11 +793,11 @@ export function SavePlannedModal({
           onChange={(e) => setTitle(e.currentTarget.value)}
           required
         />
-        <Group grow>
+        <FieldGroup>
           <NumberInput label={`Estimated amount (${currency})`} min={1} value={amount} onChange={setAmount} required />
-          <Select label="Category" searchable data={catOptions} value={category} onChange={setCategory} />
-        </Group>
-        <Group grow>
+          <SearchSelect label="Category" data={catOptions} value={category} onChange={setCategory} />
+        </FieldGroup>
+        <FieldGroup>
           <TextInput
             label="Target month (YYYY-MM, date TBD)"
             placeholder="e.g. 2027-01 (leave blank for undated)"
@@ -813,7 +810,7 @@ export function SavePlannedModal({
             value={dueDate}
             onChange={(e) => setDueDate(e.currentTarget.value)}
           />
-        </Group>
+        </FieldGroup>
         <NumberInput
           label="Split as EMI across months (1 = single spend)"
           min={1}
@@ -841,7 +838,7 @@ export function SavePlannedModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -890,14 +887,14 @@ export function RecordIouModal({
       ),
     onSuccess: () => {
       invalidate();
-      notifications.show({ color: "teal", message: `Recorded IOU with ${person}.` });
+      notifications.show({ color: "success", message: `Recorded IOU with ${person}.` });
       intent.reset();
       clearFields();
       onClose();
     },
     onError: (err: Error) => {
       intent.failed(err);
-      notifications.show({ color: "red", title: "IOU not confirmed", message: err.message });
+      notifications.show({ color: "danger", title: "IOU not confirmed", message: err.message });
     },
   });
   const locked = mut.isPending || intent.uncertain;
@@ -913,7 +910,7 @@ export function RecordIouModal({
   };
 
   return (
-    <Modal
+    <ResponsiveDialog
       opened={opened}
       onClose={close}
       closeButtonProps={{ disabled: mut.isPending }}
@@ -922,7 +919,7 @@ export function RecordIouModal({
     >
       <Stack gap="sm">
         {intent.uncertain && (
-          <Alert color="orange">
+          <Alert color="warning">
             This IOU may already be recorded. Retry here with the same details, or close and check the People ledger
             before recording another.
           </Alert>
@@ -933,11 +930,11 @@ export function RecordIouModal({
           disabled={locked}
           onChange={(v) => setDirection(v as "owed_to_me" | "i_owe")}
           data={[
-            { value: "owed_to_me", label: "I lent (Owed to me)" },
-            { value: "i_owe", label: "I borrowed (I owe)" },
+            { value: "owed_to_me", label: "I lent" },
+            { value: "i_owe", label: "I borrowed" },
           ]}
         />
-        <Group grow>
+        <FieldGroup>
           <TextInput
             label="Person"
             placeholder="e.g. Rafi"
@@ -954,7 +951,7 @@ export function RecordIouModal({
             onChange={setAmount}
             required
           />
-        </Group>
+        </FieldGroup>
         <Checkbox
           label="Already existed before today (Day-1 balance — don't change current cash)"
           checked={isPreexisting}
@@ -997,7 +994,7 @@ export function RecordIouModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -1032,7 +1029,7 @@ export function SaveAccountModal({
       }),
     onSuccess: () => {
       invalidate();
-      notifications.show({ color: "teal", message: `Added account "${name}".` });
+      notifications.show({ color: "success", message: `Added account "${name}".` });
       setName("");
       setType("bank");
       setOpening(0);
@@ -1042,11 +1039,12 @@ export function SaveAccountModal({
       setAliases([]);
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Could not add account", message: err.message }),
+    onError: (err: Error) =>
+      notifications.show({ color: "danger", title: "Could not add account", message: err.message }),
   });
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Add money account / location" size="md">
+    <ResponsiveDialog opened={opened} onClose={onClose} title="Add money account / location" size="md">
       <Stack gap="sm">
         <TextInput
           label="Account name"
@@ -1075,7 +1073,7 @@ export function SaveAccountModal({
           onChange={setOpening}
         />
         {type === "credit_card" && (
-          <Group grow>
+          <FieldGroup>
             <NumberInput label={`Credit limit (${currency})`} min={0} value={creditLimit} onChange={setCreditLimit} />
             <NumberInput
               label="Statement day"
@@ -1086,7 +1084,7 @@ export function SaveAccountModal({
               onChange={setStatementDay}
             />
             <NumberInput label="Due day" min={1} max={31} allowDecimal={false} value={dueDay} onChange={setDueDay} />
-          </Group>
+          </FieldGroup>
         )}
         <TagsInput
           label="Short aliases for AI/Telegram (optional)"
@@ -1103,7 +1101,7 @@ export function SaveAccountModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -1154,7 +1152,7 @@ export function ContributeGoalModal({
     onSuccess: () => {
       invalidate();
       notifications.show({
-        color: "teal",
+        color: "success",
         message: `Saved ${hidden ? "••••" : `${amount} ${currency}`} toward "${goal?.name}".`,
       });
       intent.reset();
@@ -1164,7 +1162,7 @@ export function ContributeGoalModal({
       // A later refusal (e.g. the account was archived) cannot settle an earlier lost response.
       if (!intent.uncertain) intent.failed(err);
       notifications.show({
-        color: "red",
+        color: "danger",
         title: "Contribution not confirmed",
         message: maskMoneyText(err.message, currency, hidden),
       });
@@ -1179,7 +1177,7 @@ export function ContributeGoalModal({
   };
 
   return (
-    <Modal
+    <ResponsiveDialog
       opened={Boolean(goal)}
       onClose={close}
       closeButtonProps={{ disabled: mut.isPending }}
@@ -1188,7 +1186,7 @@ export function ContributeGoalModal({
     >
       <Stack gap="sm">
         {intent.uncertain && (
-          <Alert color="orange">
+          <Alert color="warning">
             This contribution may already be recorded. Retry here with the same details, or close and check the goal
             before contributing again.
           </Alert>
@@ -1199,8 +1197,8 @@ export function ContributeGoalModal({
           disabled={locked}
           onChange={(v) => setKind(v as "earmark" | "transfer")}
           data={[
-            { value: "earmark", label: "Earmark (keep in Bank/bKash)" },
-            { value: "transfer", label: "Transfer to Savings account" },
+            { value: "earmark", label: "Earmark" },
+            { value: "transfer", label: "Transfer to savings" },
           ]}
         />
         <NumberInput
@@ -1243,6 +1241,6 @@ export function ContributeGoalModal({
           </Button>
         </Group>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }

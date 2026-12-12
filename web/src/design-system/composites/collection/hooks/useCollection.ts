@@ -23,8 +23,8 @@ export function useCollection({ rows, onOpen }: CollectionProps) {
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   const page = Math.min(requested, pages);
 
-  function search(event: ChangeEvent<HTMLInputElement>) {
-    setQuery(event.currentTarget.value);
+  function search(value: string) {
+    setQuery(value);
     setPage(1);
   }
   function filter(event: ChangeEvent<HTMLSelectElement>) {

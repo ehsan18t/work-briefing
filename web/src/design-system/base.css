@@ -1,5 +1,12 @@
 :root {
+  --wb-target: 2.25rem;
   color-scheme: var(--mantine-color-scheme);
+}
+
+@media (pointer: coarse), (width < 48em) {
+  :root {
+    --wb-target: 2.75rem;
+  }
 }
 
 body {

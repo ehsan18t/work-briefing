@@ -1,16 +1,16 @@
-import { Checkbox, MultiSelect, Pill, Select, Switch, TextInput } from "@mantine/core";
+import { Checkbox, MultiSelect, Pill, Switch, TextInput } from "@mantine/core";
 import {
   IconBell,
   IconCheck,
-  IconChevronDown,
   IconFileCheck,
   IconFolder,
   IconLock,
   IconPencil,
+  IconSearch,
   IconUsers,
 } from "@tabler/icons-react";
 import { useRef } from "react";
-import { searchableSelect } from "../../design-system/primitives/searchableSelect";
+import { SearchSelect } from "../../design-system/primitives/SearchSelect";
 import { projects } from "../reference/constants/projects";
 import type { PreviewState } from "../types/PreviewState";
 import styles from "./Benchmark.module.css";
@@ -28,13 +28,6 @@ export function Benchmark({ state }: { state: PreviewState }) {
   const disabled = loading || state === "disabled";
   const field = { readOnly, disabled };
   const choice = { ...field, "aria-readonly": readOnly, labelPosition: "left" as const };
-  const search = {
-    ...field,
-    ...searchableSelect,
-    rightSectionPointerEvents: "none" as const,
-    leftSectionPointerEvents: "none" as const,
-    rightSection: <IconChevronDown size={18} aria-hidden="true" />,
-  };
   const success = state === "success" && !!form.values.title.trim();
   const TitleIcon = disabled || readOnly ? IconLock : success ? IconCheck : IconPencil;
   return (
@@ -60,7 +53,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
         {...form.getInputProps("title")}
       />
       <div className="tw:grid tw:gap-4">
-        <Select
+        <SearchSelect
           label={
             <>
               <IconFolder size={20} aria-hidden="true" />
@@ -69,7 +62,12 @@ export function Benchmark({ state }: { state: PreviewState }) {
           }
           placeholder="Search projects"
           data={projects}
-          leftSection={<ProjectMark project={form.values.project} />}
+          leftSection={
+            <>
+              <ProjectMark project={form.values.project} />
+              <IconSearch className={styles.searchIcon} size={20} aria-hidden="true" />
+            </>
+          }
           renderOption={({ option, checked }) => (
             <>
               <ProjectMark project={option.value} />
@@ -80,7 +78,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
           nothingFoundMessage="No matching projects"
           classNames={property}
           loading={loading}
-          {...search}
+          {...field}
           {...form.getInputProps("project")}
         />
         <MultiSelect
@@ -93,8 +91,8 @@ export function Benchmark({ state }: { state: PreviewState }) {
           data={teams}
           ref={teamInput}
           nothingFoundMessage="No matching teams"
-          placeholder={form.values.teams.length ? "" : "Search teams"}
-          classNames={property}
+          placeholder={form.values.teams.length ? "Search" : "Search teams"}
+          classNames={{ ...property, inputField: styles.teamSearch }}
           renderOption={({ option, checked }) => {
             const Icon = teamIcons[option.label];
             return (
@@ -126,7 +124,7 @@ export function Benchmark({ state }: { state: PreviewState }) {
               </Pill>
             );
           }}
-          {...search}
+          {...field}
           {...form.getInputProps("teams")}
         />
       </div>

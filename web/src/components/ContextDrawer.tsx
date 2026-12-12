@@ -1,5 +1,4 @@
 import {
-  Alert,
   Anchor,
   Badge,
   Button,
@@ -13,11 +12,10 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import { IconExternalLink } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { parseChecklist } from "../../../shared/checklist";
-import { api } from "../api";
-import { day, meetingTime } from "../format";
+import { useContextSearch } from "../app/hooks/useContextSearch";
+import { LoadError } from "../design-system/composites/layout/LoadError";
+import { day, meetingTime, PRIORITY_META } from "../format";
 import { EmptyState, SectionHeader } from "./ui";
 
 export function ContextDrawer({
@@ -29,44 +27,29 @@ export function ContextDrawer({
   query: string;
   timezone?: string;
   onClose: () => void;
-  onSelectTask?: (id: string) => void;
+  onSelectTask: (id: string) => void;
 }) {
-  const navigate = useNavigate();
-  const ctx = useQuery({
-    queryKey: ["context", query],
-    queryFn: () => api.context(query),
-    enabled: Boolean(query.trim()),
-  });
+  const { ctx, openTask } = useContextSearch(query, onSelectTask);
   const d = ctx.data;
-  const openTask = (id: string) => {
-    if (onSelectTask) {
-      onSelectTask(id);
-    } else {
-      onClose();
-      navigate({ to: ".", search: (prev) => ({ ...prev, id }), resetScroll: false });
-    }
-  };
-
   return (
     <Drawer
       opened
       onClose={onClose}
       position="right"
-      size="lg"
+      size="min(100%,34rem)"
+      classNames={{ content: "tw:bg-surface", header: "tw:bg-surface tw:border-b tw:border-rule" }}
       title={
-        <Group gap="xs">
-          <Text fw={600}>Context & memory</Text>
-          <Badge size="xs" variant="light" color="brand">
-            {query}
-          </Badge>
-        </Group>
+        <span className="tw:grid tw:gap-1 tw:font-semibold">
+          Context and memory
+          <span className="tw:font-normal tw:text-body tw:text-muted tw:line-clamp-2">{query}</span>
+        </span>
       }
     >
       {ctx.isPending && <Loader size="sm" mt="md" />}
       {ctx.error && (
-        <Alert color="red" mt="md">
-          {ctx.error.message}
-        </Alert>
+        <div className="tw:mt-4">
+          <LoadError title="Context unavailable" message={ctx.error.message} />
+        </div>
       )}
       {d && (
         <Stack gap="lg" pt="md">
@@ -82,7 +65,7 @@ export function ContextDrawer({
                   radius="md"
                   className="wb-row"
                   style={{ cursor: "pointer", width: "100%", textAlign: "left" }}
-                  onClick={() => openTask(t.id)}
+                  onClick={openTask(t.id)}
                 >
                   <Stack gap={3}>
                     <Group gap={6} wrap="wrap">
@@ -90,11 +73,7 @@ export function ContextDrawer({
                         {t.title}
                       </Text>
                       {t.priority && (
-                        <Badge
-                          size="xs"
-                          variant="light"
-                          color={t.priority === "urgent" ? "red" : t.priority === "high" ? "orange" : "brand"}
-                        >
+                        <Badge size="xs" variant="light" color={PRIORITY_META[t.priority]?.color ?? "neutral"}>
                           {t.priority}
                         </Badge>
                       )}
@@ -284,11 +263,11 @@ export function ContextDrawer({
 
           {d.recently_closed_tasks.length > 0 && (
             <>
-              <Divider color="var(--wb-border)" />
+              <Divider color="var(--wb-rule)" />
               <Stack gap="xs">
                 <SectionHeader title="Recently completed (30d)" count={d.recently_closed_tasks.length} />
                 {d.recently_closed_tasks.map((t) => (
-                  <UnstyledButton key={t.id} type="button" style={{ textAlign: "left" }} onClick={() => openTask(t.id)}>
+                  <UnstyledButton key={t.id} type="button" style={{ textAlign: "left" }} onClick={openTask(t.id)}>
                     <Text size="xs" c="dimmed">
                       ✓ {t.title} ({t.id})
                     </Text>

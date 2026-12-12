@@ -11,7 +11,6 @@ import {
   Group,
   JsonInput,
   Loader,
-  Modal,
   MultiSelect,
   NumberInput,
   Paper,
@@ -28,7 +27,6 @@ import {
   Title,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
-import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,8 +34,14 @@ import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Option, ProjectConfig, Settings } from "../../../shared/types";
 import { ACTIVE_RUN, ApiError, api } from "../api";
-import { CancelRunButton, useLatestRun } from "../components/RunStatus";
 import { PageHeader } from "../components/ui";
+import { ResponsiveDialog } from "../design-system/composites/dialogs/ResponsiveDialog";
+import { FieldGroup } from "../design-system/composites/layout/FieldGroup";
+import { LoadError } from "../design-system/composites/layout/LoadError";
+import { SectionNavigation } from "../design-system/composites/layout/SectionNavigation";
+import { SearchSelect } from "../design-system/primitives/SearchSelect";
+import { CancelRunButton } from "../features/refresh/CancelRunButton";
+import { useLatestRun } from "../features/refresh/hooks/useLatestRun";
 import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, soon, when } from "../format";
 
 const route = getRouteApi("/settings");
@@ -87,7 +91,7 @@ function PickerButton({ state, label }: { state: ReturnType<typeof useGoogleOpti
         {label}
       </Button>
       {state.error && (
-        <Text size="xs" c="red">
+        <Text size="xs" c="danger">
           {state.error.message}
         </Text>
       )}
@@ -240,7 +244,7 @@ function SettingsForm({
       form.resetDirty(d.settings);
       setModels(modelText(d.settings));
       setOverrides(overridesText(d.settings.chat.user_name_overrides));
-      notifications.show({ color: "teal", message: "Settings saved. They apply from the next refresh." });
+      notifications.show({ color: "success", message: "Settings saved. They apply from the next refresh." });
       qc.invalidateQueries({ queryKey: ["me"] });
       qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["brief"] });
@@ -249,13 +253,13 @@ function SettingsForm({
     onError: (err: Error) => {
       if (err instanceof ApiError && err.status === 409) {
         notifications.show({
-          color: "yellow",
+          color: "warning",
           title: "Changed in another tab",
           message: "Reload the page to see them.",
         });
         return;
       }
-      notifications.show({ color: "red", title: "Not saved", message: err.message, autoClose: 10_000 });
+      notifications.show({ color: "danger", title: "Not saved", message: err.message, autoClose: 10_000 });
     },
   });
 
@@ -305,8 +309,8 @@ function SettingsForm({
               description="Matches mail addressed to you; also the Jira login email by default"
               {...form.getInputProps("user.email")}
             />
-            <Group grow className="wb-settings-fields">
-              <Select label="Timezone" searchable data={TIMEZONES} {...form.getInputProps("user.timezone")} />
+            <FieldGroup>
+              <SearchSelect label="Timezone" data={TIMEZONES} {...form.getInputProps("user.timezone")} />
               <NumberInput
                 label="Morning refresh hour"
                 description="Local hour for the daily refresh"
@@ -314,7 +318,7 @@ function SettingsForm({
                 max={23}
                 {...form.getInputProps("user.morning_hour")}
               />
-            </Group>
+            </FieldGroup>
           </Section>
           {saveBar}
         </Stack>
@@ -344,7 +348,7 @@ function SettingsForm({
                       />
                       <ActionIcon
                         variant="subtle"
-                        color="red"
+                        color="danger"
                         onClick={() => form.removeListItem("projects", i)}
                         aria-label={proj.name ? `Remove project ${proj.name}` : "Remove project"}
                       >
@@ -360,19 +364,17 @@ function SettingsForm({
                     <MultiSelect
                       label="Google Chat spaces & group chats"
                       description="Messages in these spaces are tagged with this project."
-                      searchable
                       data={values(proj.chat_spaces, spaces.data?.options)}
                       {...form.getInputProps(`projects.${i}.chat_spaces`)}
                     />
                     <MultiSelect
                       label="GitHub repositories"
                       description="Repositories discovered by your runner token. PRs and review requests map to this project."
-                      searchable
                       data={repoValues(proj.github_repos, opts.github_repo)}
                       {...form.getInputProps(`projects.${i}.github_repos`)}
                     />
                     <Divider label="Jira Cloud (optional, per-project site)" labelPosition="left" />
-                    <Group grow align="flex-start" className="wb-settings-fields">
+                    <FieldGroup>
                       <TextInput
                         label="Jira site"
                         placeholder="https://your-site.atlassian.net"
@@ -385,8 +387,8 @@ function SettingsForm({
                         description="Optional override for this Jira site"
                         {...form.getInputProps(`projects.${i}.jira_email`)}
                       />
-                    </Group>
-                    <Group grow align="flex-start" className="wb-settings-fields">
+                    </FieldGroup>
+                    <FieldGroup>
                       <TagsInput
                         label="Jira project keys"
                         description="Empty uses the project shorthand"
@@ -399,7 +401,7 @@ function SettingsForm({
                         data={siteStatusOpts.map((o) => o.value)}
                         {...form.getInputProps(`projects.${i}.jira_handed_off_statuses`)}
                       />
-                    </Group>
+                    </FieldGroup>
                   </Stack>
                 </Paper>
               );
@@ -440,24 +442,23 @@ function SettingsForm({
               {...form.getInputProps("gmail.exclude_query")}
             />
             <TagsInput label="Ignored senders" {...form.getInputProps("gmail.ignored_senders")} />
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <NumberInput label="Max body characters" {...form.getInputProps("gmail.max_body_chars")} />
               <NumberInput label="Quota units per minute" {...form.getInputProps("gmail.max_units_per_minute")} />
-            </Group>
+            </FieldGroup>
           </Section>
           <Section title="Calendar">
             <Switch label="Read Calendar" {...form.getInputProps("calendar.enabled", { type: "checkbox" })} />
             <PickerButton state={calendars} label="List my calendars" />
             <MultiSelect
               label="Calendars"
-              searchable
               data={values(v.calendar.calendar_ids, calendars.data?.options)}
               {...form.getInputProps("calendar.calendar_ids")}
             />
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <NumberInput label="Look back (days)" {...form.getInputProps("calendar.lookback_days")} />
               <NumberInput label="Look ahead (days)" {...form.getInputProps("calendar.lookahead_days")} />
-            </Group>
+            </FieldGroup>
           </Section>
           <Section
             title="Chat"
@@ -480,7 +481,6 @@ function SettingsForm({
                     : `${role[0]?.toUpperCase()}${role.slice(1)} spaces`
                 }
                 description={ROLE_HELP[role]}
-                searchable
                 data={values(v.chat.channels[role], spaces.data?.options)}
                 {...form.getInputProps(`chat.channels.${role}`)}
               />
@@ -514,7 +514,6 @@ function SettingsForm({
             </Group>
             <MultiSelect
               label="Folders"
-              searchable
               data={values(v.drive_transcripts.folder_ids, folders.data?.options)}
               {...form.getInputProps("drive_transcripts.folder_ids")}
             />
@@ -533,10 +532,10 @@ function SettingsForm({
             description="The token lives in your runner repository's secrets. Bind repositories to projects on the Projects tab; extra unassigned repos can still be listed below."
           >
             <Switch label="Read GitHub" {...form.getInputProps("github.enabled", { type: "checkbox" })} />
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <TextInput label="Your GitHub username" {...form.getInputProps("github.username")} />
               <NumberInput label="Look back (days)" {...form.getInputProps("github.lookback_days")} />
-            </Group>
+            </FieldGroup>
             <Switch
               label="Check reviews on open PRs"
               {...form.getInputProps("github.check_open_pr_reviews", { type: "checkbox" })}
@@ -561,8 +560,7 @@ function SettingsForm({
                 />
                 <ActionIcon
                   variant="subtle"
-                  color="red"
-                  mb={4}
+                  color="danger"
                   onClick={() => form.removeListItem("github.repos", i)}
                   aria-label="Remove"
                 >
@@ -618,7 +616,7 @@ function SettingsForm({
             title="Model"
             description="Gemini only. The key is GEMINI_API_KEY in your runner repository's secrets."
           >
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <Select label="Profile" data={Object.keys(currentLlm.profiles)} {...form.getInputProps("llm.profile")} />
               <NumberInput
                 label="Retries for invalid replies"
@@ -626,9 +624,9 @@ function SettingsForm({
                 max={5}
                 {...form.getInputProps("llm.max_validation_retries")}
               />
-            </Group>
+            </FieldGroup>
             {hasMissingLlmDefaults && (
-              <Alert color="blue" variant="light" title="New built-in model defaults available">
+              <Alert color="accent" variant="light" title="New built-in model defaults available">
                 <Group justify="space-between" align="center" gap="sm" wrap="wrap">
                   <Text size="sm">
                     Missing from your saved config:{" "}
@@ -671,23 +669,23 @@ function SettingsForm({
             />
           </Section>
           <Section title="Ranking" description="Tier sizes and day thresholds.">
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <NumberInput label="Now: most shown" {...form.getInputProps("ranking.now_max")} />
               <NumberInput label="Today: most shown" {...form.getInputProps("ranking.today_max")} />
-            </Group>
-            <Group grow className="wb-settings-fields">
+            </FieldGroup>
+            <FieldGroup>
               <NumberInput label="Due soon (days)" {...form.getInputProps("ranking.due_soon_days")} />
               <NumberInput label="This week (days)" {...form.getInputProps("ranking.week_days")} />
-            </Group>
-            <Group grow className="wb-settings-fields">
+            </FieldGroup>
+            <FieldGroup>
               <NumberInput label="Overdue becomes stale (days)" {...form.getInputProps("ranking.overdue_stale_days")} />
               <NumberInput label="Quiet becomes stale (days)" {...form.getInputProps("ranking.quiet_days")} />
-            </Group>
-            <Group grow className="wb-settings-fields">
+            </FieldGroup>
+            <FieldGroup>
               <NumberInput label="RSVP soon (days)" {...form.getInputProps("ranking.rsvp_days")} />
               <NumberInput label="FYI kept (days)" {...form.getInputProps("ranking.fyi_days")} />
               <NumberInput label="Group reviews from" {...form.getInputProps("ranking.group_reviews_from")} />
-            </Group>
+            </FieldGroup>
           </Section>
           {saveBar}
         </Stack>
@@ -736,7 +734,7 @@ function SettingsForm({
             title="Daily digests & check-ins"
             description="All times use your profile timezone. Automatic digests respect quiet hours."
           >
-            <Group grow className="wb-settings-fields" align="flex-end">
+            <FieldGroup>
               <Switch
                 label="Morning briefing digest"
                 {...form.getInputProps("notifications.morning_digest", { type: "checkbox" })}
@@ -746,9 +744,9 @@ function SettingsForm({
                 label="Weekdays only"
                 {...form.getInputProps("notifications.morning_weekdays_only", { type: "checkbox" })}
               />
-            </Group>
+            </FieldGroup>
             <Divider />
-            <Group grow className="wb-settings-fields" align="flex-end">
+            <FieldGroup>
               <Switch
                 label="Midday urgent & overdue nudge"
                 {...form.getInputProps("notifications.midday_nudge", { type: "checkbox" })}
@@ -758,9 +756,9 @@ function SettingsForm({
                 label="Weekdays only"
                 {...form.getInputProps("notifications.midday_weekdays_only", { type: "checkbox" })}
               />
-            </Group>
+            </FieldGroup>
             <Divider />
-            <Group grow className="wb-settings-fields" align="flex-end">
+            <FieldGroup>
               <Switch
                 label="End-of-day check-in"
                 {...form.getInputProps("notifications.evening_checkin", { type: "checkbox" })}
@@ -770,17 +768,17 @@ function SettingsForm({
                 label="Weekdays only"
                 {...form.getInputProps("notifications.evening_weekdays_only", { type: "checkbox" })}
               />
-            </Group>
+            </FieldGroup>
           </Section>
 
           <Section
             title="Quiet hours"
             description="Pauses automatic digests overnight. Meeting reminders and explicit custom reminders still fire."
           >
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <TextInput label="Quiet start" type="time" {...form.getInputProps("notifications.quiet_start")} />
               <TextInput label="Quiet end" type="time" {...form.getInputProps("notifications.quiet_end")} />
-            </Group>
+            </FieldGroup>
           </Section>
 
           <Section
@@ -803,7 +801,7 @@ function SettingsForm({
               label="Category budget 80% / 100% alerts with top drivers"
               {...form.getInputProps("notifications.money_budget_alerts", { type: "checkbox" })}
             />
-            <Group grow className="wb-settings-fields" align="flex-end">
+            <FieldGroup>
               <Switch
                 label="Weekly money reflection & month-end rollover summary"
                 {...form.getInputProps("notifications.money_weekly_digest", { type: "checkbox" })}
@@ -825,7 +823,7 @@ function SettingsForm({
                   if (val !== null) form.setFieldValue("notifications.money_weekly_day", Number(val));
                 }}
               />
-            </Group>
+            </FieldGroup>
             <Switch
               label="One-line Safe-to-Spend pulse after logging expenses"
               {...form.getInputProps("notifications.money_post_log_pulse", { type: "checkbox" })}
@@ -836,7 +834,7 @@ function SettingsForm({
             title="Money preferences"
             description="Base currency, monthly savings target, and early-salary next-month assignment."
           >
-            <Group grow className="wb-settings-fields">
+            <FieldGroup>
               <TextInput
                 label="Base currency (3-letter code)"
                 maxLength={3}
@@ -863,8 +861,8 @@ function SettingsForm({
                   }
                 }}
               />
-            </Group>
-            <Group grow className="wb-settings-fields">
+            </FieldGroup>
+            <FieldGroup>
               <NumberInput
                 label="Early salary cutoff day"
                 description="Salary logged on/after this day auto-assigns to next month"
@@ -878,7 +876,7 @@ function SettingsForm({
                 max={28}
                 {...form.getInputProps("money.cycle_start_day")}
               />
-            </Group>
+            </FieldGroup>
           </Section>
           {saveBar}
         </Stack>
@@ -897,15 +895,15 @@ function TelegramCard() {
     mutationFn: api.createTelegramLinkToken,
     onSuccess: (data) => {
       setLinkCode(data);
-      notifications.show({ color: "teal", message: "One-time link code generated (valid for 15 minutes)." });
+      notifications.show({ color: "success", message: "One-time link code generated (valid for 15 minutes)." });
     },
     onError: (err: Error) =>
-      notifications.show({ color: "red", title: "Could not create link code", message: err.message }),
+      notifications.show({ color: "danger", title: "Could not create link code", message: err.message }),
   });
   const test = useMutation({
     mutationFn: api.testTelegram,
-    onSuccess: () => notifications.show({ color: "teal", message: "Test message sent to Telegram." }),
-    onError: (err: Error) => notifications.show({ color: "red", title: "Send failed", message: err.message }),
+    onSuccess: () => notifications.show({ color: "success", message: "Test message sent to Telegram." }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Send failed", message: err.message }),
   });
   const unlink = useMutation({
     mutationFn: api.disconnectTelegram,
@@ -914,7 +912,7 @@ function TelegramCard() {
       notifications.show({ message: "Telegram disconnected." });
       done();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Failed", message: err.message }),
+    onError: (err: Error) => notifications.show({ color: "danger", title: "Failed", message: err.message }),
   });
 
   const conn = tg.data?.telegram;
@@ -925,19 +923,12 @@ function TelegramCard() {
     >
       {tg.isPending && <Loader size="sm" />}
       {tg.error && (
-        <Alert color="red" title="Could not load Telegram status">
-          <Group justify="space-between" align="center" gap="xs">
-            <Text size="xs">{tg.error.message}</Text>
-            <Button size="compact-xs" variant="light" color="red" onClick={() => tg.refetch()}>
-              Retry
-            </Button>
-          </Group>
-        </Alert>
+        <LoadError title="Could not load Telegram status" message={tg.error.message} onRetry={() => tg.refetch()} />
       )}
       {conn && (
         <>
           <Group gap="xs" wrap="wrap">
-            <Badge color={conn.connected ? "teal" : "orange"} variant="light">
+            <Badge color={conn.connected ? "success" : "warning"} variant="light">
               {conn.connected ? "Connected" : "Not linked"}
             </Badge>
             {conn.connected && (
@@ -953,7 +944,13 @@ function TelegramCard() {
               <Button size="xs" variant="light" loading={test.isPending} onClick={() => test.mutate()}>
                 Send test message
               </Button>
-              <Button size="xs" variant="subtle" color="red" loading={unlink.isPending} onClick={() => unlink.mutate()}>
+              <Button
+                size="xs"
+                variant="subtle"
+                color="danger"
+                loading={unlink.isPending}
+                onClick={() => unlink.mutate()}
+              >
                 Disconnect
               </Button>
             </Group>
@@ -997,7 +994,6 @@ function TelegramCard() {
                       <Button
                         size="xs"
                         variant="light"
-                        color="teal"
                         component="a"
                         href={linkCode.deep_link}
                         target="_blank"
@@ -1029,22 +1025,22 @@ function Reveal({
   onClose: () => void;
 }) {
   return (
-    <Modal opened onClose={onClose} title={title} size="lg">
+    <ResponsiveDialog opened onClose={onClose} title={title} size="lg">
       <Stack>
-        <Alert color="yellow">Shown once. Copy it into your runner repository's secrets or your bot now.</Alert>
+        <Alert color="warning">Shown once. Copy it into your runner repository's secrets or your bot now.</Alert>
         {extra}
         <Code block style={{ wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
           {value}
         </Code>
         <CopyButton value={value}>
           {({ copied, copy }) => (
-            <Button onClick={copy} color={copied ? "teal" : "brand"}>
+            <Button onClick={copy} color={copied ? "success" : "accent"}>
               {copied ? "Copied" : "Copy"}
             </Button>
           )}
         </CopyButton>
       </Stack>
-    </Modal>
+    </ResponsiveDialog>
   );
 }
 
@@ -1061,14 +1057,14 @@ function Connections() {
   const [debugOpen, setDebugOpen] = useState(false);
   const [backfill, setBackfill] = useState(30);
   const onError = (err: Error) =>
-    notifications.show({ color: "red", title: "Failed", message: err.message, autoClose: 10_000 });
+    notifications.show({ color: "danger", title: "Failed", message: err.message, autoClose: 10_000 });
   const done = () => qc.invalidateQueries({ queryKey: ["me"] });
 
   const saveRunner = useMutation({
     mutationFn: () => api.saveRunner(repo, token),
     onSuccess: () => {
       setToken("");
-      notifications.show({ color: "teal", message: "Runner repository connected." });
+      notifications.show({ color: "success", message: "Runner repository connected." });
       done();
     },
     onError,
@@ -1146,7 +1142,7 @@ function Connections() {
         description="Read-only access to the sources you turned on. The website keeps the grant; refreshes get short-lived tokens."
       >
         <Group>
-          <Badge color={m.google.status === "connected" ? "teal" : "orange"} variant="light">
+          <Badge color={m.google.status === "connected" ? "success" : "warning"} variant="light">
             {m.google.status.replace("_", " ")}
           </Badge>
           {m.google.email && <Text size="sm">{m.google.email}</Text>}
@@ -1156,7 +1152,7 @@ function Connections() {
             {m.google.status === "connected" ? "Reconnect Google" : "Connect Google"}
           </Button>
           {m.google.status !== "disconnected" && (
-            <Button variant="subtle" color="red" loading={disconnect.isPending} onClick={() => disconnect.mutate()}>
+            <Button variant="subtle" color="danger" loading={disconnect.isPending} onClick={() => disconnect.mutate()}>
               Disconnect
             </Button>
           )}
@@ -1175,7 +1171,7 @@ function Connections() {
         </Anchor>
         {m.runner && (
           <Group>
-            <Badge color={m.runner.status === "ok" ? "teal" : "orange"} variant="light">
+            <Badge color={m.runner.status === "ok" ? "success" : "warning"} variant="light">
               {m.runner.status === "ok" ? "connected" : "reconnect"}
             </Badge>
             <Anchor href={`https://github.com/${m.runner.repo}/actions`} target="_blank" rel="noreferrer" size="sm">
@@ -1206,7 +1202,7 @@ function Connections() {
             {m.runner ? "Replace" : "Connect"}
           </Button>
           {m.runner && (
-            <Button variant="subtle" color="red" onClick={() => removeRunner.mutate()}>
+            <Button variant="subtle" color="danger" onClick={() => removeRunner.mutate()}>
               Remove
             </Button>
           )}
@@ -1244,7 +1240,7 @@ function Connections() {
             <dd>
               {m.keys.db_token_at ? `Last revealed ${when(m.keys.db_token_at, tz)}` : "Not revealed"}
               {m.keys.db_token_expires && (
-                <Text size="xs" c={soon(m.keys.db_token_expires) ? "red" : "dimmed"}>
+                <Text size="xs" c={soon(m.keys.db_token_expires) ? "danger" : "dimmed"}>
                   expires {m.keys.db_token_expires}
                 </Text>
               )}
@@ -1257,7 +1253,7 @@ function Connections() {
                 <Button
                   size="xs"
                   variant="subtle"
-                  color="red"
+                  color="danger"
                   loading={dbToken.isPending}
                   onClick={() => {
                     if (
@@ -1288,14 +1284,19 @@ function Connections() {
           <Code style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{m.mcp_url}</Code>
           <CopyButton value={m.mcp_url}>
             {({ copied, copy }) => (
-              <Button size="xs" variant={copied ? "filled" : "light"} color={copied ? "teal" : "brand"} onClick={copy}>
+              <Button
+                size="xs"
+                variant={copied ? "filled" : "light"}
+                color={copied ? "success" : "accent"}
+                onClick={copy}
+              >
                 {copied ? "Copied" : "Copy URL"}
               </Button>
             )}
           </CopyButton>
         </Group>
         <Group gap="xs">
-          <Badge color={m.keys.bot_key_at ? "teal" : "gray"} variant="light">
+          <Badge color={m.keys.bot_key_at ? "success" : "neutral"} variant="light">
             {m.keys.bot_key_at ? "on" : "off"}
           </Badge>
           <Text size="sm">
@@ -1308,7 +1309,7 @@ function Connections() {
             <Button
               size="xs"
               variant="subtle"
-              color="red"
+              color="danger"
               loading={disableBot.isPending}
               onClick={() => {
                 if (
@@ -1356,14 +1357,14 @@ function Connections() {
           A backfill reads every source from that day on. Model quota caps how much is processed per day; the rest waits
           for the next refresh.
         </Text>
-        <Modal opened={debugOpen} onClose={() => setDebugOpen(false)} title="Run once with debug logs">
+        <ResponsiveDialog opened={debugOpen} onClose={() => setDebugOpen(false)} title="Run once with debug logs">
           <Stack>
-            <Alert color="red">
+            <Alert color="danger">
               The run's GitHub Actions log is public. Debug mode prints titles, provider errors and tracebacks from your
               data. Use it with a test account.
             </Alert>
             <Button
-              color="red"
+              color="danger"
               onClick={() => {
                 refresh.mutate({ debug: true });
                 setDebugOpen(false);
@@ -1372,7 +1373,7 @@ function Connections() {
               Start a debug run
             </Button>
           </Stack>
-        </Modal>
+        </ResponsiveDialog>
         {runs.data?.runs.length ? (
           <Table.ScrollContainer minWidth={560}>
             <Table>
@@ -1399,7 +1400,7 @@ function Connections() {
                       </Text>
                     </Table.Td>
                     <Table.Td>
-                      <Badge color={RUN_COLOR[r.state] ?? "gray"} variant="light">
+                      <Badge color={RUN_COLOR[r.state] ?? "neutral"} variant="light">
                         {RUN_LABEL[r.state] ?? r.state}
                       </Badge>
                       <Anchor
@@ -1423,7 +1424,7 @@ function Connections() {
                             key={name}
                             size="xs"
                             variant="light"
-                            color={SOURCE_STATE[s.state]?.color ?? "red"}
+                            color={SOURCE_STATE[s.state]?.color ?? "danger"}
                             title={s.detail}
                           >
                             {SOURCE_LABEL[name] ?? name}
@@ -1469,7 +1470,6 @@ export function SettingsPage() {
   const tab = settingSections.find(({ value }) => value === search.tab)?.value ?? "profile";
   const chooseSection = (t: string | null) =>
     navigate({ to: "/settings", search: (prev) => ({ ...prev, tab: t ?? "profile" }) });
-  const useSectionPicker = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
   return (
     <div className="wb-page wb-settings">
       <PageHeader title="Settings" />
@@ -1481,30 +1481,12 @@ export function SettingsPage() {
         orientation="vertical"
         className="wb-settings-tabs"
       >
-        <div className="wb-view-index">
-          <Tabs.List aria-label="Settings sections">
-            {settingSections.map(({ value, label }) => (
-              <Tabs.Tab key={value} value={value}>
-                {label}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
-        </div>
+        <SectionNavigation label="Settings section" sections={settingSections} />
         <div className="wb-settings-content">
-          {useSectionPicker && (
-            <Select
-              className="wb-settings-picker"
-              aria-label="Settings section"
-              value={tab}
-              onChange={chooseSection}
-              data={settingSections}
-              allowDeselect={false}
-            />
-          )}
           {settings.isPending && <Loader size="sm" />}
-          {settings.error && <Alert color="red">{settings.error.message}</Alert>}
+          {settings.error && <LoadError title="Settings unavailable" message={settings.error.message} />}
           {settings.data?.invalid && (
-            <Alert color="red" title="Your saved settings could not be read">
+            <Alert color="danger" title="Your saved settings could not be read">
               {settings.data.invalid} The form shows the defaults, and the brief uses them for now. Saving replaces your
               saved settings with what the form shows, so check every tab first.
             </Alert>

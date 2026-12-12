@@ -1,6 +1,7 @@
-import { ActionIcon, Anchor, Badge, Checkbox, Group, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Badge, Group, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconExternalLink } from "@tabler/icons-react";
 import type { ReactNode } from "react";
+import { CompletionCheckbox } from "../design-system/primitives/CompletionCheckbox";
 
 export function PageHeader({ title, action }: { title: string; action?: ReactNode }) {
   return (
@@ -64,9 +65,7 @@ export function NoteRow({
   return (
     <li className="wb-row" data-closed={checked ? "true" : undefined}>
       <div className="wb-row-layout">
-        <Checkbox
-          className="wb-row-check"
-          label={<span aria-hidden="true" />}
+        <CompletionCheckbox
           aria-label={checked ? `Reopen ${id}` : `Mark ${id} completed`}
           checked={checked}
           disabled={disabled}
@@ -81,7 +80,7 @@ export function NoteRow({
                 rel="noreferrer"
                 size="sm"
                 fw={500}
-                c="var(--mantine-color-text)"
+                c="var(--wb-text)"
                 className="wb-row-title"
               >
                 {title}
@@ -97,7 +96,7 @@ export function NoteRow({
               </Text>
             )}
             {badge && (
-              <Badge size="xs" variant="light" color="gray">
+              <Badge size="xs" variant="light" color="neutral">
                 {badge}
               </Badge>
             )}
@@ -112,9 +111,8 @@ export function NoteRow({
           <Group gap={2} wrap="nowrap" className="wb-row-actions">
             <Tooltip label="Open source">
               <ActionIcon
-                size={36}
                 variant="subtle"
-                color="gray"
+                color="neutral"
                 component="a"
                 href={link}
                 target="_blank"

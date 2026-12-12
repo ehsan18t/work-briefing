@@ -8,7 +8,6 @@ import {
   Stack,
   Table,
   Text,
-  TextInput,
   VisuallyHidden,
 } from "@mantine/core";
 import {
@@ -16,10 +15,10 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconSearch,
   IconSearchOff,
   IconTag,
 } from "@tabler/icons-react";
+import { SearchInput } from "../../primitives/SearchInput";
 import { dialogStyles } from "../dialogs/dialogStyles";
 import styles from "./Collection.module.css";
 import { useCollection } from "./hooks/useCollection";
@@ -61,11 +60,8 @@ export function Collection(props: CollectionProps) {
   return (
     <section className="tw:@container tw:wrap-anywhere" aria-label={label}>
       <div className={`${styles.toolbar} tw:grid tw:grid-cols-1 tw:items-end tw:gap-3`}>
-        <TextInput
+        <SearchInput
           label="Search by name"
-          type="search"
-          leftSectionPointerEvents="none"
-          leftSection={<IconSearch size={18} aria-hidden="true" />}
           placeholder="Find a name"
           ref={list.input}
           value={list.query}
@@ -152,7 +148,7 @@ export function Collection(props: CollectionProps) {
                 className={`${styles.row} tw:hover:bg-surface`}
                 data-selected={selection.selected.has(row.id) || undefined}
               >
-                <Table.Td className="tw:w-target tw:px-0">
+                <Table.Td className="tw:w-target tw:px-0 tw:align-middle">
                   <Checkbox
                     value={row.id}
                     checked={selection.selected.has(row.id)}

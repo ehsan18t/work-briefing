@@ -15,7 +15,7 @@ export function ConfirmDialog({ opened, onClose, title, children, onConfirm, con
           <Button type="button" variant="default" data-autofocus onClick={onClose}>
             Cancel
           </Button>
-          <Button type="button" color="red" onClick={onConfirm}>
+          <Button type="button" color="danger" onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </Group>
