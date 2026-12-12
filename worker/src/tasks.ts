@@ -252,7 +252,12 @@ function upcomingMeetings(rows: Row[], today: string, tz: string, at: number): U
   return out.slice(0, 30);
 }
 
-export async function brief(ws: Db, settings: Settings, at = Date.now()): Promise<Brief> {
+export async function brief(
+  ws: Db,
+  settings: Settings,
+  at = Date.now(),
+  closedScope: TaskScope | "all" = "all",
+): Promise<Brief> {
   const tz = settings.user.timezone;
   const today = dayIn(at, tz);
   const marks = ACTIVE.map(() => "?").join(", ");
@@ -263,7 +268,11 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
   const [active, closed, notes, fyi, calendar, closedNotes, personalNotes, reminders] = await ws.many([
     { sql: `SELECT * FROM tasks WHERE status IN (${marks})`, args: ACTIVE },
     {
-      sql: "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?",
+      sql:
+        closedScope === "all"
+          ? "SELECT count(*) AS n FROM tasks WHERE status IN ('completed', 'cancelled') AND completed_at >= ?"
+          : `SELECT scope, count(*) AS n FROM tasks
+             WHERE status IN ('completed', 'cancelled') AND completed_at >= ? GROUP BY scope`,
       args: [new Date(at - 86_400_000).toISOString()],
     },
     {
@@ -316,7 +325,9 @@ export async function brief(ws: Db, settings: Settings, at = Date.now()): Promis
       overdue: Object.values(out)
         .flat()
         .filter((t) => (t.overdue ?? 0) > 0).length,
-      closed_today: num(closed?.[0]?.n),
+      closed_today: (closed ?? [])
+        .filter((row) => closedScope === "all" || normScope(row.scope) === closedScope)
+        .reduce((total, row) => total + num(row.n), 0),
     },
     waiting_on_others: (notes ?? []).map((n) => ({
       id: str(n.id),

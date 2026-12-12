@@ -76,7 +76,7 @@ const TOOLS = [
   {
     name: "get_brief",
     description:
-      "Today's brief with a curated focus digest (urgent/high work & personal items, today's meetings, follow-up PRs, waiting items, pinned personal lists), plus all open tasks by tier.",
+      "Today's brief with a curated focus digest (urgent/high work & personal items, today's meetings, follow-up PRs, waiting items, pinned personal lists), plus all open tasks by tier. closed_today counts completions and cancellations in the last 24 hours.",
     inputSchema: {
       type: "object",
       properties: {
@@ -467,8 +467,8 @@ async function call(env: Env, user: User, name: string, args: Record<string, unk
   switch (name) {
     case "get_brief": {
       const { settings } = await loadSettings(ws);
-      const b = await brief(ws, settings);
       const scopeFilter = args.scope === "work" || args.scope === "personal" ? args.scope : "all";
+      const b = await brief(ws, settings, Date.now(), scopeFilter);
       const keep = (t: TaskView) => scopeFilter === "all" || t.scope === scopeFilter;
       const filteredTiers = Object.fromEntries(
         Object.entries(b.tiers).map(([k, v]) => [k, v.filter(keep)]),
