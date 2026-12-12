@@ -37,7 +37,7 @@ export default {
   },
 
   async scheduled(event, env, ctx): Promise<void> {
-    const at = event.scheduledTime || Date.now();
+    const at = event.scheduledTime ?? Date.now();
     const minute = new Date(at).getUTCMinutes();
     // Stagger 5-min calendar sync to :02, :07, :12, ... so it never collides with :00/:15/:30/:45 refresh & digest peaks.
     const runCalSync = minute % 5 === 2;
@@ -45,10 +45,19 @@ export default {
     const pruneLog = minute === 7;
     const tgEnabled = Boolean(env.TELEGRAM_BOT_TOKEN?.trim());
 
+    // Each lane advances one place per opportunity, not per minute: a 15-minute
+    // stride through 15 workspaces would otherwise always start with the same ID.
+    function rotate(list: User[], minutes: number): User[] {
+      if (list.length < 2) return list;
+      const start = Math.floor(at / (minutes * 60_000)) % list.length;
+      return list.slice(start).concat(list.slice(0, start));
+    }
+
     ctx.waitUntil(
       (async () => {
         // Keep safely under Cloudflare Workers Free-tier 50 outbound fetch() subrequest cap per cron tick.
-        const budget: SubrequestBudget = { used: 0, limit: 42 };
+        const limit = 42;
+        const budget: SubrequestBudget = { used: 0, limit };
         // Fetch users, linked Telegram chats, and runner owners in ONE control-DB subrequest.
         let users: User[] = [];
         const chatByUser = new Map<string, string>();
@@ -60,7 +69,7 @@ export default {
             { sql: "SELECT user_id, chat_id FROM telegram_links" },
             { sql: "SELECT user_id FROM runners" },
           ]);
-          users = userRows.map(toUser);
+          users = userRows.map(toUser).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
           for (const r of linkRows) chatByUser.set(str(r.user_id), str(r.chat_id));
           for (const r of runnerRows) runnerUserIds.add(str(r.user_id));
         } catch (err) {
@@ -72,10 +81,13 @@ export default {
         const tokenCaches = new Map<string, TokenCache>();
 
         // Pass 1 (highest priority): exact-minute reminders, meeting alerts (with live verify), and digests.
-        for (const user of users) {
+        // Protect one uncached turn: calendar settings, token, read, list, alert and commit;
+        // or refresh queue read + dispatch (5), settings, morning request and day stamp (8).
+        const reserve = runCalSync ? 10 : runRefreshSchedule ? 15 : 0;
+        budget.limit = limit - reserve;
+        const linked = tgEnabled ? users.filter((user) => chatByUser.get(user.id)) : [];
+        for (const user of rotate(linked, 1)) {
           const chatId = chatByUser.get(user.id) ?? "";
-          const needNotify = tgEnabled && Boolean(chatId);
-          if (!needNotify) continue;
           if (budgetLeft(budget) < 3) break;
 
           const ws = workspace(env, user);
@@ -98,10 +110,12 @@ export default {
           }
         }
 
+        budget.limit = limit;
         // Pass 2 (:02/:07/...): live 5-min Google Calendar sync, bounded by remaining subrequest budget.
         if (runCalSync) {
-          for (const user of users) {
+          for (const user of rotate(users, 5)) {
             if (budgetLeft(budget) < 6) break;
+            if (budgetLeft(budget) < 7 && !settingsCache.has(user.id)) continue;
             const chatId = chatByUser.get(user.id) ?? "";
             const ws = workspace(env, user);
             let loaded = settingsCache.get(user.id);
@@ -127,7 +141,7 @@ export default {
 
         if (runRefreshSchedule) {
           try {
-            await scheduled(env, users, settingsCache, runnerUserIds, budget);
+            await scheduled(env, rotate(users, 15), settingsCache, runnerUserIds, budget);
           } catch (err) {
             console.error("scheduled refresh tick failed", err instanceof Error ? err.message : "unknown");
           }
