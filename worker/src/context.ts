@@ -165,25 +165,33 @@ export async function searchMeetings(
   ws: Db,
   opts?: { q?: string; since?: string; limit?: number },
 ): Promise<MeetingMemory[]> {
-  const limit = Math.min(Math.max(opts?.limit ?? 15, 1), 50);
+  const limit = Math.trunc(Math.min(Math.max(opts?.limit ?? 15, 1), 50));
   const since = (opts?.since ?? "").trim();
-  const rows = await ws.all(
-    `SELECT file_id, title, modified_time, extracted_yaml
+  const terms = queryTerms(opts?.q ?? "");
+  const eligible = `SELECT file_id, title, modified_time, extracted_yaml
      FROM transcripts
      WHERE status != 'auto_skipped' AND COALESCE(extracted_yaml, '') != ''
-       ${since ? "AND modified_time >= ?" : ""}
-     ORDER BY modified_time DESC
-     LIMIT 120`,
-    since ? [since] : [],
-  );
-  const parsed = rows.map((r: Row) =>
-    parseMeetingYaml(str(r.file_id), str(r.title), str(r.modified_time), str(r.extracted_yaml)),
-  );
-  const terms = queryTerms(opts?.q ?? "");
-  if (!terms.length) return parsed.slice(0, limit);
+       ${since ? "AND modified_time >= ?" : ""}`;
+  const args = since ? [since] : [];
+  const parse = (r: Row) => parseMeetingYaml(str(r.file_id), str(r.title), str(r.modified_time), str(r.extracted_yaml));
+  if (!terms.length) {
+    const rows = await ws.all(`${eligible} ORDER BY modified_time DESC, file_id LIMIT ?`, [...args, limit]);
+    return rows.map(parse);
+  }
 
-  const scored = parsed
-    .map((m) => {
+  // The match lives in parsed YAML, not just the source title. Scan by stable file ID,
+  // keeping only the best results across pages. Stable sort preserves ID order on ties.
+  const pageSize = 120;
+  const minHits = Math.ceil(terms.length / 2);
+  const best: { m: MeetingMemory; titleHits: number; totalHits: number; modified: string }[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const rows: Row[] = await ws.all(
+      `${eligible} AND file_id ${after === undefined ? "IS NOT NULL" : "> ?"} ORDER BY file_id LIMIT ?`,
+      after === undefined ? [...args, pageSize] : [...args, after, pageSize],
+    );
+    for (const row of rows) {
+      const m = parse(row);
       const hay = [
         m.title,
         m.date,
@@ -193,14 +201,23 @@ export async function searchMeetings(
         ...m.waiting_on_others.map((w) => `${w.owner} ${w.item}`),
         ...m.open_questions,
       ].join(" ");
-      const titleHits = matchScore(m.title, terms);
       const totalHits = matchScore(hay, terms);
-      return { m, titleHits, totalHits };
-    })
-    .filter((x) => (terms.length === 1 ? x.totalHits >= 1 : x.totalHits >= Math.ceil(terms.length * 0.5)))
-    .sort((a, b) => b.totalHits - a.totalHits || b.titleHits - a.titleHits || b.m.date.localeCompare(a.m.date));
-
-  return scored.slice(0, limit).map((x) => x.m);
+      if (totalHits >= minHits) {
+        best.push({ m, titleHits: matchScore(m.title, terms), totalHits, modified: str(row.modified_time) });
+      }
+    }
+    best.sort(
+      (a, b) =>
+        b.totalHits - a.totalHits ||
+        b.titleHits - a.titleHits ||
+        b.m.date.localeCompare(a.m.date) ||
+        b.modified.localeCompare(a.modified),
+    );
+    if (best.length > limit) best.length = limit;
+    if (rows.length < pageSize) break;
+    after = str(rows.at(-1)?.file_id);
+  }
+  return best.map((x) => x.m);
 }
 
 /**
