@@ -262,26 +262,34 @@ export async function logMoneyAudit(
   await ws.run(entry.sql, entry.args).catch(() => undefined);
 }
 
-/** Seeds default expense & income categories once per workspace (idempotent). */
-export async function ensureDefaultCategories(ws: Db): Promise<MoneyCategoryView[]> {
-  const existing = await ws.all("SELECT * FROM money_categories ORDER BY kind ASC, sort_order ASC, name ASC");
-  if (existing.length > 0) return existing.map(categoryView);
+/** Archived or customized defaults still occupy their original slot. */
+export async function ensureDefaultCategories(ws: Db, preloaded?: Row[]): Promise<MoneyCategoryView[]> {
+  const select = "SELECT * FROM money_categories ORDER BY kind ASC, sort_order ASC, name ASC";
+  const existing = preloaded ?? (await ws.all(select));
+  const ids = new Set(existing.map((r) => r.id));
+  const names = new Set(existing.map((r) => `${r.kind}:${str(r.name).replace(/\s+/g, " ").trim().toLowerCase()}`));
   const at = now();
-  const stmts: Stmt[] = [
-    ...DEFAULT_EXPENSE_CATEGORIES.map((c, i) => ({
-      sql: `INSERT OR IGNORE INTO money_categories (id, name, kind, color, is_default, archived, sort_order, created_at)
-            VALUES (?, ?, 'expense', ?, 1, 0, ?, ?)`,
-      args: [`CAT-E${String(i + 1).padStart(2, "0")}`, c.name, c.color, (i + 1) * 10, at],
-    })),
-    ...DEFAULT_INCOME_SOURCES.map((c, i) => ({
-      sql: `INSERT OR IGNORE INTO money_categories (id, name, kind, color, is_default, archived, sort_order, created_at)
-            VALUES (?, ?, 'income', ?, 1, 0, ?, ?)`,
-      args: [`CAT-I${String(i + 1).padStart(2, "0")}`, c.name, c.color, (i + 1) * 10, at],
-    })),
-    { sql: "SELECT * FROM money_categories ORDER BY kind ASC, sort_order ASC, name ASC" },
-  ];
-  const results = await ws.many(stmts);
-  return (results[results.length - 1] ?? []).map(categoryView);
+  const missing: Stmt[] = [];
+  for (const [kind, prefix, defaults] of [
+    ["expense", "CAT-E", DEFAULT_EXPENSE_CATEGORIES],
+    ["income", "CAT-I", DEFAULT_INCOME_SOURCES],
+  ] as const) {
+    for (const [i, { name, color }] of defaults.entries()) {
+      const id = prefix + String(i + 1).padStart(2, "0");
+      if (ids.has(id) || names.has(`${kind}:${name.toLowerCase()}`)) continue;
+      // Another initializer may have finished since the summary read.
+      missing.push({
+        sql: `INSERT OR IGNORE INTO money_categories (id, name, kind, color, is_default, archived, sort_order, created_at)
+              SELECT ?, ?, ?, ?, 1, 0, ?, ? WHERE NOT EXISTS (
+                SELECT 1 FROM money_categories WHERE kind = ? AND LOWER(TRIM(name)) = LOWER(?)
+              )`,
+        args: [id, name, kind, color, (i + 1) * 10, at, kind, name],
+      });
+    }
+  }
+  if (!missing.length) return existing.map(categoryView);
+  const results = await ws.tx([...missing, { sql: select }]);
+  return (results[missing.length] ?? []).map(categoryView);
 }
 
 export function categoryView(r: Row): MoneyCategoryView {
