@@ -1063,6 +1063,15 @@ export async function bulkReschedule(
 ): Promise<{ moved: TaskView[]; count: number; to_date: string }> {
   const toDate = checkDate(input.to_date, "to_date");
   if (!toDate) throw new HttpError(422, "invalid", "to_date must be a valid YYYY-MM-DD date.");
+  const { scope: rawScope = "all", max_priority: rawPriority = "medium", include_due: includeDue = false } = input;
+  const scope = typeof rawScope === "string" ? rawScope.trim().toLowerCase() : "";
+  const maxPriority = typeof rawPriority === "string" ? rawPriority.trim().toLowerCase() : "";
+  if (scope !== "all" && !VALID_SCOPES.has(scope))
+    throw new HttpError(422, "invalid", "scope must be all, work, or personal.");
+  if (!VALID_PRIORITIES.has(maxPriority))
+    throw new HttpError(422, "invalid", "max_priority must be low, medium, high, or urgent.");
+  if (typeof includeDue !== "boolean") throw new HttpError(422, "invalid", "include_due must be a boolean.");
+
   const b = await brief(ws, settings);
   let pool = Object.values(b.tiers).flat();
 
@@ -1072,10 +1081,7 @@ export async function bulkReschedule(
     const idSet = new Set(input.ids.map((x) => String(x).toUpperCase()));
     pool = pool.filter((t) => idSet.has(t.id));
   } else {
-    const scope = typeof input.scope === "string" ? input.scope.trim().toLowerCase() : "all";
-    const maxPriRaw = typeof input.max_priority === "string" ? input.max_priority.trim().toLowerCase() : "medium";
-    const maxRank = PRIORITY_RANK[maxPriRaw] ?? 2;
-    const includeDue = input.include_due === true;
+    const maxRank = PRIORITY_RANK[maxPriority] ?? 2;
     pool = pool.filter((t) => {
       if (scope === "work" && t.scope !== "work") return false;
       if (scope === "personal" && t.scope !== "personal") return false;

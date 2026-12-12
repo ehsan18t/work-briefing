@@ -320,6 +320,7 @@ class Job:
         self.ai_done = True
         self.initial_days = 0
         self.discover_sources: dict[str, bool] | None = None
+        self.configured_jira_hosts: set[str] = set()
 
     def guard(self) -> tuple[str, list[Any]]:
         return (
@@ -436,6 +437,7 @@ class Job:
             config["github"]["enabled"] = False
             self.sources["github"] = {"state": "not_configured", "detail": "Add BRIEFING_GITHUB_TOKEN to the runner repository's secrets."}
 
+        self.configured_jira_hosts.clear()
         if config["jira"].get("enabled"):
             # Build target list (project-bound sites + optional legacy jira.base_url).
             targets = list(config["jira"].get("targets") or [])
@@ -468,6 +470,9 @@ class Job:
                 blocked: list[str] = []
                 for target in targets:
                     chosen = origin(str(target.get("base_url") or ""))
+                    # A missing pin is not a settings removal. Keep the discovery host (including port).
+                    if chosen:
+                        self.configured_jira_hosts.add(chosen.removeprefix("https://"))
                     if chosen and chosen in tokens:
                         tok, secret_email = tokens[chosen]
                         authorized.append({
@@ -531,7 +536,16 @@ class Job:
         for source, kinds in KINDS.items():
             if not enabled.get(source, False):
                 for k in kinds:
-                    stmts.append(("DELETE FROM discovered_options WHERE kind = ? OR kind LIKE ?", [k, f"{k}:%"]))
+                    stmts.append(("DELETE FROM discovered_options WHERE kind = ? OR instr(kind, ?) = 1", [k, f"{k}:"]))
+            elif source == "jira" and self.configured_jira_hosts:
+                # Only site-scoped groups have a known owner; aggregate listings follow normal replacement rules.
+                for k in kinds:
+                    keep = [f"{k}:{host}" for host in sorted(self.configured_jira_hosts)]
+                    placeholders = ", ".join("?" for _ in keep)
+                    stmts.append((
+                        f"DELETE FROM discovered_options WHERE instr(kind, ?) = 1 AND kind NOT IN ({placeholders})",
+                        [f"{k}:", *keep],
+                    ))
         for kind, entry in found.items():
             values, complete = (entry.items, entry.complete) if isinstance(entry, Listing) else (entry, True)
             capped = not complete or len(values) > 500
