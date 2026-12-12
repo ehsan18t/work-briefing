@@ -64,12 +64,15 @@ def is_marker_event(p: dict[str, Any]) -> bool:
     return p.get("event_type") in ("workingLocation", "birthday", "outOfOffice", "focusTime")
 
 
+_CI_STALE = "CI previously failing (checks unavailable)"
+
+
 def pr_flags(p: dict[str, Any]) -> list[str]:
     return [
         text
         for key, text in (
             ("changes_requested", "changes requested"),
-            ("ci_failing", "CI failing"),
+            ("ci_failing", _CI_STALE if p.get("ci_unavailable") else "CI failing"),
             ("conflicts", "merge conflicts"),
         )
         if p.get(key)
@@ -158,7 +161,7 @@ def _github(
         on_ticket = my_tickets & {about.issues.resolve(r) for r in jira_identity.mentioned(p["title"])}
         if flags and not on_ticket:
             wanted[own] = Wanted(
-                own, "task", title, p["url"], p["project"], row["modified_token"],
+                own, "task", title, p["url"], p["project"], p.get("ci_action_token") or row["modified_token"],
                 row["item_timestamp"], "github", [ref.lower()], facts={"pr": name, "flags": flags},
                 priority="high",
             )
@@ -272,6 +275,16 @@ def sync_structured(
     """`fresh`: sources read completely in this run. Others neither open nor close anything."""
     now = now or datetime.now(timezone.utc)
     prs = db.get_raw_items("github")
+    # A partial sync can write a raw row without reconciling tasks. If the next
+    # read is unknown, also honor the last failure the user actually saw.
+    unknown = {r["source_key"]: r["payload"] for r in prs
+               if r["payload"].get("ci_unavailable") and not r["payload"].get("ci_failing")}
+    if unknown:
+        for task in db.get_tasks("source_id LIKE 'github:%' AND status NOT IN ('completed', 'cancelled')"):
+            sid = task["source_id"]
+            if sid in unknown and {"CI failing", _CI_STALE}.intersection(task["facts"].get("flags") or []):
+                unknown[sid]["ci_failing"] = True
+
     wanted: dict[str, Wanted] = {}
     closed: dict[str, str] = {}
     statuses = config.get("jira", {}).get("handed_off_statuses", ["QA"])
