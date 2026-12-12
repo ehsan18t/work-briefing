@@ -170,6 +170,11 @@ def sync_calendar(
                     my_rsvp, attendees = _summarize_attendees(
                         event.get("attendees", []) or [], user_email
                     )
+                    if event.get("attendeesOmitted") and prev:
+                        # Partial results cannot replace a previously known guest list.
+                        attendees = prev.get("attendees") or attendees
+                        if my_rsvp == "organizer_or_unknown":
+                            my_rsvp = prev.get("my_rsvp") or my_rsvp
                     doc_links = _extract_doc_links(event)
                     if doc_links:
                         start_utc = (
@@ -228,6 +233,8 @@ def sync_calendar(
                         "event_type": event.get("eventType", "default"),
                         "has_call": bool(meet_link or event.get("conferenceData")),
                     }
+                    if event.get("attendeesOmitted") and prev and not payload["organizer"]:
+                        payload["organizer"] = prev.get("organizer") or ""
                     if location:
                         payload["location"] = location
                     if description:
@@ -248,6 +255,8 @@ def sync_calendar(
                         "start": payload.get("start"),
                         "end": payload.get("end"),
                         "my_rsvp": payload.get("my_rsvp"),
+                        "organizer": payload.get("organizer") or "",
+                        "attendees": payload.get("attendees") or [],
                         "location": payload.get("location"),
                         "description": payload.get("description"),
                         "attached_docs": payload.get("attached_docs"),

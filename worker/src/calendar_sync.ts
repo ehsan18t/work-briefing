@@ -155,7 +155,11 @@ export function buildCalendarPayload(
   const title = String(event.summary || "(Untitled Event)");
   const start = eventTime(event.start);
   const end = eventTime(event.end);
-  const { myRsvp, list: attendees } = summarizeAttendees(event.attendees, userEmail);
+  const guests = summarizeAttendees(event.attendees, userEmail);
+  // A partial roster can still contain an authoritative response from the current user.
+  const attendees = event.attendeesOmitted && prev?.attendees?.length ? prev.attendees : guests.list;
+  const myRsvp =
+    event.attendeesOmitted && guests.myRsvp === "organizer_or_unknown" && prev?.my_rsvp ? prev.my_rsvp : guests.myRsvp;
   let meetLink = String(event.hangoutLink || "");
   const conf = event.conferenceData as { entryPoints?: Record<string, unknown>[] } | undefined;
   if (!meetLink && Array.isArray(conf?.entryPoints)) {
@@ -188,7 +192,7 @@ export function buildCalendarPayload(
     start,
     end,
     my_rsvp: myRsvp,
-    organizer: String(org.displayName || org.email || ""),
+    organizer: String(org.displayName || org.email || (event.attendeesOmitted && prev?.organizer) || ""),
     link: String(event.htmlLink || ""),
     meet_link: meetLink,
     event_type: String(event.eventType || "default"),
@@ -289,6 +293,26 @@ function upsertCalendarStmt(
             payload_json = excluded.payload_json,
             fetched_at = excluded.fetched_at`,
     args: [sourceKey, threadId, calId, itemTs, modToken, serialized, nowIso],
+  };
+}
+
+// Patch only the people fields: a roster change must not rewrite series, dedup time or attachment evidence.
+function peopleUpdate(key: string, prev: Partial<CalendarPayload>, next: CalendarPayload, nowIso: string): Stmt | null {
+  if (
+    (prev.organizer ?? "") === next.organizer &&
+    JSON.stringify(prev.attendees ?? []) === JSON.stringify(next.attendees ?? [])
+  ) {
+    return null;
+  }
+  return {
+    sql: `UPDATE raw_items SET payload_json = json_patch(payload_json, ?), modified_token = ?, fetched_at = ?
+          WHERE source_key = ? AND source_type = 'calendar'`,
+    args: [
+      JSON.stringify({ organizer: next.organizer, attendees: next.attendees ?? null }),
+      `live-${nowIso}`,
+      nowIso,
+      key,
+    ],
   };
 }
 
@@ -508,7 +532,11 @@ export async function syncCalendarLive(
           prev.end !== payload.end ||
           prev.my_rsvp !== payload.my_rsvp ||
           prev.meet_link !== payload.meet_link;
-        if (!changed) continue;
+        if (!changed) {
+          const update = peopleUpdate(sourceKey, prev, payload, nowIso);
+          if (update) upsertsByKey.set(sourceKey, update);
+          continue;
+        }
 
         const threadId = typeof event.recurringEventId === "string" ? event.recurringEventId : null;
         upsertsByKey.set(sourceKey, upsertCalendarStmt(sourceKey, calId, threadId, payload, nowIso, tz));
@@ -751,5 +779,11 @@ export async function verifyCalendarEventLive(
     };
   }
   if (fresh.status === "cancelled" || fresh.my_rsvp === "declined") return stale;
+  const update = peopleUpdate(sourceKey, cached, fresh, nowIso);
+  if (update) {
+    spendBudget(budget, 1);
+    if (!(await commitCalendar(ws, generation, [update]).catch(() => false))) return stale;
+    return { stillValid: true, live: true, payload: fresh };
+  }
   return checked(fresh, true);
 }
