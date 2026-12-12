@@ -4,9 +4,11 @@ import json
 import os
 import random
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,6 +67,36 @@ def _is_network(exc: Exception) -> bool:
     return isinstance(exc, (TimeoutError, ConnectionError)) or "TransportError" in names
 
 
+class _NotSent(Exception):
+    """The request failed before it could be delivered."""
+
+    def __init__(self, reason: Exception):
+        super().__init__(str(reason))
+        self.reason = reason
+
+
+@contextmanager
+def _preparing_request():
+    try:
+        yield
+    except Exception as exc:
+        raise _NotSent(exc) from exc
+
+
+def _failed_to_connect(exc: Exception) -> bool:
+    # Only use explicit urllib reasons while opening the original request.
+    # A timeout or reset alone does not show whether bytes were sent.
+    seen: set[int] = set()
+    while isinstance(exc, urllib.error.URLError):
+        if isinstance(exc, urllib.error.HTTPError) or id(exc) in seen:
+            return False
+        seen.add(id(exc))
+        if not isinstance(exc.reason, Exception):
+            return False
+        exc = exc.reason
+    return isinstance(exc, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError))
+
+
 class LLMClient:
     def __init__(self, spec: ModelSpec, counter: DailyCounter, pacer: Pacer | None = None):
         if load_dotenv is not None:
@@ -108,16 +140,18 @@ class LLMClient:
             self.pacer.acquire(estimate)
             try:
                 res = self._call(messages, step, schema)
-            except Exception as exc:
+            except Exception as failure:
+                exc = failure.reason if isinstance(failure, _NotSent) else failure
                 if _is_daily_limit(exc):
                     raise DailyLimitReached(
                         f"{self.spec.name} reached its daily limit at the provider."
                     ) from exc
                 code = _status_of(exc)
-                transient = code in (429, 500, 502, 503, 504) or _is_network(exc)
-                # Server outages (5xx), rate-limit rejections (429) and transport failures do not
-                # consume provider RPD quota; only charge local quota when the call reached the model.
-                if not transient:
+                rejected = code in (429, 500, 502, 503, 504)
+                transient = rejected or _is_network(exc)
+                # Local allowance policy, not provider billing. Preserve explicit transient
+                # rejection handling; count unknown delivery even when it is retryable.
+                if not isinstance(failure, _NotSent) and not rejected:
                     self.counter.add(self.spec)
                 if not transient or attempt >= max_retries:
                     raise RuntimeError(f"{self.spec.name}: {exc}") from exc
@@ -138,29 +172,26 @@ class LLMClient:
     def _call_gemini(
         self, messages: Messages, thinking: str | None, schema: dict[str, Any] | None
     ) -> LLMResult:
-        from google.genai import types
+        with _preparing_request():
+            from google.genai import types
 
-        options: dict[str, Any] = {}
-        if thinking:
-            options["thinking_config"] = types.ThinkingConfig(
-                thinking_level=types.ThinkingLevel[thinking.upper()]
-            )
-        if schema:
-            options["response_mime_type"] = "application/json"
-            options["response_json_schema"] = schema
-        resp = self._genai.models.generate_content(
-            model=self.spec.id,
-            contents=[
+            options: dict[str, Any] = {}
+            if thinking:
+                options["thinking_config"] = types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel[thinking.upper()]
+                )
+            if schema:
+                options["response_mime_type"] = "application/json"
+                options["response_json_schema"] = schema
+            contents = [
                 types.Content(
                     role="model" if role == "model" else "user",
                     parts=[types.Part.from_text(text=text)],
                 )
                 for role, text in messages
-            ],
-            config=types.GenerateContentConfig(
-                http_options=types.HttpOptions(timeout=600_000), **options
-            ),
-        )
+            ]
+            config = types.GenerateContentConfig(http_options=types.HttpOptions(timeout=600_000), **options)
+        resp = self._genai.models.generate_content(model=self.spec.id, contents=contents, config=config)
         usage = resp.usage_metadata
         return LLMResult(
             text=(resp.text or "").strip(),
@@ -170,29 +201,35 @@ class LLMClient:
         )
 
     def _call_openai(self, messages: Messages, schema: dict[str, Any] | None) -> LLMResult:
-        payload: dict[str, Any] = {
-            "model": self.spec.id,
-            "messages": [
-                {"role": "assistant" if role == "model" else "user", "content": text}
-                for role, text in messages
-            ],
-        }
-        if schema:
-            payload["response_format"] = {"type": "json_object"}
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            f"{self.spec.base_url or 'https://api.openai.com/v1'}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+        with _preparing_request():
+            payload: dict[str, Any] = {
+                "model": self.spec.id,
+                "messages": [
+                    {"role": "assistant" if role == "model" else "user", "content": text}
+                    for role, text in messages
+                ],
+            }
+            if schema:
+                payload["response_format"] = {"type": "json_object"}
+            headers = {"Content-Type": "application/json"}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            req = urllib.request.Request(
+                f"{self.spec.base_url or 'https://api.openai.com/v1'}/chat/completions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
         try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            response = urllib.request.urlopen(req, timeout=600)
         except urllib.error.HTTPError as exc:
             raise HTTPStatusError(exc.code, exc.read().decode("utf-8", "replace")) from exc
+        except OSError as exc:
+            if not getattr(req, "redirect_dict", None) and _failed_to_connect(exc):
+                raise _NotSent(exc) from exc
+            raise
+        with response as resp:
+            data = json.loads(resp.read().decode("utf-8"))
         usage = data.get("usage") or {}
         return LLMResult(
             text=(data["choices"][0]["message"]["content"] or "").strip(),
