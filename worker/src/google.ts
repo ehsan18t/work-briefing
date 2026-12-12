@@ -140,6 +140,15 @@ export async function saveConnection(
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       args: [email],
     },
+    // A manual pull carries this receipt rather than a Google generation.
+    // Invalidate old pulls even if they changed only RSVP tasks, not sync_state.
+    {
+      sql: `INSERT INTO meta(key, value)
+            SELECT 'snapshot_write_token', lower(hex(randomblob(16))) FROM google_connection
+            WHERE id = 1 AND email <> '' AND email <> ?
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      args: [email],
+    },
     {
       sql: "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
       args: [sealed, scopes, email, now()],

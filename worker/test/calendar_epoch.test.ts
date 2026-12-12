@@ -36,6 +36,7 @@ function fixture(t: TestContext, calendar = "primary") {
   const connect = (name: string, switching = false) =>
     saveConnection(env, db, user, "fixture", "", `${name}@example.test`, switching);
   const epoch = () => sql.prepare("SELECT value FROM sync_state WHERE key='calendar_epoch'").get()?.value;
+  const receipt = () => sql.prepare("SELECT value FROM meta WHERE key='snapshot_write_token'").get()?.value;
   const cache = () => ({
     access: {
       token: "fixture",
@@ -58,6 +59,7 @@ function fixture(t: TestContext, calendar = "primary") {
     db,
     connect,
     epoch,
+    receipt,
     rows,
     calls,
     sync: () => syncCalendarLive(env, db, user, settings, "chat", cache(), now),
@@ -68,6 +70,7 @@ function fixture(t: TestContext, calendar = "primary") {
 
 test("switch clears the live baseline, not history; repeated keys and claims belong to each epoch", async (t) => {
   const f = fixture(t);
+  f.sql.exec("INSERT INTO meta(key,value) VALUES('snapshot_write_token','old-pull')");
   await f.connect("a");
   await f.sync();
   await f.tick();
@@ -77,7 +80,10 @@ test("switch clears the live baseline, not history; repeated keys and claims bel
   assert.equal(history[0]?.thread_id, "repeat");
   await f.connect("a");
   assert.equal(f.epoch(), undefined);
+  assert.equal(f.receipt(), "old-pull");
   await f.connect("b", true);
+  const receipt = String(f.receipt());
+  assert.match(receipt, /^[a-f0-9]{32}$/);
   const epoch = String(f.epoch());
   assert.match(epoch, /^[a-f0-9]{32}$/);
   f.calls.items = [];
@@ -97,6 +103,7 @@ test("switch clears the live baseline, not history; repeated keys and claims bel
   assert.equal(f.calls.sends, 2);
   await f.connect("b");
   assert.equal(f.epoch(), epoch);
+  assert.equal(f.receipt(), receipt);
   await f.tick();
   assert.equal(f.calls.sends, 2);
   assert.equal(f.calls.reads.length, 1);
@@ -113,6 +120,7 @@ test("switch clears the live baseline, not history; repeated keys and claims bel
   const before = f.rows();
   await f.connect("a", true);
   assert.notEqual(f.epoch(), epoch);
+  assert.notEqual(f.receipt(), receipt);
   f.calls.items = [event];
   await f.sync();
   assert.equal(f.calls.sends, 4);
@@ -126,6 +134,7 @@ test("calendar switch and epoch commit together or not at all", async (t) => {
   f.sql.exec("CREATE TRIGGER fail BEFORE UPDATE ON google_connection BEGIN SELECT RAISE(ABORT, 'fixture'); END");
   await assert.rejects(f.connect("b", true), /fixture/);
   assert.equal(f.epoch(), undefined);
+  assert.equal(f.receipt(), undefined);
   assert.equal(f.sql.prepare("SELECT email FROM google_connection").get()?.email, "a@example.test");
 });
 
