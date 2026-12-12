@@ -603,17 +603,17 @@ export async function tickNotificationsForUser(
     const morning = matchScheduledTime(lp.hhmm, cfg.morning_time, lp.day);
     if (cfg.morning_digest && morning.matched && (!cfg.morning_weekdays_only || isWeekdayDay(morning.dedupDay))) {
       const mKey = `digest:morning:${morning.dedupDay}`;
-      if (!existingDedupKeys.has(mKey)) {
+      // Reserve claim, brief, send, and a possible release; charge only attempted operations.
+      if (!existingDedupKeys.has(mKey) && budgetLeft(budget) >= 4) {
         spendBudget(budget, 1);
         if (await claimDedup(ws, mKey)) {
           try {
-            spendBudget(budget, 2);
-            await sendTelegram(
-              env,
-              chatId,
-              await formatTodayBriefHtml(ws, tz, "Good morning: Today's Brief", settings),
-            );
+            spendBudget(budget, 1);
+            const html = await formatTodayBriefHtml(ws, tz, "Good morning: Today's Brief", settings);
+            spendBudget(budget, 1);
+            await sendTelegram(env, chatId, html);
           } catch (err) {
+            spendBudget(budget, 1);
             await releaseDedup(ws, mKey);
             console.error("morning digest send failed", err instanceof Error ? err.message : "unknown");
           }
