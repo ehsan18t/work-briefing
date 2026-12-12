@@ -460,7 +460,7 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
         pages = [dict(p) for p in conn.execute("SELECT * FROM pages ORDER BY rendered_at DESC").fetchall()]
     newest = pages[0]["rendered_at"] if pages else ""
     # The file saved last wins when both were edited.
-    pages.sort(key=lambda p: Path(p["path"]).stat().st_mtime if Path(p["path"]).exists() else 0)
+    pages.sort(key=lambda p: Path(p["path"]).stat().st_mtime_ns if Path(p["path"]).exists() else 0)
     for p in pages:
         path = Path(p["path"])
         if p["rendered_at"] != newest or not path.exists():
@@ -470,6 +470,11 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
             continue
         lines = json.loads(p["lines_json"])
         found, warnings = read_feedback(text, lines, today)
+        # A guarded close only succeeds once. Supersede older closure decisions
+        # before writing, without reversing the order of title and date edits.
+        closing = {i for action, i, _ in found if action in ("done", "drop") and i.startswith("T-")}
+        if closing:
+            changes = [c for c in changes if c[1] not in closing or c[0] not in ("done", "drop")]
         changes += [c for c in found if c not in changes]
         log += warnings
         seen.append((_hash(text), json.dumps(_after_feedback(text, lines, found)), p["path"]))

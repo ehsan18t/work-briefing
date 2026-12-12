@@ -20,7 +20,7 @@ import {
   UnstyledButton,
   VisuallyHidden,
 } from "@mantine/core";
-import { useDisclosure, useLocalStorage, useMediaQuery } from "@mantine/hooks";
+import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
   IconBrain,
@@ -54,6 +54,7 @@ import { RefreshBriefButton, RunStatus, useLatestRun } from "../components/RunSt
 import { TaskRow } from "../components/TaskRow";
 import { EmptyState, NoteRow, SectionHeader } from "../components/ui";
 import { day, localDayKey, meetingTime, PRIORITY_META, SOURCE_LABEL, SOURCE_STATE, soon } from "../format";
+import { type ScopeMode, setScopeMode, useScopeMode } from "../presentation";
 
 const TIER_LABEL: Record<Tier, string> = {
   now: "Now",
@@ -329,16 +330,14 @@ function ProjectAccordions({ tasks, defaultOpenCount = 3 }: { tasks: TaskView[];
 
 export function TodayPage() {
   const brief = useQuery({ queryKey: ["brief"], queryFn: api.brief });
-  const run = useLatestRun();
+  const scopeMode = useScopeMode();
+  const workOnly = scopeMode === "work";
+  const run = useLatestRun(!workOnly);
   const navigate = useNavigate();
   const routeTab = useRouterState({
     select: (s) => (s.location.search as { tab?: string }).tab,
   });
   const b = brief.data;
-  const [scopeMode, setScopeMode] = useLocalStorage<"all" | "work" | "personal">({
-    key: "wb-scope-mode",
-    defaultValue: "all",
-  });
   const VALID_TABS = new Set(["focus", "personal", "direct", "reviews", "tracked", "later", "fyi"]);
   const tab = routeTab && VALID_TABS.has(routeTab) ? routeTab : "focus";
   const setTab = (next: string) => {
@@ -359,12 +358,12 @@ export function TodayPage() {
   const [agendaOpen, agenda] = useDisclosure(false);
   const wide = useMediaQuery("(min-width: 70em)", false, { getInitialValueInEffect: false });
   const taskOpen = useRouterState({ select: (s) => Boolean(s.location.search.id) });
-  const withAgenda = wide && !taskOpen;
+  const withAgenda = !workOnly && wide && !taskOpen;
   const mobile = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
   const viewHeading = useRef<HTMLHeadingElement>(null);
   const viewSelector = useRef<HTMLButtonElement>(null);
   const filterToggle = useRef<HTMLButtonElement>(null);
-  const effectiveTab = scopeMode === "work" && tab === "personal" ? "focus" : tab;
+  const effectiveTab = workOnly && (tab === "personal" || tab === "fyi") ? "focus" : tab;
   const canGroup = effectiveTab !== "reviews" && effectiveTab !== "fyi" && effectiveTab !== "personal";
 
   const openContext = (query: string) =>
@@ -459,9 +458,10 @@ export function TodayPage() {
   }, [filtered, todayStr, tz]);
 
   const personalNotes = scopeMode === "work" ? [] : (b?.personal_notes ?? []);
-  const waitingAndFyiCount = b
-    ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
-    : 0;
+  const waitingAndFyiCount =
+    b && !workOnly
+      ? b.waiting_on_others.length + b.notes.info.length + b.notes.announcement.length + b.notes.learning.length
+      : 0;
   const showProjectFilter = scopeMode !== "personal" && effectiveTab !== "personal";
   const filters = [
     ...(showProjectFilter && projectFilter !== null
@@ -500,7 +500,7 @@ export function TodayPage() {
     { id: "reviews", label: "PR reviews", count: buckets.prReviews.length },
     { id: "tracked", label: "Jira & my PRs", count: buckets.trackedWork.length },
     { id: "later", label: "Later & stale", count: buckets.laterAndStale.length },
-    { id: "fyi", label: "Waiting & FYI", count: waitingAndFyiCount },
+    ...(!workOnly ? [{ id: "fyi", label: "Waiting & FYI", count: waitingAndFyiCount }] : []),
   ];
   const currentView = tabs.find(({ id }) => id === effectiveTab) ?? focusTab;
   const stats = b
@@ -510,7 +510,7 @@ export function TodayPage() {
           label: "overdue",
           value: scopeMode === "all" ? b.counts.overdue : allTasks.filter((t) => (t.overdue ?? 0) > 0).length,
         },
-        { label: "done in 24h", value: b.counts.closed_today },
+        ...(!workOnly ? [{ label: "done in 24h", value: b.counts.closed_today }] : []),
       ]
     : [];
   const status = <RunStatus latest={run.latest} loading={run.loading} error={run.error} />;
@@ -538,23 +538,25 @@ export function TodayPage() {
           )}
         </div>
         <div className="wb-day-actions">
-          <SegmentedControl
-            size="xs"
-            aria-label="Visibility scope"
-            value={scopeMode}
-            onChange={(v) => {
-              const next = v as "all" | "work" | "personal";
-              setScopeMode(next);
-              if (next === "personal") setProjectFilter(null);
-              if (next === "work" && tab === "personal") setTab("focus");
-            }}
-            data={[
-              { value: "all", label: "All" },
-              { value: "work", label: "Work only" },
-              { value: "personal", label: "Personal" },
-            ]}
-          />
-          {!withAgenda && (
+          {!workOnly && (
+            <SegmentedControl
+              size="xs"
+              aria-label="Visibility scope"
+              value={scopeMode}
+              onChange={(v) => {
+                const next = v as ScopeMode;
+                setScopeMode(next);
+                if (next === "personal") setProjectFilter(null);
+                if (next === "work" && tab === "personal") setTab("focus");
+              }}
+              data={[
+                { value: "all", label: "All" },
+                { value: "work", label: "Work only" },
+                { value: "personal", label: "Personal" },
+              ]}
+            />
+          )}
+          {!workOnly && !withAgenda && (
             <Button
               size="sm"
               variant="default"
@@ -564,7 +566,7 @@ export function TodayPage() {
               Agenda
             </Button>
           )}
-          <RefreshBriefButton latest={run.latest} refresh={run.refresh} />
+          {!workOnly && <RefreshBriefButton latest={run.latest} refresh={run.refresh} />}
         </div>
         {b && (
           <dl className="wb-task-summary" aria-label="Task summary">
@@ -578,8 +580,8 @@ export function TodayPage() {
         )}
       </header>
 
-      <SetupHints />
-      <SourceProblems />
+      {!workOnly && <SetupHints />}
+      {!workOnly && <SourceProblems />}
 
       {brief.isPending && (
         <div className="wb-loading" role="status">
@@ -588,7 +590,7 @@ export function TodayPage() {
       )}
       {brief.error && (
         <Alert color="red" title="Brief unavailable">
-          <Text size="sm">{brief.error.message}</Text>
+          <Text size="sm">{workOnly ? "Could not load work tasks." : brief.error.message}</Text>
           <Button variant="light" color="red" size="xs" mt="xs" onClick={() => brief.refetch()}>
             Try again
           </Button>
@@ -799,26 +801,28 @@ export function TodayPage() {
                 </Stack>
               </Tabs.Panel>
 
-              <Tabs.Panel value="personal">
-                <Stack gap="lg">
-                  {buckets.personalTasks.length > 0 ? (
-                    TIER_NAMES.map((tier) => {
-                      const list = buckets.personalTasks.filter((t) => t.tier === tier);
-                      return <TaskSection key={tier} title={TIER_LABEL[tier]} tasks={list} showScope={false} />;
-                    })
-                  ) : (
-                    <EmptyState
-                      message={
-                        priorityFilter !== "ALL"
-                          ? "No personal tasks match this priority filter."
-                          : "No open personal tasks. Add one with New task or via your MCP agent."
-                      }
-                    />
-                  )}
-                  <RemindersSection reminders={b.reminders ?? []} timezone={b.timezone} />
-                  <PersonalNotesSection notes={personalNotes} />
-                </Stack>
-              </Tabs.Panel>
+              {!workOnly && (
+                <Tabs.Panel value="personal">
+                  <Stack gap="lg">
+                    {buckets.personalTasks.length > 0 ? (
+                      TIER_NAMES.map((tier) => {
+                        const list = buckets.personalTasks.filter((t) => t.tier === tier);
+                        return <TaskSection key={tier} title={TIER_LABEL[tier]} tasks={list} showScope={false} />;
+                      })
+                    ) : (
+                      <EmptyState
+                        message={
+                          priorityFilter !== "ALL"
+                            ? "No personal tasks match this priority filter."
+                            : "No open personal tasks. Add one with New task or via your MCP agent."
+                        }
+                      />
+                    )}
+                    <RemindersSection reminders={b.reminders ?? []} timezone={b.timezone} />
+                    <PersonalNotesSection notes={personalNotes} />
+                  </Stack>
+                </Tabs.Panel>
+              )}
 
               <Tabs.Panel value="direct">
                 <Stack gap="lg">
@@ -927,14 +931,16 @@ export function TodayPage() {
                 </Stack>
               </Tabs.Panel>
 
-              <Tabs.Panel value="fyi">
-                <Stack gap="lg">
-                  <WaitingOnOthers items={b.waiting_on_others} />
-                  <Notes notes={b.notes} />
-                  {waitingAndFyiCount === 0 && <EmptyState message="No open waiting items or FYI notes right now." />}
-                  <ClosedNotes items={b.closed_notes ?? []} timezone={tz} />
-                </Stack>
-              </Tabs.Panel>
+              {!workOnly && (
+                <Tabs.Panel value="fyi">
+                  <Stack gap="lg">
+                    <WaitingOnOthers items={b.waiting_on_others} />
+                    <Notes notes={b.notes} />
+                    {waitingAndFyiCount === 0 && <EmptyState message="No open waiting items or FYI notes right now." />}
+                    <ClosedNotes items={b.closed_notes ?? []} timezone={tz} />
+                  </Stack>
+                </Tabs.Panel>
+              )}
             </div>
           </Tabs>
         )}
@@ -952,7 +958,7 @@ export function TodayPage() {
           </aside>
         )}
       </div>
-      {!withAgenda && (
+      {!workOnly && !withAgenda && (
         <Drawer
           opened={agendaOpen}
           onClose={agenda.close}

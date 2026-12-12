@@ -9,11 +9,12 @@ import { ACTIVE_RUN, api } from "../api";
 import { RUN_LABEL, when } from "../format";
 
 /** The latest run, polled while it is active. A finished run refreshes the brief. */
-export function useLatestRun() {
+export function useLatestRun(enabled = true) {
   const qc = useQueryClient();
   const runs = useQuery({
     queryKey: ["runs"],
     queryFn: api.runs,
+    enabled,
     refetchInterval: (q) => (ACTIVE_RUN.includes(q.state.data?.runs[0]?.state ?? "") ? 4000 : false),
   });
   const latest = runs.data?.runs[0] ?? null;

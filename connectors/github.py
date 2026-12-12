@@ -65,10 +65,31 @@ def _my_request_time(repo: str, num: int, username: str, token: str, pacer: Quot
     return latest
 
 
-HEALTH_KEYS = ("changes_requested", "ci_failing", "conflicts")
+OTHER_HEALTH_KEYS = ("changes_requested", "conflicts")
 
 
-def _my_pr_health(repo: str, num: int, token: str, pacer: QuotaPacer) -> dict[str, bool]:
+def _ci_failing(response: Any) -> bool | None:
+    """A partial response can prove a failure, but cannot rule one out."""
+    runs = response.get("check_runs") if isinstance(response, dict) else None
+    if not isinstance(runs, list):
+        return None
+    if any(isinstance(r, dict) and r.get("conclusion") in ("failure", "timed_out") for r in runs):
+        return True
+    if response.get("total_count", len(runs)) != len(runs):
+        return None
+    if any(not isinstance(r, dict) or not isinstance(r.get("conclusion"), str) or not r["conclusion"].strip() for r in runs):
+        return None
+    return False
+
+
+def _pr_token(payload: dict[str, Any]) -> str:
+    fingerprint = json.dumps(
+        {k: v for k, v in payload.items() if k != "updated_at"}, sort_keys=True
+    )
+    return hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
+
+
+def _my_pr_health(repo: str, num: int, token: str, pacer: QuotaPacer) -> dict[str, bool | None]:
     base = f"https://api.github.com/repos/{repo}"
     detail = _github_get(f"{base}/pulls/{num}", token, pacer)
     # GitHub computes conflicts on demand and answers "unknown" until it has.
@@ -88,17 +109,17 @@ def _my_pr_health(repo: str, num: int, token: str, pacer: QuotaPacer) -> dict[st
             break
         page += 1
     try:
-        runs = _github_get(
+        checks = _github_get(
             f"{base}/commits/{detail['head']['sha']}/check-runs?per_page=100", token, pacer
-        ).get("check_runs", [])
+        )
     except RuntimeError as exc:
         # Fine-grained tokens often cannot read checks, which says nothing about CI.
         if "HTTP 403" not in str(exc) and "HTTP 404" not in str(exc):
             raise
-        runs = []
+        checks = None
     return {
         "changes_requested": "CHANGES_REQUESTED" in latest.values(),
-        "ci_failing": any(r.get("conclusion") in ("failure", "timed_out") for r in runs),
+        "ci_failing": _ci_failing(checks),
         "conflicts": detail.get("mergeable_state") == "dirty",
     }
 
@@ -321,12 +342,16 @@ def sync_github(
                     except Exception as exc:
                         print(f"       [github] ERROR reading state of {repo_full}#{num}: {exc}")
                         stats["complete"] = False
-                        payload |= {k: (prev or {}).get(k) for k in HEALTH_KEYS}
+                        payload |= {k: (prev or {}).get(k) for k in OTHER_HEALTH_KEYS}
+                        payload["ci_failing"] = None
+                    if payload["ci_failing"] is None:
+                        # Keep the last known result for this PR, not a claim about its current head.
+                        # Availability changes the raw record but must not reopen a manual dismissal.
+                        payload["ci_failing"] = (prev or {}).get("ci_failing")
+                        payload["ci_action_token"] = _pr_token(payload)
+                        payload["ci_unavailable"] = True
 
-                fingerprint = json.dumps(
-                    {k: v for k, v in payload.items() if k != "updated_at"}, sort_keys=True
-                )
-                mod_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:16]
+                mod_hash = _pr_token(payload)
 
                 res = db.upsert_raw_item(
                     source_key=source_key,

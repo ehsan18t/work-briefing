@@ -22,6 +22,10 @@ body {
   color: var(--mantine-color-text);
 }
 
+html[data-wb-restoring] body {
+  display: none;
+}
+
 :where(a, button, input, textarea, select):focus-visible {
   outline: 2px solid var(--wb-accent);
   outline-offset: 3px;
@@ -631,6 +635,12 @@ body {
   align-items: center;
   gap: 8px;
   padding-block: 4px;
+}
+
+@media (min-width: 48em) {
+  .wb-shell[data-work-only] .wb-task-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(130px, 165px) max-content;
+  }
 }
 
 .wb-all-tasks {
@@ -1340,6 +1350,10 @@ body {
     backdrop-filter: blur(12px);
   }
 
+  .wb-shell[data-work-only] .wb-mobile-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .wb-mobile-nav .wb-nav-link {
     flex-direction: column;
     gap: 2px;
@@ -1542,6 +1556,10 @@ body {
 }
 
 @media (max-width: 22em) {
+  .wb-brand > span:last-child {
+    display: none;
+  }
+
   :root {
     --wb-gutter: 11px;
   }

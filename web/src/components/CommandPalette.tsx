@@ -1,5 +1,4 @@
 import { Badge, Button, Divider, Group, Kbd, Modal, Paper, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import { IconBrain, IconChecklist, IconNote, IconPlus, IconSearch, IconUser } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -7,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { type TaskScope, TIER_NAMES } from "../../../shared/types";
 import { api } from "../api";
 import { newOpId } from "../format";
+import { isWorkTask, useScopeMode, useTaskNotice } from "../presentation";
 
 export function CommandPalette({
   opened,
@@ -17,6 +17,8 @@ export function CommandPalette({
   onClose: () => void;
   onOpenContext: (query: string) => void;
 }) {
+  const workOnly = useScopeMode() === "work";
+  const notify = useTaskNotice();
   const [q, setQ] = useState("");
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -33,10 +35,11 @@ export function CommandPalette({
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["context"] });
-      notifications.show({ message: `Added ${task.scope} task ${task.id}` });
+      notify({ message: `Added ${task.scope} task ${task.id}` }, "Work task added.");
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not added", message: err.message }),
+    onError: (err: Error) =>
+      notify({ color: "red", title: "Not added", message: err.message }, "Task could not be added."),
   });
 
   const addNote = useMutation({
@@ -45,41 +48,31 @@ export function CommandPalette({
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["personal-notes"] });
       qc.invalidateQueries({ queryKey: ["context"] });
-      notifications.show({ message: `Created list ${note.id}` });
+      notify({ message: `Created list ${note.id}` }, "List created.");
       onClose();
     },
-    onError: (err: Error) => notifications.show({ color: "red", title: "Not created", message: err.message }),
+    onError: (err: Error) =>
+      notify({ color: "red", title: "Not created", message: err.message }, "List could not be created."),
   });
 
   const query = q.trim();
   const needle = query.toLowerCase();
-  const hidePersonal = (() => {
-    try {
-      const raw = localStorage.getItem("wb-scope-mode");
-      return raw === "work" || raw === '"work"';
-    } catch {
-      return false;
-    }
-  })();
-
   const matches = useMemo(() => {
     const b = brief.data;
     if (!b) return { tasks: [], notes: [] };
-    const allTasks = TIER_NAMES.flatMap((tier) => b.tiers[tier]).filter((t) =>
-      hidePersonal ? t.scope !== "personal" : true,
-    );
+    const allTasks = TIER_NAMES.flatMap((tier) => b.tiers[tier]).filter((t) => !workOnly || isWorkTask(t));
     const tasks = needle
       ? allTasks.filter((t) =>
           `${t.id} ${t.title} ${t.project} ${t.notes} ${t.requester}`.toLowerCase().includes(needle),
         )
       : allTasks.slice(0, 8);
-    const notes = hidePersonal
+    const notes = workOnly
       ? []
       : needle
         ? b.personal_notes.filter((n) => `${n.id} ${n.title} ${n.body}`.toLowerCase().includes(needle))
         : b.personal_notes.slice(0, 5);
     return { tasks: tasks.slice(0, 10), notes: notes.slice(0, 6) };
-  }, [brief.data, needle, hidePersonal]);
+  }, [brief.data, needle, workOnly]);
 
   return (
     <Modal opened={opened} onClose={onClose} withCloseButton={false} size="lg" padding="sm" radius="lg" yOffset="10vh">
@@ -91,7 +84,9 @@ export function CommandPalette({
           px="xs"
           leftSection={<IconSearch size={18} stroke={1.8} />}
           rightSection={<Kbd size="xs">Esc</Kbd>}
-          placeholder="Search tasks, personal lists, or type to add..."
+          placeholder={
+            workOnly ? "Search work tasks or type to add..." : "Search tasks, personal lists, or type to add..."
+          }
           value={q}
           onChange={(e) => setQ(e.currentTarget.value)}
         />
@@ -109,36 +104,40 @@ export function CommandPalette({
             >
               Add work task
             </Button>
-            <Button
-              size="compact-xs"
-              variant="light"
-              color="teal"
-              leftSection={<IconUser size={13} />}
-              loading={addTask.isPending}
-              onClick={() => addTask.mutate({ title: query, scope: "personal" })}
-            >
-              Add personal task
-            </Button>
-            <Button
-              size="compact-xs"
-              variant="default"
-              leftSection={<IconNote size={13} />}
-              loading={addNote.isPending}
-              onClick={() => addNote.mutate(query)}
-            >
-              New personal list
-            </Button>
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              leftSection={<IconBrain size={13} />}
-              onClick={() => {
-                onClose();
-                onOpenContext(query);
-              }}
-            >
-              Search memory & meetings
-            </Button>
+            {!workOnly && (
+              <>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  color="teal"
+                  leftSection={<IconUser size={13} />}
+                  loading={addTask.isPending}
+                  onClick={() => addTask.mutate({ title: query, scope: "personal" })}
+                >
+                  Add personal task
+                </Button>
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  leftSection={<IconNote size={13} />}
+                  loading={addNote.isPending}
+                  onClick={() => addNote.mutate(query)}
+                >
+                  New personal list
+                </Button>
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  leftSection={<IconBrain size={13} />}
+                  onClick={() => {
+                    onClose();
+                    onOpenContext(query);
+                  }}
+                >
+                  Search memory & meetings
+                </Button>
+              </>
+            )}
           </Group>
         )}
 
@@ -246,7 +245,9 @@ export function CommandPalette({
             {!matches.tasks.length && !matches.notes.length && (
               <Text size="sm" c="dimmed" ta="center" py="md">
                 {query
-                  ? "No open matches. Use the quick actions above to create or search memory."
+                  ? workOnly
+                    ? "No matching open work tasks."
+                    : "No open matches. Use the quick actions above to create or search memory."
                   : "No open tasks yet."}
               </Text>
             )}
