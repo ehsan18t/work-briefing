@@ -484,12 +484,14 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
     rows = {t["id"]: t for t in db.get_tasks()}
     backup = db.create_backup(tag="pre-feedback") if changes else None
     now = utc_now_iso()
+    applied = 0
     with db.connect() as conn:
         for action, item_id, value in changes:
             if not item_id.startswith("T-"):
                 if action in ("done", "drop"):
-                    conn.execute("UPDATE notes SET closed_at = ? WHERE id = ?", (now, item_id))
-                    log.append(f"{item_id} closed")
+                    if conn.execute("UPDATE notes SET closed_at = ? WHERE id = ?", (now, item_id)).rowcount:
+                        applied += 1
+                        log.append(f"{item_id} closed")
                 else:
                     log.append(f"{item_id}: notes can only be ticked or deleted, edit ignored.")
                 continue
@@ -498,28 +500,38 @@ def apply_feedback(db: WorkspaceDB) -> list[str]:
                 continue
             if action in ("done", "drop"):
                 status = "completed" if action == "done" else "cancelled"
-                conn.execute(
+                updated = conn.execute(
                     "UPDATE tasks SET status = ?, completed_at = ?, closed_by = 'me', closed_token = ?, "
                     "updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'cancelled')",
                     (status, now, t["facts"].get("token", ""), now, item_id),
                 )
+                # A later page can still contain edits for this just-closed task.
+                t["status"] = status
             elif action == "title":
                 # Ticket and PR titles are live and come from their source.
                 if t["source_id"]:
                     log.append(f"{item_id}: its title comes from the source, edit ignored.")
                     continue
-                conn.execute("UPDATE tasks SET title = ?, user_title = 1, updated_at = ? WHERE id = ?", (value, now, item_id))
+                updated = conn.execute(
+                    "UPDATE tasks SET title = ?, user_title = 1, updated_at = ? "
+                    "WHERE id = ? AND status NOT IN ('completed', 'cancelled')",
+                    (value, now, item_id),
+                )
             elif t["kind"] == "rsvp":
                 log.append(f"{item_id}: an invite's date comes from the calendar, edit ignored.")
                 continue
             else:
                 facts = {**t["facts"], "my_due": True}
-                conn.execute(
-                    "UPDATE tasks SET due_date = ?, due_quote = '', last_activity = ?, facts_json = ?, updated_at = ? WHERE id = ?",
+                updated = conn.execute(
+                    "UPDATE tasks SET due_date = ?, due_quote = '', last_activity = ?, facts_json = ?, updated_at = ? "
+                    "WHERE id = ? AND status NOT IN ('completed', 'cancelled')",
                     (value, now, json.dumps(facts), now, item_id),
                 )
+            if not updated.rowcount:
+                continue
+            applied += 1
             log.append(f"{item_id} {action} {value}".strip() + f": {t['title']}")
         conn.executemany("UPDATE pages SET content_hash = ?, lines_json = ? WHERE path = ?", seen)
-        if backup:
-            db.log_undo_point(conn, "feedback", backup, {"changes": len(changes)})
+        if backup and applied:
+            db.log_undo_point(conn, "feedback", backup, {"changes": applied})
     return log
