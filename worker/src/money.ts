@@ -1364,6 +1364,7 @@ export async function editTransaction(
     revision?: unknown;
   },
   actor = "web",
+  unassignedOnly = false,
 ): Promise<MoneyTransactionView> {
   const existing = await ws.one("SELECT * FROM money_transactions WHERE id = ? AND deleted_at IS NULL", [id]);
   if (!existing) throw new HttpError(404, "not_found", `Transaction ${id} was not found.`);
@@ -1569,7 +1570,7 @@ export async function editTransaction(
   const splitGroupId = existing.split_group_id ? str(existing.split_group_id) : null;
   if (splitGroupId && !existing.iou_id && accountId !== prevAccountId) {
     await transactionEffects(ws, existing);
-    stmts.push(assignSplitShares(id, splitGroupId, accountId, at));
+    stmts.push(assignSplitShares(id, splitGroupId, accountId, at, unassignedOnly));
   }
 
   if (transferScAction.mode === "update") {
@@ -1638,8 +1639,9 @@ export async function editTransaction(
   });
 
   const guard: Stmt = {
-    sql: "EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?)",
-    args: [id, num(existing.revision)],
+    sql: `EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?
+                 ${unassignedOnly ? "AND account_id IS NULL AND EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND archived = 0)" : ""})`,
+    args: [id, num(existing.revision), ...(unassignedOnly ? [accountId] : [])],
   };
   let txResults: Row[][];
   try {
@@ -1654,7 +1656,7 @@ export async function editTransaction(
   return txView(row ?? {}, nameMap);
 }
 
-/** Batch-assigns accounts to previously unassigned transactions in ONE atomic transaction (stays well under Workers subrequest cap). */
+/** Assign unassigned rows in one batch; transfers use their own guarded savings synchronization. */
 export async function assignTransactionAccounts(
   ws: Db,
   settings: Settings,
@@ -1694,7 +1696,8 @@ export async function assignTransactionAccounts(
 
   const errors: { id: string; error: string }[] = [];
   const validUpdates: { id: string; row: Row; accId: string }[] = [];
-  const complexTransfers: { id: string; account: string }[] = [];
+  const complexTransfers: { id: string; account: string; revision: number }[] = [];
+  const queued = new Set<string>();
 
   for (const item of parsed) {
     const existing = rowById.get(item.id);
@@ -1702,40 +1705,29 @@ export async function assignTransactionAccounts(
       errors.push({ id: item.id, error: `Transaction ${item.id} was not found.` });
       continue;
     }
-    const curAccId = existing.account_id ? str(existing.account_id) : null;
-    const acc = resolveAccountFromList(accounts, item.account);
-    let resolvedAccId: string;
-    if (!acc) {
-      const arch = resolveAccountFromList(accounts, item.account, { allowArchived: true });
-      if (arch?.archived && arch.id !== curAccId) {
-        errors.push({ id: item.id, error: `Account '${arch.name}' is archived.` });
-        continue;
-      }
-      if (!arch) {
-        errors.push({ id: item.id, error: `Account '${item.account}' was not found.` });
-        continue;
-      }
-      resolvedAccId = arch.id;
-    } else {
-      resolvedAccId = acc.id;
-    }
-
-    if (str(existing.kind) === "transfer") {
-      // Transfers may require savings-goal contribution sync — route through editTransaction
-      complexTransfers.push(item);
+    if (existing.account_id !== null || queued.has(item.id)) {
+      errors.push({ id: item.id, error: `Transaction ${item.id} is already assigned or repeated.` });
       continue;
     }
-    if (
-      existing.split_group_id &&
-      !existing.iou_id &&
-      resolvedAccId !== curAccId &&
-      !num(existing.certified_split_root)
-    ) {
+    const acc = resolveAccountFromList(accounts, item.account);
+    if (!acc) {
+      const arch = resolveAccountFromList(accounts, item.account, { allowArchived: true });
+      errors.push({
+        id: item.id,
+        error: arch?.archived ? `Account '${arch.name}' is archived.` : `Account '${item.account}' was not found.`,
+      });
+      continue;
+    }
+    if (existing.split_group_id && !existing.iou_id && !num(existing.certified_split_root)) {
       errors.push({ id: item.id, error: unverifiedEffect(item.id).message });
       continue;
     }
-    validUpdates.push({ id: item.id, row: existing, accId: resolvedAccId });
-    rowById.set(item.id, { ...existing, account_id: resolvedAccId });
+    queued.add(item.id);
+    if (str(existing.kind) === "transfer") {
+      complexTransfers.push({ id: item.id, account: acc.id, revision: num(existing.revision) });
+    } else {
+      validUpdates.push({ id: item.id, row: existing, accId: acc.id });
+    }
   }
 
   const updated: MoneyTransactionView[] = [];
@@ -1743,51 +1735,44 @@ export async function assignTransactionAccounts(
   if (validUpdates.length > 0) {
     const at = now();
     const stmts: Stmt[] = [];
-    const updatedIds: string[] = [];
+    const writes = new Map<string, number>();
     for (const u of validUpdates) {
-      updatedIds.push(u.id);
-      stmts.push({
-        sql: "UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
-        args: [u.accId, at, u.id],
-      });
-      const splitGroupId = u.row.split_group_id ? str(u.row.split_group_id) : null;
-      const prevAccId = u.row.account_id ? str(u.row.account_id) : null;
-      if (splitGroupId && !u.row.iou_id && u.accId !== prevAccId) {
-        stmts.push(assignSplitShares(u.id, splitGroupId, u.accId, at));
-      }
-      stmts.push({
-        sql: "INSERT INTO money_audit_log (entity_type, entity_id, actor, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        args: [
+      writes.set(u.id, stmts.length);
+      // Keep the update, conditional audit and optional propagation adjacent:
+      // each changes() reads the previous statement on this same transaction.
+      stmts.push(
+        {
+          sql: `UPDATE money_transactions SET account_id = ?, revision = revision + 1, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL AND account_id IS NULL AND revision = ?
+                  AND EXISTS (SELECT 1 FROM money_accounts WHERE id = ? AND archived = 0)
+                RETURNING *`,
+          args: [u.accId, at, u.id, num(u.row.revision), u.accId],
+        },
+        moneyAuditStatement(
           "transaction",
           u.id,
           actor,
           "edit",
-          `Assigned ${u.id} (${formatMinor(num(u.row.amount_minor), cur)}, ${nameMap.get(u.accId) ?? u.accId})`.slice(
-            0,
-            300,
-          ),
+          `Assigned ${u.id} (${formatMinor(num(u.row.amount_minor), cur)}, ${nameMap.get(u.accId) ?? u.accId})`,
           at,
-        ],
-      });
+          true,
+        ),
+      );
+      if (u.row.split_group_id && !u.row.iou_id) {
+        stmts.push(assignSplitShares(u.id, str(u.row.split_group_id), u.accId, at, true));
+      }
     }
-    const uniqUpdatedIds = [...new Set(updatedIds)];
-    const outPh = uniqUpdatedIds.map(() => "?").join(", ");
-    stmts.push({
-      sql: `SELECT * FROM money_transactions WHERE id IN (${outPh}) AND deleted_at IS NULL`,
-      args: uniqUpdatedIds,
-    });
-    const txRes = await ws.tx(stmts);
-    const freshRows = txRes[txRes.length - 1] ?? [];
-    const freshMap = new Map(freshRows.map((r) => [str(r.id), txView(r, nameMap)]));
-    for (const uid of uniqUpdatedIds) {
-      const view = freshMap.get(uid);
-      if (view) updated.push(view);
+    const results = await ws.tx(stmts);
+    for (const [id, index] of writes) {
+      const row = results[index]?.[0];
+      if (row) updated.push(txView(row, nameMap));
+      else errors.push({ id, error: `Transaction ${id} or account changed. Reload and retry.` });
     }
   }
 
   for (const t of complexTransfers) {
     try {
-      const tx = await editTransaction(ws, settings, t.id, { account: t.account }, actor);
+      const tx = await editTransaction(ws, settings, t.id, { account: t.account, revision: t.revision }, actor, true);
       updated.push(tx);
     } catch (err) {
       errors.push({ id: t.id, error: err instanceof Error ? err.message : "Failed to assign account." });
