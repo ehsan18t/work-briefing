@@ -456,6 +456,19 @@ function offsetOf(cursor: string | undefined): number {
   return n;
 }
 
+/** A swap can erase every matching trigram only if fewer than three letters
+ * remain on each side. Add those variants to fuzzy retrieval, never strict FTS. */
+function fuzzyTerms(word: string): string[] {
+  const terms = trigrams(word);
+  const letters = Array.from(word);
+  if (letters.length < 4 || letters.length > 6) return terms;
+  for (let i = letters.length - 4; i <= 2; i++) {
+    if (letters[i] === letters[i + 1]) continue;
+    terms.push([...letters.slice(0, i), letters[i + 1], letters[i], ...letters.slice(i + 2)].join(""));
+  }
+  return terms;
+}
+
 /** Rank one stable window. Subtract strict hits from the gram stream in FTS, not just
  * from the current batch: the same task can have very different ranks in the two. */
 async function candidates(ws: Db, q: Query, opts: SearchOpts, batch: number) {
@@ -472,7 +485,7 @@ async function candidates(ws: Db, q: Query, opts: SearchOpts, batch: number) {
     const fts = `SELECT ${cols} FROM task_search s JOIN tasks t ON t.rowid = s.rowid
       WHERE task_search MATCH ?${filter} ORDER BY bm25(task_search, 10, 5, 1, 3)${tail}`;
     const strict = long.map((w) => `"${w}"`).join(" AND ");
-    const grams = [...new Set(long.flatMap(trigrams))].map((g) => `"${g}"`).join(" OR ");
+    const grams = [...new Set(long.flatMap(fuzzyTerms))].map((g) => `"${g}"`).join(" OR ");
     stmts.push({ sql: fts, args: [strict, ...params] }, { sql: fts, args: [`(${grams}) NOT (${strict})`, ...params] });
   } else if (q.words.length) {
     // Words under three letters are below the trigram index; match them as title or project prefixes.
