@@ -71,6 +71,7 @@
   gap: var(--mantine-spacing-xs);
   color: var(--wb-text);
   min-block-size: var(--wb-target);
+  min-inline-size: var(--wb-target);
   text-align: start;
   font-weight: 600;
   overflow-wrap: anywhere;
