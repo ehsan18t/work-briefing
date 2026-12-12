@@ -1921,7 +1921,8 @@ export async function deleteTransaction(
       sql: `UPDATE money_planned_expenses
               SET paid_minor = MAX(0, paid_minor - ?),
                   actual_minor = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN NULL ELSE MAX(0, paid_minor - ?) END,
-                  status = CASE WHEN MAX(0, paid_minor - ?) = 0 THEN 'planned' ELSE 'partial' END,
+                  status = CASE WHEN status = 'cancelled' THEN 'cancelled'
+                                WHEN MAX(0, paid_minor - ?) = 0 THEN 'planned' ELSE 'partial' END,
                   revision = revision + 1, updated_at = ?
               WHERE id = ?`,
       args: [txAmt, txAmt, txAmt, txAmt, at, peId],

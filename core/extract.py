@@ -976,7 +976,7 @@ def apply(
             if t["source_id"] or t["status"] not in CLOSED_STATUSES:
                 continue
             conn.execute(
-                "UPDATE tasks SET status = 'open', completed_at = NULL, closed_by = '' WHERE id = ?",
+                "UPDATE tasks SET status = 'open', outcome = '', completed_at = NULL, closed_by = '' WHERE id = ?",
                 (entry["id"],),
             )
             report.reopened.append(f"{entry['id']} {t['title']}")
