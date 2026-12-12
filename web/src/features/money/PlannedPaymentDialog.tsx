@@ -1,0 +1,80 @@
+import { Alert, Checkbox, NumberInput, Select, Stack, Text } from "@mantine/core";
+import { MoneyActions } from "../../components/money/MoneyActions";
+import { accountOptions } from "../../components/money/moneyOptions";
+import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
+import { usePlannedPayment } from "./hooks/usePlannedPayment";
+import type { PaymentProps } from "./types/money";
+
+export function PlannedPaymentDialog(props: PaymentProps) {
+  const { item: payPlannedItem, data: d } = props;
+  const cur = d.currency;
+  const accSelectData = accountOptions(d.accounts);
+  const {
+    payPlannedAmt,
+    setPayPlannedAmt,
+    payPlannedAcc,
+    setPayPlannedAcc,
+    payPlannedPartial,
+    setPayPlannedPartial,
+    posting,
+    submit,
+  } = usePlannedPayment(props);
+  const locked = posting.locked || payPlannedItem.remaining_minor === 0;
+  return (
+    <ResponsiveDialog
+      opened
+      onClose={posting.close}
+      closeButtonProps={{ disabled: posting.pending }}
+      title={`Mark "${payPlannedItem.title}" paid`}
+      size="sm"
+    >
+      <Stack gap="sm">
+        {posting.uncertain && (
+          <Alert color="warning">
+            The payment may have been recorded. Retry here with the same details, or check the plan before starting
+            another payment.
+          </Alert>
+        )}
+        {payPlannedItem.remaining_minor === 0 && (
+          <Text size="sm">This plan is already covered. Finalize it without posting another payment.</Text>
+        )}
+        <NumberInput
+          label={`Actual amount paid (${cur})`}
+          placeholder="Enter amount"
+          min={1}
+          disabled={locked}
+          value={payPlannedAmt}
+          onChange={setPayPlannedAmt}
+        />
+        <Select
+          label="Paid from account (optional)"
+          clearable
+          data={accSelectData}
+          disabled={locked}
+          value={payPlannedAcc}
+          onChange={setPayPlannedAcc}
+        />
+        <Checkbox
+          label="Partial payment (keep remaining open)"
+          disabled={locked}
+          checked={payPlannedPartial}
+          onChange={(e) => setPayPlannedPartial(e.currentTarget.checked)}
+        />
+        <MoneyActions
+          onClose={posting.close}
+          pending={posting.pending}
+          submit={submit}
+          disabled={payPlannedPartial && !(Number(payPlannedAmt) > 0)}
+          label={
+            posting.uncertain
+              ? "Retry payment"
+              : payPlannedItem.remaining_minor === 0
+                ? "Finalize without payment"
+                : "Mark paid"
+          }
+          cancelLabel={posting.uncertain ? "Close and check ledger" : "Cancel"}
+        />
+      </Stack>
+    </ResponsiveDialog>
+  );
+}

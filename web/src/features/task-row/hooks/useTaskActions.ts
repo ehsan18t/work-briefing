@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { TaskPatch, TaskView } from "../../../../../shared/types";
 import { ApiError, api } from "../../../api";
+import { useTaskNotice } from "../../../app/hooks/presentation";
 import { day } from "../../../format";
-import { useTaskNotice } from "../../../presentation";
 
 /** Edits and status changes, with conflicts shown instead of silently lost. */
 export function useTaskActions() {

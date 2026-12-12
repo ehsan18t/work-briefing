@@ -1,4 +1,4 @@
-import { ScopeContext, useScopePreference } from "../presentation";
+import { ScopeContext, useScopePreference } from "./hooks/presentation";
 import { WorkspaceSession } from "./WorkspaceSession";
 
 export function App() {

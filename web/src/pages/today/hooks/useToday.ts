@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { api } from "../../../api";
+import { useScopeMode } from "../../../app/hooks/presentation";
 import { useLatestRun } from "../../../features/refresh/hooks/useLatestRun";
-import { useScopeMode } from "../../../presentation";
 import { visibleTasks } from "../utils/tasks";
 
 export function useToday() {

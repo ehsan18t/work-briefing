@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { TaskDetail, TaskPatch, TaskView } from "../../../../../shared/types";
 import { ApiError, api } from "../../../api";
-import { isWorkTask, useScopeMode, useTaskNotice } from "../../../presentation";
+import { isWorkTask, useScopeMode, useTaskNotice } from "../../../app/hooks/presentation";
 
 function isConflictTask(value: unknown): value is TaskView {
   return (

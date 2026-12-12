@@ -19,7 +19,7 @@ import {
   IconTag,
 } from "@tabler/icons-react";
 import { SearchInput } from "../../primitives/SearchInput";
-import { dialogStyles } from "../dialogs/dialogStyles";
+import { sheetStyles } from "../dialogs/dialogStyles";
 import styles from "./Collection.module.css";
 import { useCollection } from "./hooks/useCollection";
 import { useSelection } from "./hooks/useSelection";
@@ -84,7 +84,7 @@ export function Collection(props: CollectionProps) {
         onExitTransitionEnd={list.focusSearch}
         title="Filter and sort"
         position="bottom"
-        classNames={{ ...dialogStyles, content: `${dialogStyles.content} tw:h-auto` }}
+        classNames={sheetStyles}
         closeButtonProps={{ "aria-label": "Close filters" }}
       >
         <Stack>

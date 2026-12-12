@@ -1,79 +1,77 @@
 import {
+  ActionIcon,
   Alert,
   Anchor,
   Badge,
   Button,
-  Code,
   Group,
   Loader,
   Paper,
-  ScrollArea,
   Stack,
   Text,
-  Title,
+  Tooltip,
+  useMatches,
 } from "@mantine/core";
-import { IconArrowLeft, IconExternalLink } from "@tabler/icons-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getRouteApi, Link } from "@tanstack/react-router";
-import { ACTIVE_RUN, api } from "../api";
-import { PageHeader, StatTile } from "../components/ui";
+import { IconArrowLeft, IconBrandGithub, IconExternalLink } from "@tabler/icons-react";
+import { Link } from "@tanstack/react-router";
 import { LoadError } from "../design-system/composites/layout/LoadError";
+import { PageHeader } from "../design-system/composites/layout/PageHeader";
+import { SummaryList } from "../design-system/composites/layout/SummaryList";
 import { CancelRunButton } from "../features/refresh/CancelRunButton";
-import { RUN_COLOR, RUN_LABEL, SOURCE_LABEL, SOURCE_STATE, when } from "../format";
-
-const route = getRouteApi("/runs/$runId");
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/;
+import { useRun } from "../features/refresh/hooks/useRun";
+import { RunLog } from "../features/refresh/RunLog";
+import { RunSources } from "../features/refresh/RunSources";
+import { RUN_COLOR, RUN_LABEL, when } from "../format";
 
 const COUNT_LABEL: Record<string, string> = {
   backfill_days: "Backfill days",
   written: "Rows saved",
-  kept_remote: "Edits kept from the website",
+  kept_remote: "Website edits kept",
   pending_ai: "Items waiting for the AI",
   pending_transcripts: "Transcripts waiting",
 };
 
-/** One refresh: what each source did, and the private log of stages and problems. */
-export function RunPage() {
-  const { runId } = route.useParams();
-  const qc = useQueryClient();
-  const tz =
-    qc.getQueryData<{ timezone?: string }>(["brief"])?.timezone ??
-    qc.getQueryData<{ timezone?: string }>(["me"])?.timezone;
-  const q = useQuery({
-    queryKey: ["run", runId],
-    queryFn: () => api.run(runId),
-    refetchInterval: (query) => (ACTIVE_RUN.includes(query.state.data?.run.state ?? "") ? 4000 : false),
-  });
-  const run = q.data?.run;
-  const active = run ? ACTIVE_RUN.includes(run.state) : false;
-
+export function Run() {
+  const { run, tz, active, loading, error, retry } = useRun();
+  const compact = useMatches({ base: true, sm: false });
   return (
-    <div className="wb-page wb-inner-page">
+    <div className="wb-page wb-inner-page tw:wrap-anywhere tw:mx-auto">
       <Anchor
         className="wb-inline-link"
-        renderRoot={(props) => <Link {...props} to="/settings" search={{ tab: "connections" }} />}
+        renderRoot={(props) => <Link {...props} to="/settings" search={{ tab: "connections" }} hash="runs" />}
       >
         <Group gap={4}>
           <IconArrowLeft size={14} stroke={2} /> All runs
         </Group>
       </Anchor>
-      {q.isPending && (
+      {loading && (
         <div className="wb-loading" role="status">
           <Loader size="sm" /> Loading refresh…
         </div>
       )}
-      {q.error && (
-        <LoadError title="Refresh details unavailable" message={q.error.message} onRetry={() => q.refetch()} />
-      )}
+      {error && <LoadError title="Refresh details unavailable" message={error.message} onRetry={retry} />}
       {run && (
         <>
           <Stack gap={0}>
             <PageHeader
               title={`Refresh · ${when(run.created_at, tz)}`}
               action={
-                run.log_url && (
+                run.log_url &&
+                (compact ? (
+                  <Tooltip label="GitHub Actions run">
+                    <ActionIcon
+                      component="a"
+                      variant="subtle"
+                      aria-label="GitHub Actions run"
+                      href={run.log_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <IconBrandGithub size={20} aria-hidden />
+                    </ActionIcon>
+                  </Tooltip>
+                ) : (
                   <Button
-                    size="sm"
                     variant="default"
                     component="a"
                     href={run.log_url}
@@ -83,10 +81,10 @@ export function RunPage() {
                   >
                     GitHub Actions run
                   </Button>
-                )
+                ))
               }
             />
-            <Group gap="xs" wrap="wrap" mt={6}>
+            <Group gap="xs" wrap="wrap" mt={6} role="status">
               <Badge color={RUN_COLOR[run.state] ?? "neutral"} variant="light">
                 {RUN_LABEL[run.state] ?? run.state}
               </Badge>
@@ -95,7 +93,7 @@ export function RunPage() {
                 {run.debug ? " · debug" : ""}
                 {run.backfill_days ? ` · ${run.backfill_days}-day backfill` : ""}
                 {active && run.stage ? ` · now: ${run.stage}` : ""}
-                {run.finished_at ? ` · finished ${when(run.finished_at, tz)}` : ""}
+                {run.finished_at ? ` · Ended ${when(run.finished_at, tz)}` : ""}
               </Text>
               {active && <CancelRunButton id={run.id} />}
             </Group>
@@ -108,66 +106,18 @@ export function RunPage() {
           )}
 
           {Object.keys(run.counts).length > 0 && (
-            <Group gap="sm" wrap="wrap">
-              {Object.entries(run.counts).map(([k, v]) => (
-                <StatTile key={k} label={COUNT_LABEL[k] ?? k} value={v} />
-              ))}
-            </Group>
-          )}
-
-          {Object.keys(run.sources).length > 0 && (
-            <Paper component="section" className="wb-card wb-settings-section">
-              <Title order={2} size="h3" mb="sm">
-                Sources
-              </Title>
-              <dl className="wb-run-sources">
-                {Object.entries(run.sources).map(([name, s]) => (
-                  <div className="wb-run-source" key={name}>
-                    <Text component="dt" size="sm" fw={600}>
-                      {SOURCE_LABEL[name] ?? name}
-                    </Text>
-                    <dd>
-                      <Badge size="sm" color={SOURCE_STATE[s.state]?.color ?? "danger"} variant="light">
-                        {SOURCE_STATE[s.state]?.label ?? s.state}
-                      </Badge>
-                    </dd>
-                    <Text
-                      component="dd"
-                      size="sm"
-                      className="wb-tabular wb-wrap wb-run-source-detail"
-                      {...(s.state === "ok" ? { c: "dimmed" } : {})}
-                    >
-                      {ISO_TIME.test(s.detail) ? `Read up to ${when(s.detail, tz)}` : s.detail}
-                    </Text>
-                  </div>
-                ))}
-              </dl>
+            <Paper className="wb-card" px="md" py="sm">
+              <SummaryList
+                items={Object.entries(run.counts).map(([k, v]) => ({
+                  label: COUNT_LABEL[k] ?? k,
+                  value: v.toLocaleString(),
+                }))}
+              />
             </Paper>
           )}
 
-          <Paper component="section" className="wb-card wb-settings-section">
-            <Group justify="space-between" mb="sm" wrap="wrap" gap="xs">
-              <Title order={2} size="h3">
-                Log
-              </Title>
-              <Text size="xs" c="dimmed">
-                Stages and problems only, stored in your database. Times are UTC.
-              </Text>
-            </Group>
-            {run.log ? (
-              <ScrollArea.Autosize mah={520}>
-                <Code block style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "0.8rem" }}>
-                  {run.log}
-                </Code>
-              </ScrollArea.Autosize>
-            ) : (
-              <Text size="sm" c="dimmed">
-                {active
-                  ? "The log appears once the job starts; it updates about once a minute."
-                  : "No log for this run. Runs before the log was added, and older than the newest 20, have none."}
-              </Text>
-            )}
-          </Paper>
+          <RunSources sources={run.sources} tz={tz} />
+          <RunLog log={run.log} active={active} />
         </>
       )}
     </div>

@@ -5,7 +5,7 @@ import { ApiError } from "../api";
 import { CommandPalette } from "../components/CommandPalette";
 import { ContextDrawer } from "../components/ContextDrawer";
 import { TaskDrawer } from "../components/TaskDrawer";
-import { scopeWasSaved, workNotices } from "../presentation";
+import { scopeWasSaved, workNotices } from "./hooks/presentation";
 import { useShell } from "./hooks/useShell";
 import { Navigation } from "./Navigation";
 import styles from "./Shell.module.css";

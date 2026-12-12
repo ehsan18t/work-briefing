@@ -1,0 +1,53 @@
+import { notifications } from "@mantine/notifications";
+import { useState } from "react";
+import { api } from "../../../api";
+import { useMoneyPosting } from "../../../components/money/hooks/useMoneyPosting";
+import { maskMoneyText } from "../../../components/money/MoneyModals";
+import type { PaymentProps } from "../types/money";
+import { useMoneyFeedback } from "./useMoneyFeedback";
+
+export function usePlannedPayment({ data, hidden, item, onClose }: PaymentProps) {
+  const { invalidate, errText } = useMoneyFeedback(data.currency, hidden);
+
+  const [payPlannedAmt, setPayPlannedAmt] = useState<number | string>(
+    hidden || !item.remaining_minor ? "" : item.remaining_minor / 100,
+  );
+  const [payPlannedAcc, setPayPlannedAcc] = useState(item.account_id);
+  const [payPlannedPartial, setPayPlannedPartial] = useState(false);
+  const posting = useMoneyPosting({
+    post: async (body) => {
+      const receipt = await api.moneyPayPlanned(item.id, body);
+      if (receipt?.planned?.id !== item.id) throw new Error("The server did not return a payment receipt.");
+      return receipt;
+    },
+    invalidate,
+    onClose,
+    onReceipt: (res) => {
+      notifications.show({
+        color: "success",
+        message: res.message
+          ? maskMoneyText(res.message, data.currency, hidden)
+          : `Updated "${res.planned.title}" (${res.planned.status}).`,
+      });
+    },
+    onError: (e) => {
+      notifications.show({ color: "danger", title: "Payment not confirmed", message: errText(e) });
+    },
+  });
+  const submit = () =>
+    posting.submit({
+      ...(payPlannedAmt !== "" ? { amount: Number(payPlannedAmt) } : {}),
+      account_id: payPlannedAcc ?? "",
+      partial: payPlannedPartial,
+    });
+  return {
+    payPlannedAmt,
+    setPayPlannedAmt,
+    payPlannedAcc,
+    setPayPlannedAcc,
+    payPlannedPartial,
+    setPayPlannedPartial,
+    posting,
+    submit,
+  };
+}

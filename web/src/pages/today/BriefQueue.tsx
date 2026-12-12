@@ -1,9 +1,9 @@
 import { Menu, Stack, Title, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { IconChevronDown } from "@tabler/icons-react";
 import { type Brief, type TaskView, TIER_NAMES } from "../../../../shared/types";
-import { PersonalNotesSection } from "../../components/PersonalNotes";
+import { EmptyState } from "../../components/EmptyState";
+import { PersonalNotesSection } from "../../components/PersonalNotesSection";
 import { RemindersSection } from "../../components/RemindersSection";
-import { EmptyState } from "../../components/ui";
 import { TIER_LABEL } from "./constants/labels";
 import { Filters } from "./Filters";
 import { Focus } from "./Focus";

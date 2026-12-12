@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { api, bindAccount } from "../../api";
-import { setScopeMode, useScopeMode } from "../../presentation";
+import { setScopeMode, useScopeMode } from "./presentation";
 
 function isWorkRoute(path?: string) {
   return path === "/" || path === "/tasks" || path === "/tasks/";

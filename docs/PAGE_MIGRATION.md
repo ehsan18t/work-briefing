@@ -1,8 +1,10 @@
 # Ledger page rollout
 
-**Proposal for review · 12 December 2026**
+**Implementation review · 12 December 2026**
 
-Start with the app shell and one complete workflow on Today. Review that experience on a phone and a desktop before parallelizing the remaining pages. The [Ledger guide](design-system.md) covers the foundation. This plan covers the production app.
+The app shell and all five routes use the [Ledger foundation](design-system.md). Settings uses a section index on phones and a side rail on desktop. Money keeps its summary cards on Overview. Task search, personal lists, reminders, refresh details and financial dialogs have separate views and hooks. The architecture check runs across the entire frontend.
+
+Local review covered cross-tab Work only changes, draft retention, a Settings save conflict and a lost transaction response followed by a retry. Financial records and the refresh log used disposable data. Before release, verify the provider sign-in and return flow, live refresh cancellation, and end-to-end writes against a disposable workspace. Check the mobile keyboard and safe areas on physical devices.
 
 ## First review — Today → Focus
 

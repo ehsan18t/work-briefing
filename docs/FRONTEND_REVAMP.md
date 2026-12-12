@@ -1,6 +1,6 @@
 # Work Briefing frontend redesign
 
-**Status — planning, 12 December 2026.** This document defines the direction and the proposed implementation sequence. Implementation starts separately. Earlier experiments in the working tree are candidates for review. They do not establish the new visual design.
+**Status — implementation review, 12 December 2026.** This document records the original design direction. See the [page rollout](PAGE_MIGRATION.md) for implementation status and [UI checks](ui-checks.md) for the current guardrails.
 
 ## What success looks like
 

@@ -1,6 +1,6 @@
 import { Stack, UnstyledButton } from "@mantine/core";
 import { IconArrowRight, IconGitPullRequest } from "@tabler/icons-react";
-import { EmptyState } from "../../components/ui";
+import { EmptyState } from "../../components/EmptyState";
 import { TaskGroups } from "./TaskGroups";
 import { TaskSection } from "./TaskSection";
 import type { BriefFilters, TaskBuckets } from "./types/brief";

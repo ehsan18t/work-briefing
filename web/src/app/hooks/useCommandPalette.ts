@@ -5,8 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import { type TaskScope, TIER_NAMES } from "../../../../shared/types";
 import { api } from "../../api";
 import { newOpId } from "../../format";
-import { isWorkTask, useScopeMode, useTaskNotice } from "../../presentation";
 import type { PaletteProps } from "../types/palette";
+import { isWorkTask, useScopeMode, useTaskNotice } from "./presentation";
 
 export function useCommandPalette({ opened, onClose, onOpenContext }: PaletteProps) {
   const workOnly = useScopeMode() === "work";

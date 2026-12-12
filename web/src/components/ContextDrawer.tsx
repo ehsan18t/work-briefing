@@ -16,7 +16,8 @@ import { parseChecklist } from "../../../shared/checklist";
 import { useContextSearch } from "../app/hooks/useContextSearch";
 import { LoadError } from "../design-system/composites/layout/LoadError";
 import { day, meetingTime, PRIORITY_META } from "../format";
-import { EmptyState, SectionHeader } from "./ui";
+import { EmptyState } from "./EmptyState";
+import { SectionHeader } from "./SectionHeader";
 
 export function ContextDrawer({
   query,
@@ -126,7 +127,6 @@ export function ContextDrawer({
                         </Text>
                       </Stack>
                       <Button
-                        size="compact-xs"
                         variant="subtle"
                         component="a"
                         href={m.link}
@@ -189,7 +189,6 @@ export function ContextDrawer({
                     </Stack>
                     {(m.meet_link || m.link) && (
                       <Button
-                        size="compact-xs"
                         variant="subtle"
                         component="a"
                         href={m.meet_link || m.link}

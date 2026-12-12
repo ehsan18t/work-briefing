@@ -1,4 +1,4 @@
-import { Button, Modal } from "@mantine/core";
+import { ActionIcon, Button, Modal, useMatches } from "@mantine/core";
 import { IconPlus } from "@tabler/icons-react";
 import { useNewTask } from "../features/task-editor/hooks/useNewTask";
 import styles from "../features/task-editor/TaskEditor.module.css";
@@ -6,12 +6,18 @@ import { TaskFields } from "../features/task-editor/TaskFields";
 
 export function NewTask() {
   const { opened, start, close, form, submit, pending, fullScreen } = useNewTask();
+  const compact = useMatches({ base: true, md: false });
   return (
     <>
-      <Button className={styles.trigger} aria-label="New task" onClick={start}>
-        <IconPlus size={20} aria-hidden="true" />
-        <span className={styles.triggerLabel}>New task</span>
-      </Button>
+      {compact ? (
+        <ActionIcon variant="filled" aria-label="New task" onClick={start}>
+          <IconPlus size={20} aria-hidden />
+        </ActionIcon>
+      ) : (
+        <Button fullWidth leftSection={<IconPlus aria-hidden />} onClick={start}>
+          New task
+        </Button>
+      )}
       <Modal.Root
         opened={opened}
         onClose={close}

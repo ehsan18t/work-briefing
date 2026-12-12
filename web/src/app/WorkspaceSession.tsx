@@ -7,7 +7,7 @@ export function WorkspaceSession() {
   const queryClient = useWorkspaceClient();
   return (
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} context={{ queryClient }} />
+      <RouterProvider router={router} />
     </QueryClientProvider>
   );
 }

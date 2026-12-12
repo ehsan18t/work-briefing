@@ -68,12 +68,11 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
   }
   const res = await fetch(path, init);
   const text = await res.text();
-  const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  if (!res.ok) {
-    if (res.status === 409 && body.error === "account_changed") window.location.reload();
-    throw new ApiError(res.status, String(body.error ?? "error"), String(body.message ?? `HTTP ${res.status}`), body);
-  }
-  return body as T;
+  if (res.ok) return JSON.parse(text || "{}");
+
+  const body: Record<string, unknown> = text ? JSON.parse(text) : {};
+  if (res.status === 409 && body.error === "account_changed") window.location.reload();
+  throw new ApiError(res.status, String(body.error ?? "error"), String(body.message ?? `HTTP ${res.status}`), body);
 }
 
 export const api = {

@@ -7,11 +7,9 @@ from the repository root. No additional formatter or linter is needed.
 - `npm run check` runs Biome and the UI architecture check. Lefthook checks the exported Git index,
   not unstaged edits. CI runs both checks as well as both TypeScript modes, the production Vite
   build and the existing Worker and Python suites.
-- `npm run check:ui -- --inventory` also prints the existing frontend’s migration work by file and
-  line. At the foundation baseline, 23 pre-existing files had findings. Recheck before migrating
-  a feature; move its files into enforcement as part of that change. No existing Biome or strict
-  TypeScript rules are disabled for the old UI.
-- `scripts/check-ui.mjs` uses Vite’s TypeScript/JSX parser. The new trees under `web/src/` have this
+- `npm run check:ui` checks every TypeScript, TSX and CSS file under `web/src/`.
+  Diagnostics include file and line. New features are covered automatically.
+- `scripts/check-ui.mjs` uses Vite’s TypeScript/JSX parser. The design system follows this
   import direction: playground → composites or public design-system entry → primitives → foundation.
   Same-layer imports are fine without cycles. Keep application and domain imports out of these
   trees. Production modules must not import the playground. Keep examples out of `web/public/`
@@ -19,8 +17,9 @@ from the repository root. No additional formatter or linter is needed.
 - Palette checks cover all of `web/src`, including older pages. They flag literal colors,
   direct Mantine color variables, stock color props and common Tailwind shade utilities.
   Review dynamic color choices and library defaults in both themes.
-- The component, state, type and cycle checks cover the app shell, features,
-  Today and migrated shared components. Add each remaining route as it moves over.
+- Keep React state, effects, forms, query and mutation logic in feature hooks. Use the shared
+  `SearchInput` for text filters, `SearchSelect` for searchable choices and `ConfirmDialog`
+  for confirmations. Check cancellation and focus return on desktop and phone.
 - Use a single PascalCase component named after its TSX file, with no nested components.
   `playground/main.tsx` only boots the preview. Keep hooks and state in `hooks/`, types in `types/`,
   and network calls out of views. Use color tokens, CSS Modules and the public Mantine styles API.

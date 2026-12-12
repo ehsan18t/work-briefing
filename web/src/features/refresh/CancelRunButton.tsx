@@ -5,7 +5,6 @@ export function CancelRunButton({ id }: { id: string }) {
   const cancel = useCancelRun(id);
   return (
     <Button
-      size="compact-xs"
       variant="subtle"
       color="danger"
       leftSection={<IconPlayerStop size={13} stroke={1.9} />}

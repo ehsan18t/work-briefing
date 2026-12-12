@@ -1,0 +1,69 @@
+import { Alert, NumberInput, SegmentedControl, Select, Stack, TextInput } from "@mantine/core";
+import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
+import { useContributeGoal } from "./hooks/useContributeGoal";
+import { MoneyActions } from "./MoneyActions";
+import type { ContributeGoalModalProps } from "./types/MoneyForms";
+
+export function ContributeGoalModal(props: ContributeGoalModalProps) {
+  const { goal, currency } = props;
+  const { form, kind, amount, uncertain, liquidOptions, savingsOptions, pending, locked, close, submit } =
+    useContributeGoal(props);
+  return (
+    <ResponsiveDialog
+      opened={Boolean(goal)}
+      onClose={close}
+      closeButtonProps={{ disabled: pending }}
+      title={`Contribute to ${goal?.name ?? "Goal"}`}
+      size="md"
+    >
+      <Stack gap="sm">
+        {uncertain && (
+          <Alert color="warning">
+            This contribution may already be recorded. Retry here with the same details, or close and check the goal
+            before contributing again.
+          </Alert>
+        )}
+        <SegmentedControl
+          fullWidth
+          {...form.getInputProps("kind")}
+          disabled={locked}
+          data={[
+            { value: "earmark", label: "Earmark" },
+            { value: "transfer", label: "Transfer to savings" },
+          ]}
+        />
+        <NumberInput
+          label={`Amount (${currency})`}
+          min={1}
+          {...form.getInputProps("amount")}
+          disabled={locked}
+          required
+        />
+        <Select
+          label={kind === "transfer" ? "From liquid account" : "Held in account (optional)"}
+          clearable
+          data={liquidOptions}
+          {...form.getInputProps("account")}
+          disabled={locked}
+        />
+        {kind === "transfer" && (
+          <Select
+            label="Destination savings/DPS account"
+            data={savingsOptions}
+            {...form.getInputProps("toAccount")}
+            disabled={locked}
+          />
+        )}
+        <TextInput label="Note (optional)" {...form.getInputProps("note")} disabled={locked} />
+        <MoneyActions
+          onClose={close}
+          submit={submit}
+          pending={pending}
+          disabled={!(Number(amount) > 0)}
+          cancelLabel={uncertain ? "Close and check goal" : "Cancel"}
+          label={uncertain ? "Retry contribution" : "Save contribution"}
+        />
+      </Stack>
+    </ResponsiveDialog>
+  );
+}

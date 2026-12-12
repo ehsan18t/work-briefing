@@ -32,6 +32,7 @@ export function useLatestRun(enabled = true) {
       notifications.show({ color: "danger", title: "Refresh not started", message: err.message }),
   });
   return {
+    runs,
     latest,
     refresh,
     active: ACTIVE_RUN.includes(latest?.state ?? ""),

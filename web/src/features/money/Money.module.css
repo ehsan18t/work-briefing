@@ -1,0 +1,122 @@
+.page {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+  margin-bottom: var(--mantine-spacing-sm);
+}
+.transactions {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+.entry {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "details amount" "date undo" "category undo" "account account";
+  gap: 4px 8px;
+  border-top: 1px solid var(--wb-rule);
+  padding-block: var(--mantine-spacing-sm);
+}
+.entry > * {
+  min-width: 0;
+}
+.details {
+  grid-area: details;
+}
+.transactionTitle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+.transactionTitle > svg {
+  align-self: start;
+  margin-top: 0.2rem;
+}
+.date {
+  grid-area: date;
+}
+.account {
+  grid-area: account;
+}
+.category {
+  grid-area: category;
+}
+.amount {
+  grid-area: amount;
+  text-align: right;
+}
+.undo {
+  grid-area: undo;
+  justify-self: end;
+}
+.item {
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--wb-rule);
+  border-radius: var(--mantine-radius-sm);
+  container-type: inline-size;
+}
+.accountRow {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--mantine-spacing-xs);
+}
+@container (width < 22rem) {
+  .accountRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+  .accountActions {
+    grid-area: 1 / 2 / 3;
+  }
+}
+@media (width < 48em) {
+  .item {
+    border-width: 1px 0 0;
+    border-radius: 0;
+    padding: var(--mantine-spacing-sm) 0 0;
+  }
+  .transactions {
+    margin-top: var(--mantine-spacing-sm);
+  }
+  .toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--mantine-spacing-sm);
+    margin-bottom: 0;
+  }
+  .toolbar > header {
+    grid-column: 1 / -1;
+  }
+}
+@container (min-width: 52rem) {
+  .entry {
+    grid-template-columns: 6rem minmax(0, 2fr) minmax(9rem, 1fr) minmax(5rem, 1fr) minmax(6rem, 1fr) auto;
+    grid-template-areas: "date details account category amount undo";
+  }
+}
+
+.budgetFields {
+  display: grid;
+  align-items: end;
+  gap: var(--mantine-spacing-sm);
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: var(--mantine-spacing-sm);
+}
+.budgetFields > * {
+  min-width: 0;
+}
+@container (width >= 19rem) {
+  .budgetFields {
+    grid-template-columns: minmax(11rem, 1fr) minmax(0, 1fr);
+  }
+}

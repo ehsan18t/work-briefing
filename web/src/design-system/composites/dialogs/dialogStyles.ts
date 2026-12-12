@@ -4,3 +4,8 @@ export const dialogStyles = {
   title: "tw:min-w-0 tw:self-center tw:wrap-anywhere tw:text-xl tw:leading-normal tw:font-heading tw:tracking-tight",
   body: "tw:px-gutter tw:pb-bottom tw:wrap-anywhere",
 };
+
+export const sheetStyles = {
+  ...dialogStyles,
+  content: `${dialogStyles.content} tw:h-auto tw:rounded-t-xl`,
+};

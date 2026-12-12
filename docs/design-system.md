@@ -47,9 +47,16 @@ than permanent outlines. Use icons to distinguish the project, team and reminder
 Use 22 px page titles, 18 px section headings, 14/20 body text,
 13/18 desktop inputs and labels, and 12/17 secondary metadata. Use tabular numerals for aligned figures
 and 16–18 px line icons with accessible action labels. The spacing scale is 6/10/16/20/28 px.
-Standard desktop controls share a 36 px height and 8 px corner radius through
-`--wb-target` and `--mantine-radius-default`. On narrow screens and coarse pointers, keep
-44 px targets and 16 px editable text. These sizes assume the default browser font size.
+Use `--wb-target` for hit areas (36 px desktop, 44 px on narrow screens and coarse pointers).
+Single-line inputs, menu rows, dropdown options and square icon actions share a visible height. At widths
+from 375 to 767 px, use 38 px controls with 14 px input text. Elsewhere, use 36 px controls
+with 13 px input text. Text buttons are 30 px tall below 375 px and 32 px otherwise.
+Transparent borders keep the full button and input targets clickable. Adjacent menu and dropdown
+rows use their visible height as the target and grow for wrapped text. Single-line buttons share label,
+icon and padding tokens in `design-system/base.css`. Let longer labels wrap when necessary.
+Use the Mantine section slots for icons and keep visible labels for ambiguous actions.
+`check:ui` warns about local sizing props on Button and ActionIcon. Focused editable text
+on iOS uses 16 px. These sizes assume the default browser font size.
 Use Mantine for behavior, semantics, and control slots. Start styling with literal `tw:`
 utilities for layout, spacing, color, type, and ordinary responsive states. For example, put
 `tw:@container` on a form and `tw:grid tw:grid-cols-1 tw:@xl:grid-cols-2 tw:gap-6` on its
@@ -125,12 +132,15 @@ keyboard behavior, touch, focus restoration, assistive technology output or moti
   inputs and actions. Columns stack automatically when each field would get less than 12rem.
 - [SectionNavigation](../web/src/design-system/composites/layout/SectionNavigation.tsx)
   uses the same section list and active tab for desktop tabs and a phone picker.
+- [ListFilters](../web/src/design-system/composites/layout/ListFilters.tsx) shows inline
+  filters on desktop. Below 48em the same controls open in a bottom sheet. Keep values in
+  the list hook so they survive closing the sheet. Show the active count and let Reset
+  restore the defaults. Verify dropdown placement while the sheet is open.
 - [ResponsiveDialog](../web/src/design-system/composites/dialogs/ResponsiveDialog.tsx)
   handles standard forms in a centered desktop modal or full-screen phone dialog.
-- [PageHeader](../web/src/design-system/composites/layout/PageHeader.tsx) pairs a section title
-  and description with actions that wrap below them. Use a descriptive `title`, short `description`
-  and `actions` such as a named button. It renders an h2 under the page title; controls retain
-  their own native focus behavior. The gallery and both collection examples use this contract.
+- [PageHeader](../web/src/design-system/composites/layout/PageHeader.tsx) pairs the page title
+  with an optional `description` and `action`. It renders an h1 by default. Pass `order={2}`
+  for a section under an existing page title.
 - [FormSection](../web/src/design-system/composites/layout/FormSection.tsx) groups related fields
   under a native fieldset, with a visible `legend` and programmatically associated `hint`. Pass
   labeled controls as children. It uses a single column, never a separate focus trap.

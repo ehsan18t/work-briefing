@@ -12,9 +12,9 @@ import {
 } from "@tabler/icons-react";
 import type { Ref } from "react";
 import type { TaskDetail } from "../../../../shared/types";
+import { useScopeMode } from "../../app/hooks/presentation";
 import { CompletionCheckbox } from "../../design-system/primitives/CompletionCheckbox";
 import { day, PRIORITY_META, REPEAT_LABEL, when } from "../../format";
-import { useScopeMode } from "../../presentation";
 import { useTaskDetails } from "./hooks/useTaskDetails";
 import { TaskActivity } from "./TaskActivity";
 import styles from "./TaskEditor.module.css";
@@ -153,7 +153,6 @@ export function TaskDetails({
             color="danger"
             variant="subtle"
             me="auto"
-            px="xs"
             onClick={drop}
             loading={action === "drop"}
             disabled={pending}
@@ -165,7 +164,6 @@ export function TaskDetails({
           ref={editButton}
           variant="default"
           aria-label="Edit task"
-          px="sm"
           leftSection={<IconEdit size={18} aria-hidden="true" />}
           onClick={onEdit}
           disabled={pending}
@@ -174,7 +172,6 @@ export function TaskDetails({
         </Button>
         <Button
           leftSection={closed ? null : <IconCheck size={18} aria-hidden="true" />}
-          px="sm"
           onClick={changeStatus}
           loading={!!action && action !== "drop"}
           disabled={pending}

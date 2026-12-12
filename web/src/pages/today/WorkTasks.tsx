@@ -1,6 +1,7 @@
 import { Stack } from "@mantine/core";
 import { TIER_NAMES } from "../../../../shared/types";
-import { EmptyState, SectionHeader } from "../../components/ui";
+import { EmptyState } from "../../components/EmptyState";
+import { SectionHeader } from "../../components/SectionHeader";
 import { TIER_LABEL } from "./constants/labels";
 import { TaskGroups } from "./TaskGroups";
 import { TaskSection } from "./TaskSection";

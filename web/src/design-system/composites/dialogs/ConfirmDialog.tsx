@@ -11,7 +11,7 @@ export function ConfirmDialog({ opened, onClose, title, children, onConfirm, con
           <IconAlertTriangle size={20} className="tw:shrink-0 tw:text-danger" aria-hidden="true" />
           <div>{children}</div>
         </Group>
-        <Group justify="flex-end">
+        <Group justify="flex-end" gap="xs">
           <Button type="button" variant="default" data-autofocus onClick={onClose}>
             Cancel
           </Button>

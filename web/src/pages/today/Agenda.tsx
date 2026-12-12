@@ -69,8 +69,6 @@ export function Agenda({ brief, children }: { brief: AgendaData | undefined; chi
                           <Group gap={0} className="tw:-ml-3">
                             {m.meet_link && (
                               <Button
-                                size="sm"
-                                px="sm"
                                 variant="subtle"
                                 component="a"
                                 href={m.meet_link}

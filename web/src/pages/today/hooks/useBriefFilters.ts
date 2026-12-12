@@ -1,8 +1,9 @@
 import { useDisclosure } from "@mantine/hooks";
 import { useMemo, useRef, useState } from "react";
 import type { TaskView } from "../../../../../shared/types";
+import { setScopeMode } from "../../../app/hooks/presentation";
+import type { ScopeMode } from "../../../app/types/scope";
 import { PRIORITY_META } from "../../../format";
-import { type ScopeMode, setScopeMode } from "../../../presentation";
 import { groupByProject } from "../utils/tasks";
 
 export function useBriefFilters(tasks: TaskView[], tab: string, scope: ScopeMode) {

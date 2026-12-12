@@ -10,7 +10,6 @@ export function Filters({ filters: f }: { filters: BriefFilters }) {
       <Button
         variant={f.expanded || f.active.length ? "light" : "subtle"}
         ref={f.trigger}
-        px="xs"
         leftSection={<IconAdjustmentsHorizontal size={18} stroke={1.8} aria-hidden />}
         aria-expanded={f.expanded}
         aria-controls={f.expanded ? "queue-filters" : undefined}

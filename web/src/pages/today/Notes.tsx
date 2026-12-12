@@ -1,6 +1,8 @@
 import { Accordion, Stack } from "@mantine/core";
 import type { Brief } from "../../../../shared/types";
-import { EmptyState, NoteRow, SectionHeader } from "../../components/ui";
+import { EmptyState } from "../../components/EmptyState";
+import { NoteRow } from "../../components/NoteRow";
+import { SectionHeader } from "../../components/SectionHeader";
 import { day } from "../../format";
 import { CLOSED_NOTE_TYPE_LABEL, NOTE_SECTIONS } from "./constants/labels";
 import { useNoteActions } from "./hooks/useNoteActions";

@@ -32,7 +32,12 @@ import { darkColors, lightColors, palette, primaryShade, sharedColors, tones } f
 const choice = { body: styles.row, label: styles.choice, labelWrapper: styles.choiceText };
 const popup = { dropdown: styles.dropdown, option: styles.option, empty: styles.empty };
 const multiple = { ...popup, pillsList: styles.pills, inputField: styles.search, wrapper: styles.multiple };
-const picker = { comboboxProps: { transitionProps: { duration: 180, transition: "pop-top-left" as const } } };
+const picker = {
+  comboboxProps: {
+    floatingStrategy: "fixed" as const,
+    transitionProps: { duration: 180, transition: "pop-top-left" as const },
+  },
+};
 const select = {
   ...picker,
   checkIconPosition: "right" as const,
@@ -77,7 +82,9 @@ export const theme = createTheme({
   respectReducedMotion: true,
   cursorType: "pointer",
   components: {
-    Button: Button.extend({ classNames: { root: styles.button, label: styles.buttonLabel } }),
+    Button: Button.extend({
+      classNames: { root: styles.button, label: styles.buttonLabel, section: styles.buttonSection },
+    }),
     ActionIcon: ActionIcon.extend({ classNames: { root: styles.target } }),
     CloseButton: CloseButton.extend({ classNames: { root: styles.target } }),
     Input: Input.extend({ classNames: { wrapper: styles.wrapper, input: styles.control, section: styles.icon } }),

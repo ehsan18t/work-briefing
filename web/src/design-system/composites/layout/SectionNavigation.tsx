@@ -9,6 +9,7 @@ export function SectionNavigation({ label, sections }: SectionNavigationProps) {
     return (
       <Select
         aria-label={label}
+        rightSectionWidth="var(--mantine-spacing-xl)"
         data={sections.map(({ value, label }) => ({ value, label }))}
         value={tabs.value}
         onChange={tabs.onChange}

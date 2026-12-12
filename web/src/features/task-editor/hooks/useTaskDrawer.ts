@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../../api";
-import { isWorkTask, useScopeMode } from "../../../presentation";
+import { isWorkTask, useScopeMode } from "../../../app/hooks/presentation";
 
 function visibleButtons() {
   return Array.from(document.querySelectorAll<HTMLButtonElement>("[data-task-title]")).filter(

@@ -12,12 +12,7 @@ export function LoadError({ title, message, onRetry }: LoadErrorProps) {
         <div className="tw:text-caption tw:text-muted">{message}</div>
       </div>
       {onRetry && (
-        <Button
-          variant="subtle"
-          size="compact-sm"
-          leftSection={<IconRefresh size={15} aria-hidden />}
-          onClick={onRetry}
-        >
+        <Button variant="subtle" leftSection={<IconRefresh size={15} aria-hidden />} onClick={onRetry}>
           Retry
         </Button>
       )}

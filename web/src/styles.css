@@ -1,4 +1,4 @@
-/* Compatibility styles for the routes still being migrated to Ledger. */
+/* Shared workspace layouts and document behavior. */
 :root {
   --wb-mobile-nav-height: 64px;
   --wb-radius: var(--mantine-radius-md);
@@ -35,22 +35,6 @@ html[data-wb-restoring] body {
 
 .wb-inner-page {
   max-width: 1140px;
-}
-
-.wb-page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding-block: 2px;
-}
-
-.wb-page-title {
-  font-size: var(--mantine-h1-font-size);
-  line-height: 1.2;
-  font-weight: 600;
-  letter-spacing: -0.02em;
 }
 
 .wb-card,
@@ -194,15 +178,6 @@ html[data-wb-restoring] body {
   color: var(--wb-muted);
 }
 
-.wb-row-actions .mantine-ActionIcon-root {
-  color: var(--wb-muted);
-}
-
-.wb-row-actions .mantine-ActionIcon-root:hover {
-  color: var(--wb-accent);
-  background: var(--wb-tint);
-}
-
 .wb-refresh-status-block h2 {
   font-size: 1rem;
   font-weight: 600;
@@ -258,61 +233,8 @@ html[data-wb-restoring] body {
   text-align: center;
 }
 
-.wb-settings-section {
-  padding: clamp(15px, 2.7vw, 24px);
-}
-
-.wb-settings {
-  max-width: 1060px;
-  margin-inline: auto;
-}
-
-.wb-settings-tabs.mantine-Tabs-root {
-  display: grid;
-  grid-template-columns: 166px minmax(0, 1fr);
-  align-items: start;
-  gap: 25px;
-  border-top: 1px solid var(--wb-rule);
-  padding-top: 16px;
-}
-
-.wb-settings-content {
-  min-width: 0;
-}
-
-.wb-settings-content .wb-settings-section {
-  padding: 0 0 20px;
-}
-
-.wb-project-fields {
-  min-width: 0;
-  padding: clamp(10px, 1.75vw, 17px);
-  border: 1px solid var(--wb-rule);
-  background: var(--wb-tint);
-}
-
-.wb-project-name {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.wb-settings-section .mantine-Pill-root {
-  max-width: 100%;
-}
-
-.wb-settings-section :is(code, a) {
-  overflow-wrap: anywhere;
-}
-
-.wb-settings-content .wb-settings-section h2 {
-  font-size: 1.05rem;
-}
-
 .wb-run-sources,
-.wb-run-source dd,
-.wb-secret-list,
-.wb-secret-list dd {
+.wb-run-source dd {
   margin: 0;
 }
 
@@ -324,65 +246,13 @@ html[data-wb-restoring] body {
   padding: 12px 0;
 }
 
-.wb-secret-list > div {
-  display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 14px;
-  padding: 10px 0;
-  font-size: 0.84rem;
-  overflow-wrap: anywhere;
-}
-
-.wb-secret-list > div:last-child {
-  padding-bottom: 0;
-}
-
-.wb-save-bar {
-  position: sticky;
-  bottom: 12px;
-  z-index: 20;
-  background: var(--wb-surface);
-  backdrop-filter: blur(12px);
-  border: 1px solid var(--wb-edge);
-  box-shadow: var(--mantine-shadow-sm);
-}
-
 @media (max-width: 61.999em) {
   html {
     scroll-padding-block: calc(70px + env(safe-area-inset-top))
       calc(var(--wb-mobile-nav-height) + env(safe-area-inset-bottom) + 55px);
   }
-  .wb-save-bar {
-    bottom: calc(var(--wb-mobile-nav-height) + env(safe-area-inset-bottom) + 8px);
-  }
-}
-@media (max-width: 47.99em) {
-  .wb-settings-tabs.mantine-Tabs-root {
-    gap: var(--mantine-spacing-md);
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 @media (max-width: 36em) {
-  .wb-money-actions {
-    width: 100%;
-    display: grid;
-    grid-template-columns: 1fr auto auto;
-  }
-
-  .wb-money-actions > :first-child {
-    grid-column: span 2;
-  }
-
-  .wb-money-actions > :nth-child(2) {
-    justify-self: end;
-  }
-
-  .wb-secret-list > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
-  }
-
   .wb-run-source {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -408,8 +278,13 @@ html[data-wb-restoring] body {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .wb-task-toolbar .mantine-SegmentedControl-root {
+  .wb-task-status {
     grid-column: 1 / -1;
     justify-self: stretch;
+  }
+}
+@media (width < 48em) {
+  .wb-task-toolbar {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -1,7 +1,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useMemo, useRef } from "react";
 import type { Brief, TaskView } from "../../../../../shared/types";
-import { useScopeMode } from "../../../presentation";
+import { useScopeMode } from "../../../app/hooks/presentation";
 import { rankTasks } from "../utils/tasks";
 import { useBriefFilters } from "./useBriefFilters";
 

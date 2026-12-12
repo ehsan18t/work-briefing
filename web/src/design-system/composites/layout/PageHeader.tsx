@@ -4,23 +4,27 @@ import type { ReactNode } from "react";
 export function PageHeader({
   title,
   description,
-  actions,
+  action,
+  order = 1,
 }: {
   title: string;
-  description: string;
-  actions: ReactNode;
+  description?: string;
+  action?: ReactNode;
+  order?: 1 | 2;
 }) {
   return (
-    <header className="tw:mb-4 tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+    <header className="tw:py-0.5 tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
       <div>
-        <Title order={2} className="tw:text-heading tw:font-heading tw:tracking-heading">
+        <Title order={order} className="tw:text-heading tw:font-semibold tw:tracking-tight">
           {title}
         </Title>
-        <Text size="sm" className="tw:mt-1 tw:text-muted">
-          {description}
-        </Text>
+        {description && (
+          <Text size="sm" className="tw:mt-1 tw:text-muted">
+            {description}
+          </Text>
+        )}
       </div>
-      {actions && <div className="tw:flex tw:min-w-0 tw:flex-wrap tw:items-center tw:gap-2">{actions}</div>}
+      {action}
     </header>
   );
 }

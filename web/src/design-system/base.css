@@ -1,11 +1,40 @@
 :root {
   --wb-target: 2.25rem;
+  --wb-control-height: 2.25rem;
+  --wb-control-text: var(--mantine-font-size-sm);
+  --wb-control-inset: calc((var(--wb-target) - var(--wb-control-height)) / 2);
+  --wb-control-radius: calc(var(--mantine-radius-default) + var(--wb-control-inset));
+  --wb-button-height: 2rem;
+  --wb-button-text: var(--mantine-font-size-sm);
+  --wb-button-padding: var(--mantine-spacing-sm);
+  --wb-button-icon: 1rem;
+  --wb-button-inset: calc((var(--wb-target) - var(--wb-button-height)) / 2);
+  --wb-button-radius: calc(var(--mantine-radius-default) + var(--wb-button-inset));
   color-scheme: var(--mantine-color-scheme);
 }
 
 @media (pointer: coarse), (width < 48em) {
   :root {
     --wb-target: 2.75rem;
+  }
+}
+
+@media (width < 48em) {
+  :root {
+    --wb-control-height: 2.375rem;
+    --wb-control-text: var(--mantine-font-size-md);
+    --wb-button-padding: 0.5625rem;
+  }
+}
+
+@media (width < 23.4375em) {
+  :root {
+    --wb-control-height: 2.25rem;
+    --wb-control-text: var(--mantine-font-size-sm);
+    --wb-button-height: 1.875rem;
+    --wb-button-text: var(--mantine-font-size-xs);
+    --wb-button-padding: 0.5rem;
+    --wb-button-icon: 0.875rem;
   }
 }
 

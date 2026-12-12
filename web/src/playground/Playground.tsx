@@ -56,13 +56,14 @@ export function Playground({ query }: { query: URLSearchParams }) {
       </header>
       <main className={`${width ? "tw:px-gutter" : page} tw:pt-6 tw:pb-bottom`}>
         <PageHeader
+          order={2}
           title={example.title}
           description={
             example.value === "patterns"
               ? "Select a name to inspect its details."
               : "Local only. Changing the preview resets edits."
           }
-          actions={
+          action={
             <Anchor
               className="tw:inline-flex tw:min-h-target tw:items-center tw:gap-2 tw:whitespace-nowrap tw:font-semibold"
               href={url}

@@ -6,15 +6,29 @@
 .target {
   min-inline-size: var(--wb-target);
   min-block-size: var(--wb-target);
+  /* Keep the outer hit area intact while painting a smaller control inside it. */
+  border: var(--wb-control-inset) solid transparent;
+  border-radius: var(--wb-control-radius);
+  background-clip: padding-box;
   transition:
     background-color var(--wb-hover) var(--wb-ease),
     transform var(--wb-press) var(--wb-ease);
 }
 
 .button {
+  display: inline-grid;
+  align-items: center;
   height: auto;
   max-inline-size: 100%;
-  padding-block: var(--mantine-spacing-xs);
+  border-width: var(--wb-button-inset) 0;
+  border-radius: var(--mantine-radius-default) / var(--wb-button-radius);
+  font-size: var(--wb-button-text);
+  padding: 0.25rem var(--wb-button-padding);
+}
+
+.buttonSection svg {
+  width: var(--wb-button-icon);
+  height: var(--wb-button-icon);
 }
 
 .buttonLabel {
@@ -26,14 +40,14 @@
 .button[data-variant="outline"],
 .button[data-variant="default"] {
   border-color: transparent;
-  background: var(--wb-tint);
+  background-color: var(--wb-tint);
   color: var(--wb-accent);
 }
 
 .button[data-disabled],
 .target[data-disabled] {
   color: var(--wb-muted);
-  background: var(--wb-disabled);
+  background-color: var(--wb-disabled);
 }
 
 .button:focus-visible,
@@ -68,11 +82,11 @@
 }
 
 .wrapper {
-  --input-height-xs: var(--wb-target);
-  --input-height-sm: var(--wb-target);
-  --input-height-md: var(--wb-target);
-  --input-left-section-size: var(--wb-target);
-  --input-right-section-size: var(--wb-target);
+  --input-height-xs: var(--wb-control-height);
+  --input-height-sm: var(--wb-control-height);
+  --input-height-md: var(--wb-control-height);
+  --input-left-section-size: var(--input-left-section-width, var(--wb-control-height));
+  --input-right-section-size: var(--input-right-section-width, var(--wb-control-height));
   min-inline-size: 0;
   --input-section-color: var(--wb-muted);
   --input-bg: var(--wb-well);
@@ -80,13 +94,16 @@
 
 .wrapper .control {
   color: var(--wb-text);
-  background: var(--wb-well);
-  border: none;
+  background-color: var(--wb-well);
+  min-block-size: var(--wb-target);
+  border: solid transparent;
+  border-width: var(--wb-control-inset) 0;
+  background-clip: padding-box;
   text-overflow: ellipsis;
   min-inline-size: 0;
   max-inline-size: 100%;
-  font-size: var(--mantine-font-size-sm);
-  border-radius: var(--input-radius);
+  font-size: var(--wb-control-text);
+  border-radius: var(--input-radius) / calc(var(--input-radius) + var(--wb-control-inset));
   box-shadow: inset 0 0 0 1px var(--wb-rule);
   transition:
     background-color var(--wb-hover) var(--wb-ease),
@@ -94,11 +111,9 @@
   font-weight: 400;
 }
 
-@media (pointer: coarse), (width < 48em) {
-  /* Keep editable text large enough to avoid zooming when a phone keyboard opens. */
-  .wrapper :is(input, textarea).control:not([readonly]),
-  .wrapper .control[role="combobox"],
-  .wrapper .control input {
+@supports (-webkit-touch-callout: none) {
+  /* Avoid focus zoom when an iOS keyboard opens. */
+  .wrapper :is(input, textarea):not([readonly]):focus {
     font-size: 1rem;
   }
 }
@@ -130,7 +145,7 @@
   opacity: 1;
   color: var(--wb-muted);
   box-shadow: none;
-  background: var(--wb-disabled);
+  background-color: var(--wb-disabled);
 }
 
 .wrapper:has(:enabled:focus) .icon {
@@ -178,7 +193,7 @@
   display: flex;
   align-items: center;
   overflow-wrap: anywhere;
-  min-block-size: var(--wb-target);
+  min-block-size: var(--wb-control-height);
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
   border-radius: var(--mantine-radius-default);
   gap: var(--mantine-spacing-sm);
@@ -189,8 +204,14 @@
   flex-shrink: 0;
 }
 
-.option[data-combobox-option] + .option {
-  margin-block-start: 2px;
+.option[role="menuitem"] {
+  /* Mantine already adds spacing around the item sections. */
+  gap: 0.25rem;
+}
+
+.option[role="menuitem"] svg {
+  width: 1rem;
+  height: 1rem;
 }
 
 .option[data-combobox-selected] {
@@ -231,7 +252,8 @@
 
 .tag {
   --pill-height-sm: 1.5rem;
-  margin-block: calc((var(--wb-target) - var(--pill-height)) / 2);
+  max-inline-size: 100%;
+  margin-block: calc((var(--wb-control-height) - var(--pill-height)) / 2);
   border-radius: var(--mantine-radius-sm);
   flex: none;
   color: var(--wb-tag-tone, var(--wb-accent));
@@ -290,8 +312,8 @@
 }
 
 .search {
-  font-size: var(--mantine-font-size-sm);
-  block-size: var(--wb-target);
+  font-size: var(--wb-control-text);
+  block-size: var(--wb-control-height);
   min-width: min(100%, var(--wb-target));
 }
 
@@ -414,12 +436,12 @@
 
 @media (hover: hover) {
   .button:is([data-variant="outline"], [data-variant="default"]):not([data-disabled]):hover {
-    background: var(--wb-tint-hover);
+    background-color: var(--wb-tint-hover);
   }
 
   .wrapper:not(:focus-within) .control:not(:disabled, :has(input:disabled)):hover,
   .row:hover .radio:enabled:not(:checked) {
-    background: var(--wb-tint);
+    background-color: var(--wb-tint);
   }
 
   .row:hover input:enabled:not(:checked) + .track {
