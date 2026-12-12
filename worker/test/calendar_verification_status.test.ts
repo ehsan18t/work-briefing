@@ -211,3 +211,32 @@ test("explicit numeric offsets verify the same instant", async (t) => {
   assert.match(f.messages[0] ?? "", /^<b>Meeting in 10 min:<\/b> Verified change/);
   assert.notDeepEqual(f.row(), f.original);
 });
+
+test("a live sub-minute change shows the verified minute but keeps the cached occurrence key", async (t) => {
+  const f = fixture(t);
+  f.provider.response = () => Response.json({ ...event, start: { dateTime: "2026-12-01T08:21:59Z" } });
+  await f.tick();
+  await f.tick(9);
+  assert.equal(f.provider.reads, 1);
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0] ?? "", /^<b>Meeting in 10 min:.*\n<i>.*2:21 PM<\/i>/);
+  assert.equal(f.claims()[0]?.dedup_key, `meeting:calendar:primary:weekly:${start}:10`);
+});
+
+for (const boundary of ["start", "end"] as const) {
+  test(`conflicting date and dateTime at ${boundary} keep the cached clock and history`, async (t) => {
+    const f = fixture(t);
+    f.provider.response = () =>
+      Response.json({
+        ...event,
+        summary: "Ambiguous change",
+        [boundary]: { ...event[boundary], date: "2026-12-02" },
+      });
+    await f.tick();
+    assert.equal(f.provider.reads, 1);
+    assert.equal(f.messages.length, 1);
+    assert.ok(f.messages[0]?.startsWith(`${warning}<b>Meeting in 10 min:</b> Plan &amp; review`));
+    assert.match(f.messages[0] ?? "", /2:22 PM/);
+    assert.deepEqual(f.row(), f.original);
+  });
+}

@@ -314,7 +314,7 @@ async function processMeetingReminders(
       const liveMeet = verified.payload.meet_link || meetLink;
       const liveCal = verified.payload.link || calLink;
       const isFirst = offset === firstOffset;
-      const startLabel = formatLocalTime(start, tz);
+      const startLabel = formatLocalTime(verified.live ? verified.payload.start : start, tz);
       const lines: string[] = [
         isFirst
           ? `<b>Meeting in ${offset} min:</b> ${escHtml(liveTitle)}`

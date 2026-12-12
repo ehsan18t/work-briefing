@@ -711,6 +711,7 @@ export async function verifyCalendarEventLive(
     const allDay = fresh.start.length === 10;
     const validTime = (value: unknown, iso: string) => {
       const time = value as { date?: unknown; dateTime?: unknown } | null;
+      if (time?.date != null && time.dateTime != null) return false;
       if ((allDay ? time?.date : time?.dateTime) !== iso) return false;
       const format = allDay ? /^\d{4}-\d{2}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}/;
       // parseIso assumes UTC for offsetless times, even when Calendar supplies a separate timeZone.
