@@ -1,0 +1,25 @@
+:root {
+  color-scheme: var(--mantine-color-scheme);
+}
+
+body {
+  background: var(--wb-canvas);
+  color: var(--wb-text);
+  overflow-wrap: anywhere;
+}
+
+:focus-visible {
+  outline: var(--wb-ring);
+  outline-offset: var(--wb-offset);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-mantine-color-scheme] *,
+  :root[data-mantine-color-scheme] *::before,
+  :root[data-mantine-color-scheme] *::after {
+    animation-duration: 0s;
+    animation-iteration-count: 1;
+    transition-duration: 0s;
+    scroll-behavior: auto;
+  }
+}

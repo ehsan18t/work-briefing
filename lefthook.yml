@@ -1,5 +1,5 @@
 # Checks the staged snapshot, not the working tree, so unstaged edits neither pass nor block a commit.
 pre-commit:
   jobs:
-    - name: biome on the staged snapshot
+    - name: biome and UI architecture on the staged snapshot
       run: node scripts/check-staged.mjs
