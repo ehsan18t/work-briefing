@@ -1969,7 +1969,7 @@ export async function deleteTransaction(
     const prevPriorTx = latestBillTxs?.[2];
     const billStatus = bRow ? str(bRow.status) : "";
     const billUntouchedSincePay = bRow ? str(bRow.updated_at) <= str(existing.created_at) : false;
-    if (bRow && str(latestBillTxs?.[0]?.id) === id && (billStatus === "active" || billStatus === "trial")) {
+    if (bRow && str(latestBillTxs?.[0]?.id) === id) {
       const priorAmt = priorTx ? num(priorTx.amount_minor) : null;
       const prevPriorAmt = prevPriorTx ? num(prevPriorTx.amount_minor) : null;
       // An earlier payment amount is not proof of the previous estimate. Preserve
@@ -1985,7 +1985,16 @@ export async function deleteTransaction(
         previous >= 0
           ? previous
           : expected;
-      if (billUntouchedSincePay) {
+      if (billStatus !== "active" && billStatus !== "trial") {
+        // Pausing or cancelling a bill freezes its schedule, not the estimate it had before payment.
+        if (nextExpected !== expected) {
+          stmts.push({
+            sql: "UPDATE money_bills SET expected_amount_minor = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+            args: [nextExpected, at, billId],
+          });
+          reversed.push(`bill ${billId} estimate restored`);
+        }
+      } else if (billUntouchedSincePay) {
         const prevDue = retreatDateByCycle(
           str(bRow.next_due_date),
           str(bRow.cycle) || "monthly",

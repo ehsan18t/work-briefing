@@ -114,3 +114,34 @@ test("same-second payments remain in posting order when the transaction number g
   await api("DELETE", `transactions/${first.transaction_id}`);
   assert.equal(await estimate(id), 600);
 });
+
+test("undo restores inactive variable estimates without changing status or schedule", async (t) => {
+  const { api, rpc, create } = await setup(t);
+  for (const [initial, status] of [
+    ["paused", "paused"],
+    ["active", "paused"],
+    ["trial", "cancelled"],
+  ] as const) {
+    for (const manual of [false, true]) {
+      const id = await create(900, { status: initial, soft_days_before: 5 });
+      const payment = await rpc("pay_bill", { id, amount_minor: 1300 });
+      const before =
+        initial === status && !manual
+          ? payment.bill
+          : (
+              await api("PATCH", `bills/${id}`, {
+                status,
+                next_due_date: "2040-05-12",
+                ...(manual ? { amount_minor: 1700 } : {}),
+              })
+            ).bill;
+      await api("DELETE", `transactions/${payment.transaction_id}`);
+      const after = (await api("GET", "bills?all=true")).bills.find((b: { id: string }) => b.id === id);
+      assert.equal(after.expected_amount_minor, manual ? 1700 : 900);
+      assert.equal(after.status, status);
+      assert.equal(after.next_due_date, before.next_due_date);
+      assert.equal(after.next_soft_due_date, before.next_soft_due_date);
+      assert.equal(after.revision, before.revision + (manual ? 0 : 1));
+    }
+  }
+});
