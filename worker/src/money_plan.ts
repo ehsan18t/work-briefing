@@ -836,8 +836,15 @@ function planChanged(id: string) {
 
 // Reuse the ordinary task/reminder transitions (including history and recurrence), but commit them
 // with the plan. A deleted/closed link needs no work. Do not overwrite a concurrent edit or reopen.
-async function planTransition(ws: Db, row: Row, action: "complete" | "drop" | null, actor: string, tz: string) {
-  const claims = [planRevision(row)];
+async function planTransition(
+  ws: Db,
+  row: Row,
+  action: "complete" | "drop" | null,
+  actor: string,
+  tz: string,
+  claim = planRevision(row),
+) {
+  const claims = [claim];
   const writes: Stmt[] = [];
   let closedTaskId: string | null = null;
   if (action && row.task_id) {
@@ -1413,8 +1420,13 @@ export async function cancelPlannedExpense(
   const names = new Map(accounts.map((a) => [a.id, a.name]));
   if (row.status === "cancelled") return plannedView(row, names);
   const transition = await planTransition(ws, row, "drop", actor, tz);
+  return plannedView(await dropPlan(ws, row, actor, transition), names);
+}
+
+async function dropPlan(ws: Db, row: Row, actor: string, transition: Awaited<ReturnType<typeof planTransition>>) {
+  const id = str(row.id);
   const at = now();
-  const updated = await changePlan(
+  return changePlan(
     ws,
     id,
     transition.guard,
@@ -1427,7 +1439,54 @@ export async function cancelPlannedExpense(
       moneyAuditStatement("planned_expense", id, actor, "cancel", `Cancelled planned expense ${str(row.title)}`, at),
     ],
   );
-  return plannedView(updated, names);
+}
+
+// The digest may include older backlog, not just last month's plans. Never substitute
+// today's destination or the latest plan revision for the occurrence the owner saw.
+export async function applyMonthClose(
+  ws: Db,
+  tz: string,
+  action: "roll" | "drop",
+  expected: { id: string; revision: number; status: "planned" | "partial"; from: string; to: string },
+): Promise<string | null> {
+  const { id, revision, status, from, to } = expected;
+  if (!isValidYearMonth(from) || from >= to || to !== monthOf(todayInTz(tz))) return null;
+
+  const condition = "id = ? AND revision = ? AND status = ? AND target_month = ?";
+  const args = [id, revision, status, from];
+  const row = await ws.one(`SELECT * FROM money_planned_expenses WHERE ${condition}`, args);
+  if (!row) return null;
+  const transition = await planTransition(ws, row, action === "drop" ? "drop" : null, "telegram", tz, {
+    sql: `EXISTS (SELECT 1 FROM money_planned_expenses WHERE ${condition})`,
+    args,
+  });
+  if (to !== monthOf(todayInTz(tz))) return null;
+  if (action === "drop") {
+    await dropPlan(ws, row, "telegram", transition);
+  } else {
+    const at = now();
+    const nextDue = row.due_date ? clampDateForMonth(to, Number(str(row.due_date).slice(8, 10))) : null;
+    await changePlan(
+      ws,
+      id,
+      transition.guard,
+      {
+        sql: "UPDATE money_planned_expenses SET target_month = ?, due_date = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *",
+        args: [to, nextDue, at, id],
+      },
+      [
+        moneyAuditStatement(
+          "planned_expense",
+          "batch",
+          "telegram",
+          "rollover",
+          `Rolled 1 planned expense(s) to ${to}`,
+          at,
+        ),
+      ],
+    );
+  }
+  return str(row.title);
 }
 
 /** Moves unfinished planned expenses from a past month to the target month (e.g. Month-End Rollover). */
