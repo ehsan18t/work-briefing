@@ -382,6 +382,8 @@ export type SearchOpts = {
   scope?: "work" | "personal" | "all" | undefined;
   priority?: string | undefined;
   project?: string | undefined;
+  /** Internal context lookup: inclusive closing instants, independent of later activity. */
+  closedBetween?: readonly [string, string];
   /** Last activity on or after this date or time (ISO). */
   since?: string | undefined;
   /** Last activity before this date or time (ISO). */
@@ -419,6 +421,14 @@ function filters(opts: SearchOpts): { where: string[]; args: (string | number)[]
   if (opts.project) {
     where.push("lower(t.project) = lower(?)");
     args.push(opts.project);
+  }
+  if (opts.closedBetween) {
+    // Compare instants across UTC offsets; reject impossible calendar dates SQLite would normalize.
+    where.push(`t.completed_at GLOB '????-??-??[T ]??:??*'
+      AND substr(t.completed_at, 12, 2) < '24'
+      AND date(substr(t.completed_at, 1, 10), '+0 days') = substr(t.completed_at, 1, 10)
+      AND julianday(t.completed_at) BETWEEN julianday(?) AND julianday(?)`);
+    args.push(...opts.closedBetween);
   }
   for (const [key, op] of [
     ["since", ">="],
@@ -520,7 +530,12 @@ export async function search(
     const page = ranked.slice(offset, offset + limit).map((x) => x.id);
     more = ranked.length > offset + limit;
     if (!page.length) return { tasks: [], next_cursor: null };
-    const full = await ws.all(`SELECT * FROM tasks WHERE id IN (${page.map(() => "?").join(", ")})`, page);
+    // A context match may have reopened between candidate selection and this full-row read.
+    const window = opts.closedBetween ? filters(opts) : null;
+    const full = await ws.all(
+      `SELECT * FROM tasks t WHERE t.id IN (${page.map(() => "?").join(", ")})${window ? ` AND ${window.where.join(" AND ")}` : ""}`,
+      window ? [...page, ...window.args] : page,
+    );
     const byId = new Map(full.map((r) => [str(r.id), r]));
     rows = page.map((id) => byId.get(id)).filter((r): r is Row => r !== undefined);
   } else {
