@@ -991,14 +991,6 @@ async function handleCallback(env: Env, cb: Record<string, unknown>, updateId: u
       if (alreadyHandled) {
         answerText = "Already handled";
       } else {
-        if (rem.task_id) {
-          const tRow = await ws.one("SELECT revision, status FROM tasks WHERE id = ?", [rem.task_id]);
-          if (tRow && !["completed", "cancelled"].includes(str(tRow.status))) {
-            await setStatus(ws, rem.task_id, Number(tRow.revision) || 1, "complete", "bot", undefined, tz).catch(
-              () => undefined,
-            );
-          }
-        }
         answerText = rem.repeat_rule ? `Done! Next: ${formatLocalTime(rem.remind_at, tz)}` : "Marked done";
       }
     } else if (data.startsWith("rem:at:") || data.startsWith("rem:snooze:") || data.startsWith("rem:tomorrow:")) {
