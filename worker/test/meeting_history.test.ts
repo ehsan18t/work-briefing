@@ -15,9 +15,21 @@ test("MCP and web find older meeting evidence across pages before limiting resul
      VALUES (?, ?, ?, '', ?, ?, 'now')`,
   );
   for (let i = 0; i < 240; i++) {
-    insert.run(`a-${i.toString().padStart(3, "0")}`, "Release", "2026-02-01", "summary: Routine update", "extracted");
+    insert.run(
+      `a-${i.toString().padStart(3, "0")}`,
+      "Release",
+      "2026-02-01",
+      "meeting_date: 2026-02-01\nsummary: Routine update",
+      "extracted",
+    );
   }
-  insert.run("z-old", "Release plan", "2026-01-01", "decisions:\n  - Adopt Zephyr", "extracted");
+  insert.run(
+    "z-old",
+    "Release plan",
+    "2026-01-01",
+    "meeting_date: 2026-01-01\ndecisions:\n  - Adopt Zephyr",
+    "extracted",
+  );
   insert.run("z-skip", "Zephyr", "2026-02-02", "summary: Zephyr", "auto_skipped");
   insert.run("z-empty", "Zephyr", "2026-02-02", "", "extracted");
   const query = "zephyr";
