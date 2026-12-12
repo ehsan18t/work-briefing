@@ -737,9 +737,6 @@ export async function snoozeBill(
   if (str(row.status) === "cancelled") {
     throw new HttpError(409, "cancelled", `Bill ${id} (${str(row.name)}) is cancelled.`);
   }
-  if (str(row.status) === "paused") {
-    throw new HttpError(409, "paused", `Bill ${id} (${str(row.name)}) is paused.`);
-  }
   const accounts = await listAccounts(ws, { includeArchived: true });
   const names = new Map(accounts.map((a) => [a.id, a.name]));
   const today = todayInTz(settings.user.timezone || "UTC");

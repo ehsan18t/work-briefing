@@ -88,17 +88,31 @@ test("due today, repeated snoozes, same-date edits and weekly skips retain the c
   assert.equal((await listBills(db, settings, { digestOnly: true })).length, 1);
 });
 
-test("pre-hard reminders still move from the soft date and clamp, while inactive bills do not snooze", async (t) => {
+test("pre-hard reminders still move from the soft date and clamp, while cancelled bills do not snooze", async (t) => {
   const { db, settings, create, markers, audits } = fixture(t);
   const bill = await create("2026-02-08");
   assert.equal((await snoozeBill(db, settings, bill.id, 1)).bill.next_soft_due_date, "2026-02-07");
   assert.equal((await snoozeBill(db, settings, bill.id, 3)).bill.next_soft_due_date, "2026-02-08");
-  for (const status of ["paused", "cancelled"]) {
-    const inactive = await create("2026-02-01", "weekly", status);
-    await assert.rejects(snoozeBill(db, settings, inactive.id), new RegExp(status));
-  }
+  const cancelled = await create("2026-02-01", "weekly", "cancelled");
+  await assert.rejects(snoozeBill(db, settings, cancelled.id), /cancelled/);
   assert.equal(audits().length, 2);
   assert.equal(markers().length, 0);
+});
+
+test("paused bills accept soft, due and overdue snoozes without activating or sending alerts", async (t) => {
+  const { db, settings, create, morning, sent, at } = fixture(t);
+  for (const due of ["2026-02-05", "2026-02-02", "2026-02-01"]) {
+    const original = await create(due, "weekly", "paused");
+    const { bill } = await snoozeBill(db, settings, original.id, 2);
+    assert.equal(bill.status, "paused");
+    assert.equal(bill.urgency, "ok");
+    assert.equal(bill.next_due_date, due);
+    assert.equal(bill.next_soft_due_date, due === "2026-02-05" ? due : original.next_soft_due_date);
+  }
+  await morning("2026-02-02");
+  at("2026-02-05T04:00:00Z");
+  await morning("2026-02-05");
+  assert.equal(sent.length, 0);
 });
 
 for (const skip of [false, true]) {
