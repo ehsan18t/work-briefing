@@ -16,6 +16,8 @@ const WORKFLOW = "refresh.yml";
 const LEASE_MS = 20 * 60_000;
 const START_TIMEOUT_MS = 30 * 60_000;
 const QUEUED_TIMEOUT_MS = 12 * 3_600_000;
+// Runner read, dispatch reservation, GitHub POST, confirmation/refusal, optional runner status.
+const DISPATCH_COST = 5;
 const ACTIVE = ["queued", "dispatched", "running"];
 const LIST_COLUMNS =
   "id, trigger, state, debug, stage, problem, created_at, dispatched_at, claimed_at, finished_at, gh_run_url, backfill_days, sources_json, counts_json";
@@ -203,47 +205,67 @@ export async function dispatch(
     token = await open(env.APP_KEY, `dispatch:${user.id}`, str(row.token_enc));
   } catch {
     spendBudget(budget, 1);
-    await markRunner(env, user, "reconnect");
+    await markRunner(env, user, row, "reconnect");
     return;
   }
+  // A lost response (including a lost DB acknowledgement before the POST) must not
+  // cause another launch. A runner can still claim this row, or START_TIMEOUT_MS expires it.
+  const stamp = new Date().toISOString();
+  spendBudget(budget, 1);
+  const reserved = await ws.one(
+    "UPDATE runs SET state = 'dispatched', dispatched_at = ?, problem = ? WHERE id = ? AND state = 'queued' RETURNING id",
+    [stamp, "Dispatch not confirmed. Waiting for the runner to claim this refresh.", runId],
+  );
+  if (!reserved) return;
+
   spendBudget(budget, 1);
   const res = await fetch(`${GH}/repos/${repo}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: "POST",
+    redirect: "manual",
     headers: { ...gh(token), "Content-Type": "application/json" },
     body: JSON.stringify({
       ref: str(row.default_branch) || "main",
       inputs: { run_id: runId, debug: debug ? "true" : "false" },
       return_run_details: true,
     }),
-  });
+  }).catch(() => null);
+  if (!res) return;
+  const owned = "WHERE id = ? AND state = 'dispatched' AND dispatched_at = ? RETURNING id";
   if (res.status === 200 || res.status === 204) {
     let ghId: string | null = null;
     let url: string | null = null;
     if (res.status === 200) {
-      const data = (await res.json().catch(() => ({}))) as { workflow_run_id?: number; html_url?: string };
-      ghId = data.workflow_run_id ? String(data.workflow_run_id) : null;
-      url = data.html_url ?? (ghId ? `https://github.com/${repo}/actions/runs/${ghId}` : null);
+      const data = (await res.json().catch(() => null)) as { workflow_run_id?: number; html_url?: string } | null;
+      ghId = data?.workflow_run_id ? String(data.workflow_run_id) : null;
+      url = data?.html_url ?? (ghId ? `https://github.com/${repo}/actions/runs/${ghId}` : null);
     }
     spendBudget(budget, 1);
-    await ws.run(
-      "UPDATE runs SET state = 'dispatched', dispatched_at = ?, problem = '', gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) WHERE id = ? AND state = 'queued'",
-      [now(), ghId, url, runId],
+    const confirmed = await ws.one(
+      `UPDATE runs SET problem = '', gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) ${owned}`,
+      [ghId, url, runId, stamp],
     );
-    if (str(row.status) !== "ok") {
+    if (confirmed && str(row.status) !== "ok") {
       spendBudget(budget, 1);
-      await markRunner(env, user, "ok");
+      await markRunner(env, user, row, "ok");
     }
     return;
   }
-  const problem =
-    res.status === 401 || res.status === 403 || res.status === 404
-      ? "Reconnect your runner repository: GitHub refused the dispatch token."
-      : `GitHub did not accept the refresh (HTTP ${res.status}). It will be retried.`;
+
+  // Requeue only a refusal, never an ambiguous timeout or server error.
+  if (![400, 401, 403, 404, 422, 429].includes(res.status)) return;
+  const reconnect = res.status === 401 || res.status === 403 || res.status === 404;
+  const problem = reconnect
+    ? "Reconnect your runner repository: GitHub refused the dispatch token."
+    : `GitHub did not accept the refresh (HTTP ${res.status}). It will be retried.`;
   spendBudget(budget, 1);
-  await ws.run("UPDATE runs SET problem = ? WHERE id = ? AND state = 'queued'", [problem, runId]);
-  if (res.status === 401 || res.status === 403 || res.status === 404) {
+  const refused = await ws.one(`UPDATE runs SET state = 'queued', dispatched_at = NULL, problem = ? ${owned}`, [
+    problem,
+    runId,
+    stamp,
+  ]);
+  if (refused && reconnect) {
     spendBudget(budget, 1);
-    await markRunner(env, user, "reconnect");
+    await markRunner(env, user, row, "reconnect");
   }
 }
 
@@ -278,8 +300,13 @@ export async function cancelRun(env: Env, user: User, runId: string): Promise<Ru
   return getRun(ws, runId);
 }
 
-async function markRunner(env: Env, user: User, status: string): Promise<void> {
-  await control(env).run("UPDATE runners SET status = ?, checked_at = ? WHERE user_id = ?", [status, now(), user.id]);
+async function markRunner(env: Env, user: User, runnerRow: Row, status: string): Promise<void> {
+  await control(env).run("UPDATE runners SET status = ?, checked_at = ? WHERE user_id = ? AND token_enc = ?", [
+    status,
+    now(),
+    user.id,
+    str(runnerRow.token_enc),
+  ]);
 }
 
 /** Every 15 minutes: retry queued runs, expire stuck ones, and start the morning refresh. */
@@ -308,9 +335,10 @@ export async function scheduled(
         { sql: "SELECT id, debug FROM runs WHERE state = 'queued' ORDER BY created_at LIMIT 1" },
       ]);
       const queued = queuedRows[0];
-      if (queued && budgetLeft(budget) >= 4) {
+      if (queued && budgetLeft(budget) >= DISPATCH_COST) {
         await dispatch(env, user, ws, str(queued.id), num(queued.debug) === 1, budget);
       }
+      if (budgetLeft(budget) < 1) break;
       const hasRunner = runnerUserIds
         ? runnerUserIds.has(user.id)
         : Boolean(
@@ -333,7 +361,7 @@ export async function scheduled(
       const day = dayIn(Date.now(), tz);
       if (user.last_scheduled_day === day || hourIn(Date.now(), tz) < settings.user.morning_hour) continue;
       // Reserve full budget for requestRun + last_scheduled_day update so a morning run is never dispatched twice.
-      if (budgetLeft(budget) < 7) continue;
+      if (budgetLeft(budget) < DISPATCH_COST + 3) continue;
       await requestRun(env, user, "schedule", false, 0, budget);
       spendBudget(budget, 1);
       await control(env).run("UPDATE users SET last_scheduled_day = ? WHERE id = ?", [day, user.id]);
