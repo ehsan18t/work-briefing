@@ -2257,7 +2257,11 @@ function csvCell(v: string, isNumeric = false): string {
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-async function* csvChunks(ws: Db, opts?: SearchTransactionsInput): AsyncGenerator<string, void> {
+async function* csvChunks(
+  ws: Db,
+  opts?: SearchTransactionsInput,
+  cancelled?: () => boolean,
+): AsyncGenerator<string, void> {
   const header = [
     "id",
     "occurred_on",
@@ -2275,6 +2279,8 @@ async function* csvChunks(ws: Db, opts?: SearchTransactionsInput): AsyncGenerato
   ].join(",");
   let prefix = header;
   for await (const transactions of transactionPages(ws, opts)) {
+    // return() queues behind a pending next(), which may otherwise scan many sparse pages.
+    if (cancelled?.()) return;
     if (!transactions.length) continue;
     const lines = transactions.map((t) =>
       [
@@ -2309,7 +2315,8 @@ export async function streamTransactionsCsv(
   ws: Db,
   opts?: SearchTransactionsInput,
 ): Promise<ReadableStream<Uint8Array>> {
-  const chunks = csvChunks(ws, opts);
+  let cancelled = false;
+  const chunks = csvChunks(ws, opts, () => cancelled);
   const encoder = new TextEncoder();
   // Fail initial queries before committing HTTP headers. Later errors reject the body.
   const first = await chunks.next();
@@ -2319,10 +2326,12 @@ export async function streamTransactionsCsv(
     },
     async pull(controller) {
       const next = await chunks.next();
+      if (cancelled) return;
       if (next.done) controller.close();
       else controller.enqueue(encoder.encode(next.value));
     },
     async cancel() {
+      cancelled = true;
       await chunks.return();
     },
   });

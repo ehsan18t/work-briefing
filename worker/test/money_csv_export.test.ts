@@ -71,3 +71,29 @@ test("a later query failure rejects the download rather than returning a partial
   sql.close();
   await assert.rejects(new Response(stream).text(), /not open|closed/i);
 });
+
+test("cancelling during a sparse pull stops after the in-flight SQL page", async () => {
+  const { db, sql } = ledger();
+  // Only the newest transaction matches outside JSON syntax. The next raw page filters to zero.
+  sql.exec("UPDATE money_transactions SET merchant='[Cafe]' WHERE id='TX-2503'");
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const all = db.all.bind(db);
+  let pages = 0;
+  db.all = async (query, args) => {
+    if (query.includes("SELECT * FROM money_transactions") && ++pages === 2) {
+      started.resolve();
+      await release.promise;
+    }
+    return all(query, args);
+  };
+  const reader = (await streamTransactionsCsv(db, { q: "[" })).getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /TX-2503/);
+  const pending = reader.read();
+  await started.promise;
+  const cancelled = reader.cancel();
+  release.resolve();
+  await cancelled;
+  assert.equal((await pending).done, true);
+  assert.equal(pages, 2);
+});
