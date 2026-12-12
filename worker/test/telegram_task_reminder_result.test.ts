@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { Db, type Stmt } from "../src/db.ts";
 import worker from "../src/index.ts";
+import { completeReminder } from "../src/reminders.ts";
 import { moneyWorker, workspace } from "./money_fixture.ts";
 
 const task = { action: "add_task", title: "Submit A & B" };
@@ -62,7 +63,7 @@ async function fixture(t: TestContext) {
       .prepare("SELECT task_id FROM reminders")
       .all()
       .map((r) => r.task_id);
-  return { db, receive, sent, links };
+  return { db, sql, receive, sent, links };
 }
 
 test("plain tasks have no reminder notice", async (t) => {
@@ -119,3 +120,15 @@ for (const committed of [false, true]) {
     assert.deepEqual(links(), committed ? ["T-001"] : []);
   });
 }
+
+test("Telegram task creation retains the requested wall time even when the first occurrence is in a gap", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-03-08T07:30:00Z"));
+  const { receive, db, sql } = await fixture(t);
+  sql.exec("UPDATE settings SET data_json=json_set(data_json, '$.user.timezone', 'America/New_York')");
+  assert.match(
+    await receive({ ...task, remind_at: "2026-03-08 02:30", repeat_rule: "daily" }),
+    /Reminder set for .*R-001/,
+  );
+  const { reminder } = await completeReminder(db, "R-001", "America/New_York");
+  assert.equal(reminder.remind_at, "2026-03-09T06:30:00.000Z");
+});
