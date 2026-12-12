@@ -9,9 +9,10 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 from typing import Any
 
-from connectors.rate_limit import QuotaPacer
+from connectors.rate_limit import QuotaPacer, temporary_read_failure
 from core import about, localtime
 from core.db import WorkspaceDB
 
@@ -38,15 +39,19 @@ def _github_get(
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            if exc.code in (429, 500, 502, 503, 504) or (
+            retryable = exc.code in (429, 500, 502, 503, 504) or (
                 exc.code == 403 and "rate limit" in body.lower()
-            ):
-                if attempt < max_retries:
-                    wait = min(60.0, (2**attempt) * 5.0) + random.uniform(0.5, 2.0)
-                    print(f"       [github] HTTP {exc.code}, retrying in {wait:.1f}s...")
-                    time.sleep(wait)
-                    continue
-            raise RuntimeError(f"GitHub HTTP {exc.code} on {url}: {body[:250]}") from exc
+            )
+            if not retryable or attempt == max_retries:
+                raise RuntimeError(f"GitHub HTTP {exc.code} on {url}: {body[:250]}") from exc
+            reason = f"HTTP {exc.code}"
+        except (OSError, IncompleteRead) as exc:
+            if attempt == max_retries or not temporary_read_failure(exc):
+                raise
+            reason = "Temporary read failure"
+        wait = min(60.0, (2**attempt) * 5.0) + random.uniform(0.5, 2.0)
+        print(f"       [github] {reason}, retrying in {wait:.1f}s...")
+        time.sleep(wait)
 
 
 def _my_request_time(repo: str, num: int, username: str, token: str, pacer: QuotaPacer) -> str:
