@@ -50,19 +50,24 @@ const VALID_ETC_TZ = /^Etc\/(UTC|UCT|GMT([+-](1[0-4]|[0-9]))?|Greenwich|Universa
 const VALID_US_TZ =
   /^US\/(Alaska|Aleutian|Arizona|Central|East-Indiana|Eastern|Hawaii|Indiana-Starke|Michigan|Mountain|Pacific|Samoa)$/;
 
-export function validTimezone(tz: string): boolean {
-  if (!IANA_TZ.test(tz)) return false;
+const PRIMARY_ZONES = new Set(Intl.supportedValuesOf("timeZone"));
+
+function normalizeTimezone(tz: string): string | null {
+  if (!IANA_TZ.test(tz)) return null;
+  let canonical: string;
   try {
-    const canonical = new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
-    // Python's ZoneInfo is strictly case-sensitive on both canonical names and aliases.
-    if (canonical === tz) return true;
-    if (canonical.toLowerCase() === tz.toLowerCase()) return false;
-    if (tz.toLowerCase().startsWith("etc/")) return VALID_ETC_TZ.test(tz);
-    if (tz.toLowerCase().startsWith("us/")) return VALID_US_TZ.test(tz);
-    return true;
+    canonical = new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
   } catch {
-    return false;
+    return null;
   }
+  if (tz === "UTC" || tz === "GMT") return tz;
+  const lower = tz.toLowerCase();
+  if (lower.startsWith("etc/")) return VALID_ETC_TZ.test(tz) ? tz : null;
+  if (lower.startsWith("us/")) return VALID_US_TZ.test(tz) ? tz : null;
+  if (canonical !== tz && canonical.toLowerCase() === lower) return null;
+  // Intl accepts aliases case-insensitively and even ICU-only names such as SystemV/EST5.
+  // Save the primary identifier for Python's case-sensitive ZoneInfo.
+  return PRIMARY_ZONES.has(canonical) ? canonical : null;
 }
 
 function text(v: unknown, r: Rule, at: string): string {
@@ -94,7 +99,11 @@ function text(v: unknown, r: Rule, at: string): string {
     throw new SettingsError(`${at} must be an https:// address.`);
   if (s && r.format === "hhmm" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s))
     throw new SettingsError(`${at} must be a 24-hour time as HH:MM (e.g. 09:00).`);
-  if (r.format === "timezone" && !validTimezone(s)) throw new SettingsError(`${at}: '${s}' is not a known timezone.`);
+  if (r.format === "timezone") {
+    const timezone = normalizeTimezone(s);
+    if (!timezone) throw new SettingsError(`${at}: '${s}' is not a known timezone.`);
+    return timezone;
+  }
   if (at === "money.currency") {
     const upper = s.toUpperCase();
     if (!/^[A-Z]{3}$/.test(upper)) throw new SettingsError(`${at} must be a 3-letter currency code (e.g. BDT, USD).`);

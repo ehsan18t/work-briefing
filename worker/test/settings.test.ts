@@ -46,6 +46,23 @@ test("timezone validation matches Python ZoneInfo", () => {
   }
 });
 
+test("timezone aliases save a case-sensitive zone the runner can open", () => {
+  for (const [alias, expected] of [
+    ["Canada/EASTERN", "America/Toronto"],
+    ["Australia/NSw", "Australia/Sydney"],
+    ["Canada/Eastern", "America/Toronto"],
+  ]) {
+    const stored = { user: { timezone: alias } };
+    const saved = validate(stored);
+    assert.equal(saved.user.timezone, expected);
+    assert.equal(validate(saved).user.timezone, expected);
+    assert.equal(validate(stored, { dropUnknown: true }).user.timezone, expected);
+  }
+  for (const bad of ["Asia/DHAKA", "US/EASTERN", "Etc/Utc", "SystemV/EST5"]) {
+    assert.throws(() => validate({ user: { timezone: bad } }), SettingsError, bad);
+  }
+});
+
 test("dropUnknown strips obsolete keys on read while strict validate still rejects them", () => {
   const stored = {
     legacy_flag: true,

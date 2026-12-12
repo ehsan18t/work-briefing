@@ -30,6 +30,7 @@ class AuthCacheReadTests(unittest.TestCase):
         self.flow = self.enterContext(patch("connectors.auth.InstalledAppFlow.from_client_secrets_file"))
         self.login = self.flow.return_value.run_local_server
         self.fresh = self.login.return_value
+        self.fresh.valid = True
         self.fresh.to_json.return_value = '{"token":"replacement"}'
         self.refresh = self.enterContext(patch.object(Credentials, "refresh", autospec=True))
         self.enterContext(patch("connectors.auth.Request"))
@@ -83,9 +84,42 @@ class AuthCacheReadTests(unittest.TestCase):
         self.assertEqual(self.cache.read_text(), data)
         self.refresh.assert_not_called()
         self.cache.write_text(json.dumps(dict(self.info, expiry="2001-01-01T00:00:00Z")))
-        get_credentials(self.config)
+
+        def refresh(creds, request):
+            creds.token = "refreshed"
+            creds.expiry = None
+
+        self.refresh.side_effect = refresh
+        self.assertTrue(get_credentials(self.config).valid)
+        self.assertEqual(json.loads(self.cache.read_text())["token"], "refreshed")
         self.refresh.assert_called_once()
         self.flow.assert_not_called()
+
+    def test_missing_access_token_before_expiry_uses_login(self):
+        self.cache.write_text(json.dumps(dict(self.info, token=None)))
+        self.assertIs(get_credentials(self.config), self.fresh)
+        self.refresh.assert_not_called()
+        self.login.assert_called_once_with(port=0)
+        self.assertEqual(self.cache.read_text(), self.fresh.to_json.return_value)
+
+    def test_refresh_that_leaves_cache_invalid_requires_login(self):
+        data = json.dumps(dict(self.info, expiry="2001-01-01T00:00:00Z"))
+        self.cache.write_text(data)
+        self.login.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            get_credentials(self.config)
+        self.refresh.assert_called_once()
+        self.login.assert_called_once_with(port=0)
+        self.assertEqual(self.cache.read_text(), data)
+
+    def test_invalid_login_does_not_replace_cache(self):
+        data = json.dumps(dict(self.info, token=None))
+        self.cache.write_text(data)
+        self.fresh.valid = False
+        with self.assertRaisesRegex(RuntimeError, "sign in"):
+            get_credentials(self.config)
+        self.fresh.to_json.assert_not_called()
+        self.assertEqual(self.cache.read_text(), data)
 
     def test_broker_bypasses_local_files(self):
         broker = Mock()
