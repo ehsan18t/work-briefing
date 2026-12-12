@@ -1,10 +1,8 @@
 .form {
   container-type: inline-size;
-  background: var(--wb-surface);
   color: var(--wb-text);
-  border: 1px solid var(--wb-rule);
-  border-radius: var(--mantine-radius-md);
-  padding: var(--mantine-spacing-md);
+  max-inline-size: 46rem;
+  margin-inline: auto;
   overflow-wrap: anywhere;
 }
 
@@ -18,7 +16,7 @@
 }
 
 .preview {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   border-bottom: 1px solid var(--wb-rule);
   padding-block-end: var(--mantine-spacing-sm);
   row-gap: 0;
@@ -46,8 +44,6 @@
 
 .fields {
   grid-template-columns: minmax(0, 1fr);
-  display: grid;
-  gap: var(--mantine-spacing-md);
   padding-block: var(--mantine-spacing-lg);
 }
 

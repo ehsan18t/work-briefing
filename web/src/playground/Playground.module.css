@@ -21,10 +21,6 @@
   padding-block: var(--mantine-spacing-md);
 }
 
-.symbol {
-  color: var(--wb-accent);
-}
-
 .controls {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

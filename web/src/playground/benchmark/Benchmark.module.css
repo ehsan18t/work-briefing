@@ -1,0 +1,84 @@
+.editor {
+  container-type: inline-size;
+  max-inline-size: 34rem;
+  padding-block: clamp(var(--mantine-spacing-sm), 6vi, 3rem);
+}
+
+.editor > *,
+.property > * {
+  min-inline-size: 0;
+}
+
+.property {
+  display: grid;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+@container (min-width: 28rem) {
+  .property {
+    grid-template-columns: 8rem minmax(0, 1fr);
+  }
+}
+
+.editor .eyebrow {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--wb-accent);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-weight: 700;
+  margin-block-end: calc(var(--mantine-spacing-xs) / 2);
+}
+
+.editor .label {
+  margin: 0;
+}
+
+.signal {
+  color: var(--wb-accent);
+}
+
+.editor .wrapper .title {
+  background: transparent;
+  font-size: clamp(var(--mantine-font-size-xl), 6.5cqi, 1.75rem);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  padding-inline-start: 0;
+  box-shadow: none;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.editor .wrapper[data-error] .title {
+  box-shadow: none;
+  color: var(--wb-danger);
+}
+
+.editor .wrapper .title:focus {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.tag[data-team="Design"] {
+  --wb-tag-tone: color-mix(in oklab, var(--wb-focus) 68%, var(--wb-danger));
+}
+
+.tag[data-team="QA"] {
+  --wb-tag-tone: var(--wb-warning);
+}
+
+.choices {
+  border-block-start: 1px solid var(--wb-rule);
+  padding-block-start: var(--mantine-spacing-md);
+}
+
+@media (hover: hover) {
+  .wrapper:has(.title:enabled:hover) .icon {
+    color: var(--wb-accent);
+  }
+}
+@media (forced-colors: active) {
+  .editor .wrapper .title:focus {
+    outline-color: Highlight;
+  }
+}

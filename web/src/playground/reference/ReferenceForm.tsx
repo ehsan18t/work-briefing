@@ -1,5 +1,7 @@
 import { ActionIcon, Button, Checkbox, Group, PasswordInput, Radio, Select, Switch, TextInput } from "@mantine/core";
-import { IconX } from "@tabler/icons-react";
+import { IconBell, IconCheck, IconChevronDown, IconLock, IconPencil, IconX } from "@tabler/icons-react";
+import { searchableSelect } from "../../design-system/primitives/searchableSelect";
+import { ProjectMark } from "../benchmark/ProjectMark";
 import type { PreviewState } from "../types/PreviewState";
 import { projects } from "./constants/projects";
 import { useReferenceForm } from "./hooks/useReferenceForm";
@@ -21,12 +23,13 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
         <span>{project || "No project"}</span>
         <span className={styles.time}>{day}, 3:30 PM</span>
       </div>
-      <div className={styles.fields}>
+      <div className={`${styles.fields} tw:grid tw:gap-6`}>
         <TextInput
           required
           label="Task title"
           placeholder="What needs doing?"
-          rightSectionWidth="var(--wb-target)"
+          leftSection={<IconPencil size={18} aria-hidden="true" />}
+          leftSectionPointerEvents="none"
           rightSectionPointerEvents="all"
           rightSection={
             title && !readOnly ? (
@@ -46,12 +49,14 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
         />
         <Select
           required
-          searchable
+          {...searchableSelect}
           label="Project"
           placeholder="Search projects"
           data={projects}
-          openOnFocus={false}
-          selectFirstOptionOnChange
+          leftSection={<ProjectMark project={project} />}
+          leftSectionPointerEvents="none"
+          rightSection={<IconChevronDown size={18} aria-hidden="true" />}
+          rightSectionPointerEvents="none"
           nothingFoundMessage="No matching projects"
           {...field}
           {...form.getInputProps("project")}
@@ -64,7 +69,13 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
             </Group>
           </Radio.Group>
           <Switch
-            label="Remind me 10 minutes before"
+            label={
+              <>
+                <IconBell size={18} aria-hidden="true" />
+                Remind me 10 minutes before
+              </>
+            }
+            labelPosition="left"
             aria-readonly={readOnly}
             {...field}
             {...form.getInputProps("reminder", { type: "checkbox" })}
@@ -75,7 +86,8 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
           description="Use a made-up code only."
           autoComplete="new-password"
           visibilityToggleButtonProps={{ "aria-label": "Show preview code" }}
-          rightSectionWidth="var(--wb-target)"
+          leftSection={<IconLock size={18} aria-hidden="true" />}
+          leftSectionPointerEvents="none"
           {...field}
           {...form.getInputProps("code")}
         />
@@ -84,7 +96,12 @@ export function ReferenceForm({ state }: { state: PreviewState }) {
         <span ref={statusRef} tabIndex={-1} role="status" className={saved ? styles.saved : undefined}>
           {status}
         </span>
-        <Button type="submit" disabled={disabled || readOnly} loading={pending}>
+        <Button
+          leftSection={<IconCheck size={18} aria-hidden="true" />}
+          type="submit"
+          disabled={disabled || readOnly}
+          loading={pending}
+        >
           Save task
         </Button>
       </div>

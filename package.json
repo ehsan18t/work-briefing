@@ -35,11 +35,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@tailwindcss/vite": "4.3.5",
     "@types/node": "24.19.4",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "lefthook": "2.3.2",
+    "tailwindcss": "4.3.5",
     "typescript": "7.1.1-rc",
     "vite": "8.4.2",
     "wrangler": "4.172.1"

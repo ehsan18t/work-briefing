@@ -23,7 +23,7 @@ export function Playground({ query }: { query: URLSearchParams }) {
       <header className={styles.bar}>
         <div className={styles.toolbar}>
           <Group gap="sm" wrap="nowrap">
-            <IconLayersSubtract className={styles.symbol} size={36} stroke={1.75} aria-hidden="true" />
+            <IconLayersSubtract className="tw:text-accent" size={36} stroke={1.75} aria-hidden="true" />
             <div>
               <Text size="xs" c="dimmed" fw={600}>
                 Work Briefing
