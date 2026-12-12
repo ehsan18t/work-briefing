@@ -18,7 +18,6 @@ import {
   IconChevronRight,
   IconSearch,
   IconSearchOff,
-  IconSortAscending,
   IconTag,
 } from "@tabler/icons-react";
 import drawerStyles from "../dialogs/Dialog.module.css";
@@ -51,9 +50,8 @@ export function Collection(props: CollectionProps) {
       />
       <NativeSelect
         rightSection={filtersIcon}
-        leftSectionPointerEvents="none"
+        styles={{ wrapper: { "--input-right-section-size": "var(--mantine-spacing-xl)" } }}
         label="Sort by"
-        leftSection={<IconSortAscending size={18} aria-hidden="true" />}
         data={sorts}
         value={list.sort}
         onChange={list.order}
