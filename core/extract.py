@@ -8,11 +8,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
-from connectors.chat import load_chat_users, resolve_chat_project
+from connectors.chat import chat_space_id, load_chat_users, resolve_chat_project
 from core import about, jira_identity, localtime, meeting_progress
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
-from core.groups import (OUTPUT_TOKENS_PER_ITEM, Chunk, Group, Item, context_before, find_refs,
-                         meeting_items, next_chunk, without_keys)
+from core.groups import (DM_SESSION_GAP, OUTPUT_TOKENS_PER_ITEM, Chunk, Group, Item, context_before, find_refs,
+                         is_unthreaded, meeting_items, next_chunk, without_keys)
 from core.meeting_progress import WorkKey
 from core.prompts import BRIEFING_RULES, IGNORE_REASONS
 
@@ -438,6 +438,51 @@ def _source_texts(db: WorkspaceDB, config: dict[str, Any], sources: list[str], *
 _NOW_RE = re.compile(r"(?<!got )(?<!received )\b(today|tonight|asap|eod)\b", re.IGNORECASE)
 
 
+def _group_reply(conn: sqlite3.Connection, names: Names, row: sqlite3.Row, ask: dict[str, Any]) -> bool:
+    # Group labels need not be unique. A per-message thread gives no reply-to evidence.
+    space = chat_space_id(row["source_key"])
+    if not re.fullmatch(r"chat:spaces/[\w-]+/messages/[^/]+", row["source_key"]):
+        return False
+    try:
+        start = localtime.parse_iso(row["item_timestamp"])
+        if ask.get("edited_at"):
+            start = max(start, localtime.parse_iso(ask["edited_at"]))
+    except ValueError:
+        return False
+    prefix = f"chat:{space}/messages/"
+    nearby = conn.execute(
+        "SELECT item_timestamp, payload_json, thread_id FROM raw_items "
+        "WHERE source_type = 'chat' AND container = ? AND source_key GLOB ? "
+        "AND source_key != ? AND (thread_id = ? OR julianday(item_timestamp) BETWEEN julianday(?) AND julianday(?))",
+        (row["container"], prefix + "?*", row["source_key"], row["thread_id"],
+         (start - DM_SESSION_GAP).isoformat(), (start + DM_SESSION_GAP).isoformat()),
+    )
+    # Without a shared thread, only accept a standalone acknowledgement as the very
+    # next turn. A competing request or a tie makes even that attribution uncertain.
+    candidate = None
+    ambiguous = False
+    for other in nearby:
+        when = localtime.parse_iso(other["item_timestamp"])
+        payload = json.loads(other["payload_json"])
+        mine = names.sender(payload.get("sender") or "") == "me"
+        if mine and when > start and row["thread_id"] and row["thread_id"] == other["thread_id"]:
+            return True
+        if abs(when - start) > DM_SESSION_GAP:
+            continue
+        text = names.text(payload.get("text") or "")
+        if when <= start:
+            if when == start or (not mine and ("@me" in text or "?" in text or _REQUEST_RE.search(text))):
+                ambiguous = True
+        elif candidate is None or when < candidate[0]:
+            candidate = (when, mine, text)
+        elif when == candidate[0]:
+            candidate = (when, False, "")
+    if ambiguous or not candidate or not candidate[1]:
+        return False
+    return bool(re.fullmatch(r"(?:ok(?:ay)?|got it|acknowledged|noted|will do|done|on it)[.!]*",
+                             candidate[2].strip(), re.IGNORECASE))
+
+
 def unanswered(db: WorkspaceDB, names: Names, sources: list[str]) -> tuple[str, str, str]:
     """(who, due, quote) of the newest mention or DM behind a task that I have not replied to."""
     with db.connect() as conn:
@@ -452,12 +497,16 @@ def unanswered(db: WorkspaceDB, names: Names, sources: list[str]) -> tuple[str, 
             direct = "DIRECT_MESSAGE" in (row["container"] or "")
             if who == "me" or not (direct or "@me" in text):
                 continue
-            column = "container" if direct else "thread_id"
-            later = conn.execute(
-                f"SELECT payload_json FROM raw_items WHERE source_type = 'chat' AND {column} = ? "
-                "AND item_timestamp > ?", (row[column], row["item_timestamp"]),
-            ).fetchall()
-            if any(names.sender(json.loads(r[0]).get("sender") or "") == "me" for r in later):
+            if not direct and is_unthreaded(row["container"] or ""):
+                answered = _group_reply(conn, names, row, p)
+            else:
+                column = "container" if direct else "thread_id"
+                later = conn.execute(
+                    f"SELECT payload_json FROM raw_items WHERE source_type = 'chat' AND {column} = ? "
+                    "AND item_timestamp > ?", (row[column], row["item_timestamp"]),
+                ).fetchall()
+                answered = any(names.sender(json.loads(r[0]).get("sender") or "") == "me" for r in later)
+            if answered:
                 return "", "", ""
             word = _NOW_RE.search(text) if _REQUEST_RE.search(text) else None
             return who, localtime.local_day(row["item_timestamp"]) if word else "", word.group(1) if word else ""
