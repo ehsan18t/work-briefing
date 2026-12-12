@@ -285,10 +285,13 @@ export async function brief(
       args: [fyiCutoff],
     },
     {
+      // Bound the indexed scan by local date, allowing for offsets before comparing exact instants.
       sql: `SELECT source_key, item_timestamp, payload_json FROM raw_items
-            WHERE source_type = 'calendar' AND julianday(item_timestamp) BETWEEN julianday(?) AND julianday(?)
+            WHERE source_type = 'calendar'
+              AND item_timestamp >= date(?, '-2 days') AND item_timestamp < date(?, '+2 days')
+              AND julianday(item_timestamp) BETWEEN julianday(?) AND julianday(?)
             ORDER BY julianday(item_timestamp), source_key LIMIT 120`,
-      args: [calFrom, calUntil],
+      args: [calFrom, calUntil, calFrom, calUntil],
     },
     {
       sql: `SELECT id, type, title, who, due, link, closed_at FROM notes

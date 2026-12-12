@@ -122,10 +122,17 @@ test("calendar retrieval includes both endpoints before filtering event payloads
   const payload = JSON.stringify({ start: "2026-12-02T01:00:00Z" });
   add.run("early", before, payload, boundary);
   add.run("start", offset, payload, boundary);
+  add.run("previous-day", "2026-11-30T12:00:00-12:00", payload, boundary);
   add.run("end", "2026-12-07T06:00:00+06:00", payload, boundary);
   add.run("late", "2026-12-07T00:00:00.001Z", payload, boundary);
+  const batch = t.mock.method(db, "many");
   const result = await brief(db, settings, at + day);
-  assert.deepEqual(result.upcoming_meetings.map((row) => row.id).sort(), ["end", "start"]);
+  assert.deepEqual(result.upcoming_meetings.map((row) => row.id).sort(), ["end", "previous-day", "start"]);
+
+  const calendar = batch.mock.calls[0]?.arguments[0].find((stmt) => stmt.sql.includes("FROM raw_items"));
+  assert.ok(calendar);
+  const plan = sql.prepare(`EXPLAIN QUERY PLAN ${calendar.sql}`).all(...(calendar.args ?? []));
+  assert.match(plan.map((row) => row.detail).join(" "), /idx_raw_type_time .*item_timestamp>\? AND item_timestamp<\?/);
 });
 
 test("session expiry and cleanup compare the exact current instant", async (t) => {
