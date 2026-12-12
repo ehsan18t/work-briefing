@@ -5,6 +5,7 @@ import hashlib
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from email.message import Message
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -80,27 +81,65 @@ def _strip_quoted_replies(text: str, *, is_forward: bool = False) -> str:
 
 
 def _extract_body(payload: dict[str, Any], *, is_forward: bool = False) -> str:
-    plain_parts: list[str] = []
-    html_parts: list[str] = []
+    def select(part: dict[str, Any]) -> tuple[str, str] | None:
+        # A disposition or filename on a container applies to its entire subtree.
+        if part.get("filename"):
+            return None
+        headers = Message()
+        for h in part.get("headers") or ():
+            name = h.get("name", "").lower()
+            if name in ("content-type", "content-disposition"):
+                headers[name] = h.get("value", "")
+        if headers.get_filename() or headers.get_content_disposition() not in (None, "inline"):
+            return None
 
-    def walk(part: dict[str, Any]) -> None:
-        mime = part.get("mimeType", "")
-        data = (part.get("body") or {}).get("data")
-        if mime == "text/plain" and data:
-            plain_parts.append(_decode_b64url(data))
-        elif mime == "text/html" and data:
-            html_parts.append(_decode_b64url(data))
-        for child in part.get("parts", []) or []:
-            walk(child)
+        mime = (part.get("mimeType") or headers.get_content_type()).lower()
+        if mime in ("text/plain", "text/html"):
+            data = (part.get("body") or {}).get("data")
+            if not data:
+                return None
+            text = _decode_b64url(data)
+            if mime == "text/html":
+                text = _html_to_clean_text(text, is_forward=is_forward)
+            return (mime, text) if text.strip() else None
+        if not mime.startswith("multipart/"):
+            return None  # For example, an attached message/rfc822 is not the outer message.
 
-    walk(payload)
-    if plain_parts:
-        raw_text = "\n".join(plain_parts)
-    elif html_parts:
-        raw_text = "\n".join(_html_to_clean_text(h, is_forward=is_forward) for h in html_parts)
-    else:
-        return ""
-    return _strip_quoted_replies(raw_text, is_forward=is_forward)
+        children = part.get("parts") or []
+        if mime == "multipart/related":
+            # Only the root is the body; the other parts are resources, even unnamed text.
+            start = headers.get_param("start")
+            if start:
+                for child in children:
+                    if any(h.get("name", "").lower() == "content-id" and h.get("value", "").strip() == start
+                           for h in child.get("headers") or ()):
+                        return select(child)
+                return None  # Do not substitute a resource when the designated root is absent.
+            return select(children[0]) if children else None
+
+        if mime == "multipart/mixed":
+            # Mixed parts are a sequence, not alternative versions of the first
+            # part. A sender can type more body text after inserting a picture.
+            sections = [body for child in children if (body := select(child)) is not None]
+            if not sections:
+                return None
+            kind = "text/plain" if all(m == "text/plain" for m, _ in sections) else "text/html"
+            return kind, "\n".join(text.strip("\r\n") for _, text in sections)
+
+        fallback = None
+        for child in children:
+            body = select(child)
+            if body is None:
+                continue
+            # Prefer plain only among alternatives for this particular body section.
+            if mime != "multipart/alternative" or body[0] == "text/plain":
+                return body
+            if fallback is None:
+                fallback = body
+        return fallback
+
+    body = select(payload)
+    return _strip_quoted_replies(body[1], is_forward=is_forward) if body else ""
 
 
 def _list_attachment_names(payload: dict[str, Any]) -> list[str]:
