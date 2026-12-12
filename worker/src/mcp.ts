@@ -509,7 +509,7 @@ async function call(env: Env, user: User, name: string, args: Record<string, unk
         },
         upcoming_meetings: b.upcoming_meetings,
         counts: filteredCounts,
-        top: b.top.filter(keep).map(compact),
+        top: [...filteredTiers.now, ...filteredTiers.today].slice(0, 3).map(compact),
         tiers: Object.fromEntries(Object.entries(filteredTiers).map(([k, v]) => [k, v.map(compact)])),
         waiting_on_others: b.waiting_on_others,
         notes: b.notes,
