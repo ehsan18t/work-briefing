@@ -42,7 +42,13 @@ export function addChecklistItems(body: string, rawItems: string[]): string {
   const cleaned = rawItems.map((s) => s.trim().replace(/^[-*]\s+\[[ xX]\]\s+/, "")).filter(Boolean);
   if (!cleaned.length) return body;
   const existing = new Set(parseChecklist(body).map((i) => i.text.toLowerCase()));
-  const toAdd = cleaned.filter((item) => !existing.has(item.toLowerCase()));
+  const toAdd: string[] = [];
+  for (const item of cleaned) {
+    const key = item.toLowerCase();
+    if (existing.has(key)) continue;
+    existing.add(key);
+    toAdd.push(item);
+  }
   if (!toAdd.length) return body;
   const block = toAdd.map((item) => `- [ ] ${item}`).join("\n");
   const trimmed = body.trimEnd();
