@@ -1256,6 +1256,12 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
     }
     const tz = settings.user.timezone;
 
+    const autoAiStatus =
+      settings.notifications.telegram_auto_ai === false
+        ? "Auto-AI is off. Plain text, voice notes, and photos need /ai or /smart for AI parsing."
+        : "Auto-AI is on. Plain text, voice notes, and photos are automatically sent to Gemini for parsing.";
+    const autoAiSetting = "Settings → Telegram AI &amp; Money alerts → Auto-parse plain Telegram messages";
+
     if (parsed?.cmd === "/start" || parsed?.cmd === "/help") {
       await sendTelegram(
         env,
@@ -1264,7 +1270,10 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
           `<b>Work Briefing Bot</b> (connected for ${escHtml(String(from?.first_name ?? "you"))})`,
           "",
           "<b>Two-tier AI capture:</b>",
-          "• Just send any <b>text, voice note, or receipt/bKash screenshot</b> — parsed automatically with <i>Gemini 3.5 Flash Lite</i> (500/day).",
+          autoAiStatus,
+          `Change it in ${autoAiSetting}.`,
+          "• Use <code>/ai &lt;message&gt;</code> for <i>Gemini 3.5 Flash Lite</i>, the automatic parser.",
+          "• Send /ai or /smart alone to capture the next text, voice note, or photo within 5 minutes. /cancel ends only that window, not Auto-AI.",
           "• Use <code>/smart &lt;message&gt;</code> (or send <code>/smart</code> before a voice note/photo) for <i>Gemini 3.8 Flash</i> heavy reasoning.",
           '• Examples: <i>"spent 450 uber bkash"</i>, <i>"withdrew 10k from city bank"</i>, <i>"plan 15k car service next month"</i>, <i>"can I afford a 6500 headphone?"</i>, <i>"remind me at 6pm to buy Napa"</i>',
           "",
@@ -1320,7 +1329,11 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
     }
     if (parsed?.cmd === "/cancel") {
       await disarmAiCapture(ws);
-      await sendTelegram(env, chatId, "Cancelled. AI capture is off.");
+      await sendTelegram(
+        env,
+        chatId,
+        `Cancelled any pending /ai or /smart window. Your setting is unchanged. ${autoAiStatus}\nChange it in ${autoAiSetting}.`,
+      );
       return json({ ok: true });
     }
 

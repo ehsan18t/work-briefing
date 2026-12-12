@@ -63,7 +63,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setMyCommands" \
       { "command": "reminders", "description": "Upcoming timed reminders" },
       { "command": "done", "description": "Mark a task done, e.g. /done T-064" },
       { "command": "context", "description": "Search tasks, promises, and meetings on a topic" },
-      { "command": "cancel", "description": "Cancel an armed /ai capture session" },
+      { "command": "cancel", "description": "Clear the /ai or /smart window without changing Auto-AI" },
       { "command": "help", "description": "Show examples and commands" }
     ]
   }'
@@ -100,8 +100,11 @@ All notification settings live in **Settings -> Notifications** (and can also be
 * **Custom timed reminders (`R-xxx`):**
   * Always fire at their scheduled time with inline **Done**, **+15m**, **+1h**, and **Tomorrow 9am** buttons.
 
-### On-Demand AI Text & Voice Notes (`/ai`)
-To save Gemini API quota, plain messages and voice notes are **not** sent to the AI unless you explicitly use `/ai` (aliases: `/ask`, `/voice`):
+### Automatic and on-demand AI capture
+
+Auto-AI is **on by default**. Plain text, voice notes, and photos are sent to Gemini Flash Lite automatically and can use quota. Check the current setting with `/help`. To require explicit capture, turn off **Settings → Telegram AI & Money alerts → Auto-parse plain Telegram messages** and clear any pending window with `/cancel`.
+
+With either setting, use `/ai` (aliases: `/ask`, `/voice`) for Gemini 3.5 Flash Lite or `/smart` for Gemini 3.8 Flash:
 * **One-shot text:** Prefix your message with `/ai`:
   * `/ai Remind me today at 6pm to buy Napa and Vitamin D` -> creates a personal task with checklist items and a 6:00 PM reminder.
   * `/ai Add eye drops to my medicine list` -> appends to your matching pinned personal list (`P-xxx`), or creates one.
@@ -109,11 +112,10 @@ To save Gemini API quota, plain messages and voice notes are **not** sent to the
   * `/ai What did I promise Alex?` -> searches your open tasks, commitments, and meeting memory.
   * `/ai Move my non-urgent tasks to tomorrow` -> runs a bulk reschedule while keeping urgent items on today.
   * `/ai Also send me a 5-minute meeting reminder` -> updates `notifications.meeting_minutes_before` to `[10, 5, 1]`.
-* **Voice notes (up to 2 MB) or follow-up text:** Send `/ai` by itself first. The bot listens for your next text message or voice note for 5 minutes (send `/cancel` to stop early).
+* **Next message:** Send `/ai` or `/smart` alone to capture your next text, voice note (up to 2 MB), or photo within five minutes.
 
 ### Quick Slash Commands (No AI Quota Used)
-* `/ai [message]` - Parse a message with Gemini 3.5 Flash Lite, or arm a 5-minute capture window for a voice note.
-* `/cancel` - Cancel an armed `/ai` capture window.
+* `/cancel` - Clear the pending `/ai` or `/smart` window without changing Auto-AI. If Auto-AI is on, the next plain message still goes to Gemini; if off, it does not.
 * `/today` - Today's meetings, focus tasks, personal priorities, and pinned lists.
 * `/personal` - All open personal tasks and checklists/lists.
 * `/reminders` - Upcoming scheduled reminders.
