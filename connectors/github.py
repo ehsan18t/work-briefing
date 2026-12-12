@@ -312,7 +312,7 @@ def sync_github(
                 if (
                     check_reviews
                     and username
-                    and live_state == "OPEN"
+                    and live_state in ("OPEN", "DRAFT")
                     and not is_author
                 ):
                     try:
