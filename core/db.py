@@ -766,9 +766,15 @@ class WorkspaceDB:
 
     def get_raw_items(self, *source_types: str) -> list[dict[str, Any]]:
         marks = ",".join("?" for _ in source_types)
+        current = ""
+        if "calendar" in source_types:
+            # Keep prior rows as evidence, not as current RSVP, schedule or prompt input.
+            current = """AND (source_type <> 'calendar' OR instr(source_key, COALESCE(
+                (SELECT 'calendar@' || value || ':' FROM sync_state WHERE key = 'calendar_epoch'),
+                '')) = 1) """
         with self.connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM raw_items WHERE source_type IN ({marks}) "
+                f"SELECT * FROM raw_items WHERE source_type IN ({marks}) {current}"
                 "ORDER BY item_timestamp, source_key",
                 source_types,
             ).fetchall()
