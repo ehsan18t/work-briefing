@@ -686,11 +686,13 @@ export async function getCashflowForecast(ws: Db, settings: Settings, months = 3
     { sql: "SELECT * FROM money_bills WHERE status IN ('active', 'trial') ORDER BY next_due_date ASC" },
     { sql: "SELECT * FROM money_planned_expenses WHERE status IN ('planned', 'partial')" },
     {
+      // Average up to three completed months with recorded income; no history means zero.
       sql: `SELECT budget_month, SUM(amount_minor) AS total
               FROM money_transactions
-              WHERE deleted_at IS NULL AND kind = 'income' AND LOWER(category) NOT IN (${nonConsList})
+              WHERE deleted_at IS NULL AND kind = 'income' AND budget_month < ?
+                AND LOWER(category) NOT IN (${nonConsList})
               GROUP BY budget_month ORDER BY budget_month DESC LIMIT 3`,
-      args: nonConsArgs,
+      args: [startMonth, ...nonConsArgs],
     },
     {
       sql: "SELECT month, savings_target_minor, currency FROM money_monthly_targets WHERE month >= ? AND month <= ?",
