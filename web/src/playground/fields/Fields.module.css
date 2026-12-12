@@ -1,39 +1,3 @@
-.workshop {
-  max-inline-size: 42rem;
-  container-type: inline-size;
-}
-
-.grid {
-  display: grid;
-  align-items: start;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--mantine-spacing-md);
-  margin-block-start: var(--mantine-spacing-md);
-}
-
-.grid:not(:last-child) {
-  margin-block-end: var(--mantine-spacing-xl);
-}
-
-.grid > * {
-  min-inline-size: 0;
-}
-
-.full {
-  grid-column: 1 / -1;
-}
-
-.schedule {
-  padding-block-start: var(--mantine-spacing-lg);
-  border-block-start: 1px solid var(--wb-rule);
-}
-
-@container (min-width: 36rem) {
-  .grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 .clear {
   --input-bg: transparent;
   --cb-icon-size: var(--mantine-font-size-xl);
@@ -45,50 +9,20 @@
   outline-offset: calc(-2 * var(--wb-offset));
 }
 
-.calendarIcon {
-  color: var(--wb-accent);
-  background: var(--wb-tint);
-  border-radius: var(--mantine-radius-sm);
-  box-sizing: content-box;
-  padding: calc(var(--mantine-spacing-xs) / 2);
-}
-
 [data-error] .calendarIcon,
 [data-disabled] .calendarIcon {
   color: inherit;
   background: transparent;
 }
 
-.date {
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.calendarHeader {
-  background: var(--wb-surface);
-}
-
 .calendarBody {
-  background: var(--wb-surface);
   /* Reserve seven full hit areas before spending any space on horizontal padding. */
   padding-inline: clamp(0px, (100vw - 7 * var(--wb-target)) / 2, var(--mantine-spacing-md));
 }
 
-.nav {
-  max-inline-size: none;
-}
-
 .day,
 .target {
-  min-inline-size: var(--wb-target);
-  min-block-size: var(--wb-target);
-  font-variant-numeric: tabular-nums;
   transition: background-color var(--wb-hover) var(--wb-ease);
-}
-
-.day {
-  color: var(--wb-text);
-  font-size: var(--mantine-font-size-sm);
 }
 
 .day[data-outside] {

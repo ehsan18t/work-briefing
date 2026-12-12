@@ -1,5 +1,5 @@
 import { Modal, useMatches } from "@mantine/core";
-import styles from "./Dialog.module.css";
+import { dialogStyles } from "./dialogStyles";
 import type { DialogProps } from "./types/Dialog";
 
 export function ResponsiveDialog({ opened, onClose, title, children }: DialogProps) {
@@ -13,7 +13,7 @@ export function ResponsiveDialog({ opened, onClose, title, children }: DialogPro
       fullScreen={fullScreen}
       radius="md"
       centered
-      classNames={styles}
+      classNames={dialogStyles}
       closeButtonProps={{ "aria-label": "Close dialog" }}
     >
       {children}

@@ -40,6 +40,7 @@ import styles from "./Interaction.module.css";
 import { People } from "./People";
 import { Privacy } from "./Privacy";
 
+const centered = "tw:flex tw:items-center tw:justify-center tw:min-h-target";
 const icons = { notes: IconFileText, next: IconListCheck, links: IconLink };
 
 export function Interaction({ state }: { state: PreviewState }) {
@@ -72,7 +73,7 @@ export function Interaction({ state }: { state: PreviewState }) {
       <Stack gap="lg">
         <div>
           <Group justify="space-between">
-            <Text size="xs" fw={700} c="var(--wb-accent)" tt="uppercase" className="tw:tracking-widest">
+            <Text size="xs" className="tw:text-accent tw:font-bold tw:uppercase tw:tracking-widest">
               Team update
             </Text>
             <Privacy />
@@ -81,8 +82,15 @@ export function Interaction({ state }: { state: PreviewState }) {
             {state === "long" ? "Weekly handoff for international research and partnerships" : "Weekly handoff"}
           </Title>
         </div>
-        <Tabs defaultValue="draft" variant="pills" classNames={{ tab: styles.tab, tabLabel: "tw:flex-none" }}>
-          <Paper p="calc(var(--mantine-spacing-xs) / 2)" radius="md" bg="var(--wb-surface)">
+        <Tabs
+          defaultValue="draft"
+          variant="pills"
+          classNames={{
+            tab: `${styles.tab} tw:justify-center tw:min-h-target tw:text-muted`,
+            tabLabel: "tw:flex-none",
+          }}
+        >
+          <Paper className="tw:rounded-xl tw:bg-surface tw:p-1">
             <Tabs.List aria-label="Handoff" grow>
               <Tabs.Tab
                 ref={draft.focusDraft}
@@ -161,7 +169,7 @@ export function Interaction({ state }: { state: PreviewState }) {
         <Divider color="var(--wb-rule)" />
         <Grid align="center">
           <Grid.Col span={{ base: 12, sm: 6 }}>
-            <Text size="sm" c="dimmed" role="status">
+            <Text size="sm" className="tw:text-muted" role="status">
               {draft.locked
                 ? "Selection locked."
                 : draft.saved
@@ -185,7 +193,7 @@ export function Interaction({ state }: { state: PreviewState }) {
             role="status"
             withCloseButton={false}
             icon={<IconCheck size={18} color="var(--wb-on-accent)" aria-hidden="true" />}
-            bg="var(--wb-surface)"
+            className="tw:bg-surface"
             withBorder={false}
           >
             Draft kept in this preview only.
@@ -196,12 +204,12 @@ export function Interaction({ state }: { state: PreviewState }) {
         opened={draft.preview}
         onClose={draft.modal.close}
         title="Draft preview"
-        classNames={{ content: styles.sheet, header: styles.sheet }}
+        classNames={{ content: "tw:bg-surface", header: "tw:bg-surface" }}
         closeButtonProps={{ "aria-label": "Close draft preview", iconSize: 22 }}
       >
         <Stack>
           <Breadcrumbs>
-            <Anchor component="button" className={styles.back} onClick={draft.modal.close}>
+            <Anchor component="button" className={centered} onClick={draft.modal.close}>
               Handoff
             </Anchor>
             <Text aria-current="page">Preview</Text>
@@ -211,14 +219,17 @@ export function Interaction({ state }: { state: PreviewState }) {
             data={["Brief", "Full"]}
             value={draft.format}
             onChange={draft.setFormat}
-            bg="var(--wb-canvas)"
-            classNames={{ label: styles.segment, indicator: styles.indicator }}
+            className="tw:bg-canvas"
+            classNames={{
+              label: `${styles.segment} ${centered} tw:text-muted`,
+              indicator: "tw:bg-tint tw:shadow-none",
+            }}
           />
           {!draft.selected.length && <Text>Select sections in Draft to include them here.</Text>}
           {draft.selected.map(({ id, title, detail }) => (
             <div key={id}>
-              <Text fw={600}>{title}</Text>
-              {draft.format === "Full" && <Text c="dimmed">{detail}</Text>}
+              <Text className="tw:font-semibold">{title}</Text>
+              {draft.format === "Full" && <Text className="tw:text-muted">{detail}</Text>}
             </div>
           ))}
           <Group>
