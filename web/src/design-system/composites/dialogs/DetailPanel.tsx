@@ -14,6 +14,7 @@ export function DetailPanel({ opened, onClose, title, children }: DialogProps) {
       size={size}
       padding="lg"
       classNames={styles}
+      styles={{ header: { position: "static" } }}
       closeButtonProps={{ "aria-label": "Close details" }}
     >
       {children}
