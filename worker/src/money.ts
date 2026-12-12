@@ -1920,6 +1920,10 @@ export async function deleteTransaction(
     reversed.push(`planned expense ${peId}`);
   }
 
+  const guardClauses = [
+    "EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?)",
+  ];
+  const guardArgs: (string | number)[] = [id, num(existing.revision)];
   if (billId) {
     const [bill, latestBillTxs] = await ws.many([
       { sql: "SELECT * FROM money_bills WHERE id = ?", args: [billId] },
@@ -1933,6 +1937,23 @@ export async function deleteTransaction(
     const bRow = bill?.[0];
     // Do not derive cached payment amounts or schedule decisions from uncertified history.
     if (!bRow || latestBillTxs?.some((tx) => tx.amount_minor === null)) throw unverifiedEffect(id);
+    // A prior payment can be undone without bumping the bill revision. Pin the entire
+    // ordered window used below, not just the bill or the transaction being deleted.
+    guardClauses.push(
+      "EXISTS (SELECT 1 FROM money_bills WHERE id = ? AND revision = ? AND created_at = ? AND next_due_date = ?)",
+      `(SELECT json_group_array(id) FROM (
+          SELECT id FROM money_transactions WHERE bill_id = ? AND deleted_at IS NULL
+          ORDER BY created_at DESC, id DESC LIMIT 3
+        )) = ?`,
+    );
+    guardArgs.push(
+      billId,
+      num(bRow.revision),
+      str(bRow.created_at),
+      str(bRow.next_due_date),
+      billId,
+      JSON.stringify((latestBillTxs ?? []).map((tx) => str(tx.id))),
+    );
     const priorTx = latestBillTxs?.[1];
     const prevPriorTx = latestBillTxs?.[2];
     const billStatus = bRow ? str(bRow.status) : "";
@@ -1976,10 +1997,6 @@ export async function deleteTransaction(
 
   // Primary soft-delete + all reversals + audit log in ONE atomic guarded transaction
   const auditSummary = `Deleted ${id}${reversed.length ? ` (reversed: ${reversed.join(", ")})` : ""}`.slice(0, 300);
-  const guardClauses = [
-    "EXISTS (SELECT 1 FROM money_transactions WHERE id = ? AND deleted_at IS NULL AND revision = ?)",
-  ];
-  const guardArgs: (string | number)[] = [id, num(existing.revision)];
   if (guardedUnsettledIouIds.length > 0) {
     const ph = guardedUnsettledIouIds.map(() => "?").join(", ");
     guardClauses.push(
@@ -2013,6 +2030,9 @@ export async function deleteTransaction(
       if (!stillAlive) throw new HttpError(404, "not_found", `Transaction ${id} was already deleted.`);
       if (num(stillAlive.revision) !== num(existing.revision)) {
         throw new HttpError(409, "conflict", `Transaction ${id} changed. Reload before undoing it.`);
+      }
+      if (billId) {
+        throw new HttpError(409, "bill_changed", "The bill or its payment history changed. Reload before undoing it.");
       }
       throw new HttpError(
         409,
