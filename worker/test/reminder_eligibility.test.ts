@@ -116,3 +116,35 @@ test("a failed recurring send charges release and retries as newly due", async (
   await f.tick();
   assert.deepEqual(f.sent, ["<b>Reminder</b>: retry"]);
 });
+
+test("a paused short tick cannot rewind the next tick's checkpoint between batch statements", async (t) => {
+  const f = fixture(t, 300);
+  const checkpoint = () => f.sql.prepare("SELECT value FROM meta WHERE key = 'reminders:recurring-scan'").get()?.value;
+  const read = f.db.many.bind(f.db);
+  let advanced: unknown;
+  t.mock.method(
+    f.db,
+    "many",
+    async ([due, recurring, ...rest]: Parameters<typeof read>[0]) => {
+      assert.ok(due && recurring);
+      const rows = await read([due, recurring]);
+      await f.tick();
+      advanced = checkpoint();
+      return [...rows, ...(await read(rest))];
+    },
+    { times: 1 },
+  );
+  await f.tick(2);
+  assert.ok(advanced);
+  assert.equal(checkpoint(), advanced);
+});
+
+test("an empty page resets its exact checkpoint before the next sweep", async (t) => {
+  const f = fixture(t, 32);
+  await f.tick(2);
+  f.insert.run("earlier", "earlier", old, "daily", old);
+  assert.equal(await f.tick(), 2);
+  assert.deepEqual(f.sent, []);
+  await f.tick();
+  assert.deepEqual(f.sent, ["<b>Reminder</b>: earlier"]);
+});

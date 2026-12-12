@@ -35,13 +35,19 @@ const MAX_REMINDERS_PER_TICK = 6;
 const RECURRING_PAGE_SIZE = 32;
 const RECURRING_CURSOR = "reminders:recurring-scan";
 const READ_CURSOR = "SELECT value FROM meta WHERE key = ?";
+
+// The batch is not transactional. Keep the starting key and its candidates in
+// one snapshot, including an empty final page that must clear its own key.
 function recurringPage(fromCheckpoint: boolean): string {
-  return `SELECT id, remind_at, sent_at, repeat_rule, recurrence_anchor
-  FROM (${REMINDER_WITH_ANCHOR})
-  WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
-    AND (remind_at, id) > (SELECT json_extract(start, '$[0]'), json_extract(start, '$[1]')
-      FROM (SELECT COALESCE(${fromCheckpoint ? `(${READ_CURSOR})` : "?"}, '["",""]') AS start))
-  ORDER BY remind_at, id LIMIT ${RECURRING_PAGE_SIZE}`;
+  const page = `SELECT id, remind_at, sent_at, repeat_rule, recurrence_anchor
+    FROM (${REMINDER_WITH_ANCHOR})
+    WHERE done_at IS NULL AND sent_at IS NOT NULL AND repeat_rule <> '' AND remind_at <= ?
+      AND (remind_at, id) > (SELECT COALESCE(json_extract(start, '$[0]'), ''),
+        COALESCE(json_extract(start, '$[1]'), '') FROM scan)
+    ORDER BY remind_at, id LIMIT ${RECURRING_PAGE_SIZE}`;
+  if (!fromCheckpoint) return `WITH scan(start) AS (SELECT ?) ${page}`;
+  return `WITH scan(start) AS (SELECT (${READ_CURSOR})), candidates AS (${page})
+    SELECT scan.start, candidates.* FROM scan LEFT JOIN candidates ON true ORDER BY remind_at, id`;
 }
 
 export function isWeekdayDay(day: string): boolean {
@@ -194,7 +200,7 @@ async function processDueReminders(
     // Leave room for checkpointing and a pending one-time reminder.
     if (n >= 4 || sent >= MAX_REMINDERS_PER_TICK || budgetLeft(budget) < (dueRows.length ? 5 : 2)) break;
     spendBudget(budget, 1);
-    page = await ws.all(recurringPage(false), [nowIso, cursor]);
+    page = await ws.all(recurringPage(false), [cursor, nowIso]);
   }
 
   // A concurrent tick may have advanced the scan since the initial batch.
@@ -511,11 +517,7 @@ export async function tickNotificationsForUser(
     },
     {
       sql: recurringPage(true),
-      args: [nowIso, RECURRING_CURSOR],
-    },
-    {
-      sql: READ_CURSOR,
-      args: [RECURRING_CURSOR],
+      args: [RECURRING_CURSOR, nowIso],
     },
     {
       sql: `SELECT source_key, container, item_timestamp, payload_json, generation FROM raw_items
@@ -537,7 +539,7 @@ export async function tickNotificationsForUser(
   }
 
   spendBudget(budget, 1);
-  const [dueRows = [], sentRecurringRows = [], cursorRows = [], eventRows = [], logRows = []] = await ws.many(stmts);
+  const [dueRows = [], sentRecurringRows = [], eventRows = [], logRows = []] = await ws.many(stmts);
   const existingDedupKeys = new Set(logRows.map((r) => str(r.dedup_key)));
 
   // 1. Custom timed reminders ALWAYS fire (even during quiet hours).
@@ -549,8 +551,8 @@ export async function tickNotificationsForUser(
     nowMs,
     nowIso,
     dueRows,
-    sentRecurringRows,
-    str(cursorRows[0]?.value) || null,
+    sentRecurringRows[0]?.id === null ? [] : sentRecurringRows,
+    str(sentRecurringRows[0]?.start) || null,
     budget,
   );
 
