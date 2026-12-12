@@ -1,0 +1,17 @@
+.properties {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--mantine-spacing-md);
+  margin: 0;
+}
+
+.properties dt {
+  color: var(--wb-muted);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.properties dd {
+  margin: 0;
+  font-weight: 600;
+}

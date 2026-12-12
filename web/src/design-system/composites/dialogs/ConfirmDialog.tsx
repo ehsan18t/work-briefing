@@ -1,4 +1,5 @@
 import { Button, Group, Stack } from "@mantine/core";
+import { IconAlertTriangle } from "@tabler/icons-react";
 import { ResponsiveDialog } from "./ResponsiveDialog";
 import type { ConfirmDialogProps } from "./types/Dialog";
 
@@ -6,7 +7,10 @@ export function ConfirmDialog({ opened, onClose, title, children, onConfirm, con
   return (
     <ResponsiveDialog opened={opened} onClose={onClose} title={title}>
       <Stack>
-        <div>{children}</div>
+        <Group wrap="nowrap" align="flex-start" gap="sm">
+          <IconAlertTriangle size={20} color="var(--wb-danger)" className="tw:shrink-0" aria-hidden="true" />
+          <div>{children}</div>
+        </Group>
         <Group justify="flex-end">
           <Button type="button" variant="default" data-autofocus onClick={onClose}>
             Cancel

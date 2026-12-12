@@ -1,12 +1,13 @@
-import { Alert, Button, Paper, Skeleton, Text } from "@mantine/core";
+import { Alert, Button, Group, Skeleton, Text } from "@mantine/core";
+import { IconAlertCircle, IconInbox, IconPlus, IconRestore } from "@tabler/icons-react";
 import { Collection } from "../../design-system/composites/collection/Collection";
 import { ConfirmDialog } from "../../design-system/composites/dialogs/ConfirmDialog";
 import { DetailPanel } from "../../design-system/composites/dialogs/DetailPanel";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
-import { PageHeader } from "../../design-system/composites/layout/PageHeader";
 import type { PreviewState } from "../types/PreviewState";
 import { AddRow } from "./AddRow";
 import { usePatterns } from "./hooks/usePatterns";
+import styles from "./SampleCollection.module.css";
 import type { Dataset } from "./types/Dataset";
 
 export function SampleCollection({ dataset, state }: { dataset: Dataset; state: PreviewState }) {
@@ -14,13 +15,15 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
   const { label, categoryLabel, quantityLabel, singular } = dataset;
   if (state === "loading")
     return (
-      <div role="status">
+      <div className="tw:w-full" role="status">
         Loading {label.toLowerCase()}…<Skeleton height="var(--wb-target)" mt="sm" />
       </div>
     );
   if (sample.unavailable)
     return (
       <Alert
+        w="100%"
+        icon={state === "empty" ? <IconInbox aria-hidden="true" /> : <IconAlertCircle aria-hidden="true" />}
         color={state === "empty" ? "lagoon" : "red"}
         title={state === "empty" ? `No ${label.toLowerCase()} yet` : "Sample unavailable"}
       >
@@ -30,36 +33,42 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
       </Alert>
     );
   return (
-    <Paper p="md" bg="var(--wb-surface)">
-      <PageHeader
-        title={label}
-        description="Open a row for details. Changes stay in this example."
-        actions={
-          !sample.readOnly && (
-            <>
-              <Button variant="subtle" disabled={sample.disabled} onClick={sample.reset.open}>
-                Reset
-              </Button>
-              <Button ref={sample.focusRestored} disabled={sample.disabled} onClick={sample.editor.open}>
-                Add {singular}
-              </Button>
-            </>
-          )
-        }
-      />
-      <Text role="status" size="sm" c="dimmed">
-        {sample.feedback}
-      </Text>
-      <Collection
-        key={sample.revision}
-        rows={sample.rows}
-        label={label}
-        categoryLabel={categoryLabel}
-        quantityLabel={quantityLabel}
-        onOpen={sample.inspect}
-      />
+    <>
+      {!sample.readOnly && (
+        <Group gap="xs">
+          <Button
+            variant="subtle"
+            leftSection={<IconRestore size={18} aria-hidden="true" />}
+            disabled={sample.disabled}
+            onClick={sample.reset.open}
+          >
+            Reset
+          </Button>
+          <Button
+            leftSection={<IconPlus size={18} aria-hidden="true" />}
+            ref={sample.focusRestored}
+            disabled={sample.disabled}
+            onClick={sample.editor.open}
+          >
+            Add {singular}
+          </Button>
+        </Group>
+      )}
+      <div className="tw:w-full tw:min-w-0">
+        <Text role="status" size="sm" mb={sample.feedback ? "sm" : 0} c="var(--wb-success)">
+          {sample.feedback}
+        </Text>
+        <Collection
+          key={sample.revision}
+          rows={sample.rows}
+          label={label}
+          categoryLabel={categoryLabel}
+          quantityLabel={quantityLabel}
+          onOpen={sample.inspect}
+        />
+      </div>
       <DetailPanel opened={sample.inspecting} onClose={sample.details.close} title={sample.selected?.title ?? label}>
-        <dl>
+        <dl className={styles.properties}>
           <dt>{categoryLabel}</dt>
           <dd>{sample.selected?.category}</dd>
           <dt>{quantityLabel}</dt>
@@ -78,6 +87,6 @@ export function SampleCollection({ dataset, state }: { dataset: Dataset; state: 
       >
         This clears filters and selections and removes any {label.toLowerCase()} you added to this example.
       </ConfirmDialog>
-    </Paper>
+    </>
   );
 }

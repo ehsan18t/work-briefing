@@ -11,6 +11,7 @@ export function ResponsiveDialog({ opened, onClose, title, children }: DialogPro
       onClose={onClose}
       title={title}
       fullScreen={fullScreen}
+      radius="md"
       centered
       classNames={styles}
       closeButtonProps={{ "aria-label": "Close dialog" }}

@@ -1,6 +1,6 @@
 .bar {
+  --wb-well: var(--wb-canvas);
   background: var(--wb-surface);
-  border-block-end: 1px solid var(--wb-rule);
   padding-block-start: env(safe-area-inset-top);
 }
 
@@ -26,12 +26,12 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--mantine-spacing-sm);
   min-width: 0;
-  flex: 0 1 38rem;
+  flex: 1 1 42rem;
 }
 
-@media (max-width: 38em) {
+@media (max-width: 42em) {
   .controls {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
   }
 }
 
@@ -39,6 +39,10 @@
   .controls {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.controls select {
+  padding-inline: var(--mantine-spacing-sm) var(--mantine-spacing-xl);
 }
 
 .controls > * {
@@ -69,6 +73,9 @@
 .frame {
   max-inline-size: 100%;
   overflow: auto;
+  background: var(--wb-rule);
+  padding-block: var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-md);
 }
 
 .frame iframe {
@@ -76,6 +83,6 @@
   display: block;
   margin-inline: auto;
   height: 80dvh;
-  outline: 1px solid var(--wb-edge);
-  outline-offset: -1px;
+  box-shadow: var(--mantine-shadow-sm);
+  border-radius: var(--mantine-radius-md);
 }

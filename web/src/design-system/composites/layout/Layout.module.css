@@ -1,0 +1,31 @@
+.header,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+}
+
+.header {
+  justify-content: space-between;
+  margin-block-end: var(--mantine-spacing-md);
+}
+
+.actions {
+  min-width: 0;
+}
+
+.heading {
+  font-size: var(--mantine-h1-font-size);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+.legend {
+  color: var(--wb-accent);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  padding: 0;
+}
