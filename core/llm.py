@@ -7,6 +7,7 @@ import socket
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -220,6 +221,13 @@ class LLMClient:
                 headers=headers,
                 method="POST",
             )
+            # urllib defers host/port checks to open(). Validate only the configured
+            # endpoint here; a malformed redirect may follow a delivered request.
+            if req.type in ("http", "https"):
+                endpoint = urllib.parse.urlsplit(req.full_url)
+                if not endpoint.hostname:
+                    raise ValueError("Model URL has no host")
+                _ = endpoint.port  # Raises for nonnumeric or out-of-range ports.
         try:
             response = urllib.request.urlopen(req, timeout=600)
         except urllib.error.HTTPError as exc:

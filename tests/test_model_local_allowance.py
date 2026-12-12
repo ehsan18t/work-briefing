@@ -4,6 +4,7 @@ import socket
 import ssl
 import sys
 from dataclasses import replace
+from http.client import InvalidURL
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import URLError
@@ -55,6 +56,26 @@ class LocalAllowanceTests(Base):
                     app.cmd_auto(args, self.config, self.db)
                 self.assertEqual(self.used(), 0)
         self.assertEqual(self.open.call_count, 6)  # refused connections use the retry budget
+
+    def test_only_initial_invalid_http_endpoints_are_exempt(self):
+        for url in ("https://model.invalid:bad", "http://localhost:65536", "https:///v1"):
+            with self.subTest(url=url):
+                self.client.spec = replace(self.spec, base_url=url)
+                with self.assertRaises(RuntimeError):
+                    self.generate(retries=1)
+                self.open.assert_not_called()
+                self.assertEqual(self.used(), 0)
+
+        def invalid_redirect(request, **kwargs):
+            request.redirect_dict = {"https://next.invalid:bad": 1}
+            raise InvalidURL("nonnumeric port")
+
+        self.client.spec = replace(self.spec, base_url="http://[::1]:8080/v1")
+        self.open.side_effect = invalid_redirect
+        with self.assertRaisesRegex(RuntimeError, "nonnumeric port"):
+            self.generate()
+        self.open.assert_called_once()
+        self.assertEqual(self.used(), 1)
 
     def test_mixed_retries_count_uncertainty_and_success_but_not_initial_dns(self):
         self.open.side_effect = [URLError(URLError(socket.gaierror(socket.EAI_AGAIN, "temporary"))),
