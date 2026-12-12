@@ -4,6 +4,8 @@
 import {
   budgetLeft,
   type CalendarPayload,
+  claimCalendarAlert,
+  releaseCalendarAlert,
   type SubrequestBudget,
   spendBudget,
   type TokenCache,
@@ -215,6 +217,7 @@ async function processMeetingReminders(
     const meetLink = String(p.meet_link || "");
     const calLink = String(p.link || "");
     const sourceKey = str(row.source_key);
+    const generation = Number(row.generation);
 
     for (const offset of offsets) {
       if (budgetLeft(budget) < 3) break;
@@ -238,12 +241,9 @@ async function processMeetingReminders(
         tokenCache,
         nowMs,
         budget,
+        generation,
       );
-      if (!verified.stillValid) break;
-
-      spendBudget(budget, 1);
-      if (!(await claimDedup(ws, dedupKey))) continue;
-      existingDedupKeys.add(dedupKey);
+      if (!verified.stillValid || budgetLeft(budget) < 3) break;
 
       const liveTitle = verified.payload.title || title;
       const liveMeet = verified.payload.meet_link || meetLink;
@@ -257,7 +257,7 @@ async function processMeetingReminders(
         `<i>${escHtml(startLabel)}</i>`,
       ];
 
-      if (isFirst && cfg.meeting_context_on_first && budgetLeft(budget) >= 2) {
+      if (isFirst && cfg.meeting_context_on_first && budgetLeft(budget) >= 4) {
         const cleanQuery = liveTitle
           .replace(/[^\p{L}\p{N}\s-]/gu, " ")
           .replace(/\s+/g, " ")
@@ -297,11 +297,15 @@ async function processMeetingReminders(
       if (isSafeHttpUrl(liveCal)) rowBtns.push({ text: "Calendar", url: liveCal });
       if (rowBtns.length) buttons.push(rowBtns);
 
+      spendBudget(budget, 1);
+      if (!(await claimCalendarAlert(ws, dedupKey, generation))) continue;
+      existingDedupKeys.add(dedupKey);
       try {
         spendBudget(budget, 1);
         await sendTelegram(env, chatId, lines.join("\n"), buttons);
       } catch (err) {
-        await releaseDedup(ws, dedupKey);
+        spendBudget(budget, 1);
+        await releaseCalendarAlert(ws, dedupKey, generation);
         console.error("meeting alert send failed", err instanceof Error ? err.message : "unknown");
       }
     }
@@ -453,7 +457,8 @@ export async function tickNotificationsForUser(
       args: [nowIso],
     },
     {
-      sql: `SELECT source_key, item_timestamp, payload_json FROM raw_items
+      sql: `SELECT source_key, item_timestamp, payload_json, generation FROM raw_items
+            JOIN google_connection ON google_connection.id = 1 AND google_connection.status = 'connected'
             WHERE source_type = 'calendar' AND item_timestamp >= ? AND item_timestamp <= ?
             ORDER BY item_timestamp ASC LIMIT 40`,
       args: [fromIso, toIso],
