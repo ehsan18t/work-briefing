@@ -33,12 +33,15 @@ export function TaskEditor({
               {conflict.planned_date ? ` · planned ${day(conflict.planned_date, timezone)}` : ""}
               {conflict.due_date ? ` · due ${day(conflict.due_date, timezone)}` : ""} · {conflict.status}
             </Text>
+            <Text size="sm" mt="xs">
+              Saving replaces the latest values only in fields you changed. Other changes are kept.
+            </Text>
             <Group mt="sm" gap="xs">
               <Button loading={pending} disabled={!form.values.title.trim()} onClick={overwrite}>
-                Save my draft over it
+                Save my edits
               </Button>
               <Button variant="default" disabled={pending} onClick={reload}>
-                Use the latest
+                Discard my edits
               </Button>
             </Group>
           </Alert>
