@@ -10,6 +10,14 @@ export function defaultSavingsError(minor = 0) {
   }
 }
 
+export function timezoneError(timezone: string) {
+  if (!timezone?.trim()) return "Choose a timezone.";
+}
+
+export function modelProfileError(profile: string, profiles: string[]) {
+  if (!profile?.trim() || !profiles.includes(profile)) return "Choose a profile listed in the model JSON.";
+}
+
 function overridesText(map: Record<string, string>): string {
   return Object.entries(map)
     .map(([k, v]) => `${k} = ${v}`)
@@ -80,6 +88,10 @@ export function serializeDraft({
 }: ReturnType<typeof createDraft>): Settings {
   const llm = parseModels(models);
   if (!llm) throw new Error("Enter valid JSON with profiles and models objects under Model.");
+  const zoneError = timezoneError(values.user.timezone);
+  if (zoneError) throw new Error(`Profile: ${zoneError}`);
+  const profileError = modelProfileError(values.llm.profile, Object.keys(llm.profiles));
+  if (profileError) throw new Error(`Model: ${profileError}`);
   const savingsError = defaultSavingsError(values.money?.default_monthly_savings_minor);
   if (savingsError) throw new Error(`Notifications: ${savingsError}`);
   if (unreadableOverrides)
