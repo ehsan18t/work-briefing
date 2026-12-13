@@ -1,6 +1,6 @@
 import { useTabsContext } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import type { MoneyTransactionView } from "../../../../../shared/types";
 import { api } from "../../../api";
 import { maskMoneyText } from "../../../components/money/MoneyModals";
@@ -8,24 +8,36 @@ import type { Filters, MoneyView } from "../types/money";
 import { useMoneyConfirm } from "./useMoneyConfirm";
 import { useMoneyFeedback } from "./useMoneyFeedback";
 
+const PAGE_SIZE = 150;
+const MAX_RESULTS = 2000;
+
 export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
   const { confirm, confirmation } = useMoneyConfirm(data.currency, hidden);
   const { value } = useTabsContext();
   const { invalidate, errText } = useMoneyFeedback(data.currency, hidden);
-  const { txQuery, txKind, txUnassignedOnly, params } = filters;
-  const txList = useQuery({
-    queryKey: [
-      "money",
-      "transactions",
-      params.month ?? "all",
-      txQuery,
-      txKind,
-      params.account ?? null,
-      txUnassignedOnly,
-    ],
-    queryFn: () => api.moneyTransactions({ ...params, limit: 150 }),
-    enabled: value === "transactions",
+  const { params } = filters;
+  const active = value === "transactions";
+  const txList = useInfiniteQuery({
+    queryKey: ["money", "transactions", active ? params : null],
+    enabled: active,
+    gcTime: 0,
+    // REST returns a prefix, not a cursor or total. Replace it on each expansion.
+    maxPages: 1,
+    initialPageParam: PAGE_SIZE,
+    queryFn: async ({ pageParam, signal }) => {
+      const limit = Math.min(pageParam + 1, MAX_RESULTS);
+      const { transactions } = await api.moneyTransactions({ ...params, limit });
+      signal.throwIfAborted();
+      const more = transactions.length > pageParam;
+      // Text search post-filters up to twice the limit, so even a short page can miss older matches.
+      const sparse = !more && Boolean(params.q.trim());
+      const capped = transactions.length === MAX_RESULTS || (sparse && limit * 2 >= MAX_RESULTS);
+      const next = more || (sparse && !capped) ? Math.min(pageParam + PAGE_SIZE, MAX_RESULTS) : undefined;
+      return { transactions: transactions.slice(0, pageParam), more, capped, next };
+    },
+    getNextPageParam: (page) => page.next,
   });
+  const loadMore = () => txList.fetchNextPage({ cancelRefetch: false });
   const deleteTx = useMutation({
     mutationFn: (id: string) => api.moneyDeleteTransaction(id),
     onSuccess: (res) => {
@@ -63,5 +75,5 @@ export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
       () => deleteTx.mutate(t.id),
     );
   }
-  return { confirmation, undoTransaction, txList, deleteTx, assignTx, errText };
+  return { confirmation, undoTransaction, txList, loadMore, deleteTx, assignTx, errText };
 }
