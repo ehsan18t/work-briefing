@@ -2,6 +2,7 @@ import { Button, Stack, Text } from "@mantine/core";
 import { IconDeviceFloppy } from "@tabler/icons-react";
 import { ConfirmDialog } from "../../design-system/composites/dialogs/ConfirmDialog";
 import { BriefSettings } from "./BriefSettings";
+import { useGoogleConnectGuard } from "./hooks/useGoogleConnectGuard";
 import { useGoogleOptions } from "./hooks/useGoogleOptions";
 import { useSettingsForm } from "./hooks/useSettingsForm";
 import { useSettingsLeaveGuard } from "./hooks/useSettingsLeaveGuard";
@@ -14,9 +15,10 @@ import { Sources } from "./Sources";
 import { TelegramCard } from "./TelegramCard";
 import type { SettingsFormProps } from "./types/form";
 
-export function SettingsForm(props: SettingsFormProps) {
+export function SettingsForm(props: SettingsFormProps & { setGoogleBlocked: (blocked: boolean) => void }) {
   const { form, opts, dirty, pending, save } = useSettingsForm(props);
   const leave = useSettingsLeaveGuard(dirty || pending);
+  useGoogleConnectGuard(dirty || pending, props.setGoogleBlocked);
   const { tab, defaults, needsSave } = props;
   const spaces = useGoogleOptions("spaces");
   const calendars = useGoogleOptions("calendars");
