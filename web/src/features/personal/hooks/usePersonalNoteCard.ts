@@ -45,6 +45,6 @@ export function usePersonalNoteCard({ note, onEdit }: PersonalNoteCardProps) {
     edit: () => onEdit(note),
     togglePin: () => update.mutate({ pinned: !note.pinned }),
     toggleItem: (index: number) => (event: ChangeEvent<HTMLInputElement>) =>
-      update.mutate({ toggle_items: [{ item: index, checked: event.currentTarget.checked }] }),
+      update.mutate({ revision: note.revision, toggle_items: [{ item: index, checked: event.currentTarget.checked }] }),
   };
 }
