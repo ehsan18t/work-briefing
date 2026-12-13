@@ -90,7 +90,12 @@ export function LogTransactionModal(props: LogTransactionModalProps) {
             disabled={posting.locked}
             label="To account"
             required={!defaultCash}
-            description={!posting.locked && defaultCash && `Leave empty to transfer to ${defaultCash.name} (cash).`}
+            description={
+              !posting.locked &&
+              defaultCash &&
+              form.values.toAccount === null &&
+              `Leave empty to transfer to ${defaultCash.name} (cash).`
+            }
             placeholder="Pick destination account"
             clearable
             data={accOptions.map((option) => ({ ...option, disabled: option.value === form.values.account }))}
