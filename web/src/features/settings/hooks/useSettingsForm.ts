@@ -11,15 +11,6 @@ export function useSettingsForm({ initial, version: initialVersion }: SettingsFo
   const [initialDraft] = useState(() => createDraft(initial));
   const form = useForm({ initialValues: initialDraft });
   const version = useRef(initialVersion);
-  const lastSeen = useRef(initialVersion);
-  useEffect(() => {
-    if (initialVersion === lastSeen.current) return;
-    lastSeen.current = initialVersion;
-    if (form.isDirty() || version.current === initialVersion) return;
-    version.current = initialVersion;
-    form.setInitialValues(createDraft(initial));
-    form.reset();
-  }, [form, initial, initialVersion]);
 
   const save = useMutation({
     mutationFn: (draft: SettingsDraft) => api.saveSettings(serializeDraft(draft), version.current),
@@ -51,6 +42,13 @@ export function useSettingsForm({ initial, version: initialVersion }: SettingsFo
       notifications.show({ color: "danger", title: "Not saved", message: err.message, autoClose: 10_000 });
     },
   });
+
+  useEffect(() => {
+    if (initialVersion <= version.current || save.isPending || form.isDirty()) return;
+    version.current = initialVersion;
+    form.setInitialValues(createDraft(initial));
+    form.reset();
+  }, [form, initial, initialVersion, save.isPending]);
 
   const discovered = useQuery({ queryKey: ["discovered"], queryFn: api.discovered });
   return {
