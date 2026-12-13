@@ -154,7 +154,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                       placeholder="Assign account..."
                       data={accSelectData}
                       value={null}
-                      disabled={assignTx.isPending && assignTx.variables?.id === t.id}
+                      disabled={assignTx.pending.has(t.id)}
                       aria-label={`Assign account to ${t.id}`}
                       onChange={(val) => {
                         if (val) assignTx.mutate({ id: t.id, account: val });
@@ -185,7 +185,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                       variant="subtle"
                       color="danger"
                       onClick={() => undoTransaction(t)}
-                      loading={deleteTx.isPending && deleteTx.variables === t.id}
+                      loading={deleteTx.pending.has(t.id)}
                     >
                       <IconTrash size={14} />
                     </ActionIcon>
