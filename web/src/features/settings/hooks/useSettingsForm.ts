@@ -110,6 +110,8 @@ export function useSettingsForm({ initial, version: initialVersion }: SettingsFo
       const baseline = serializeDraft(form.getInitialValues());
       // The 409 response does not flag unreadable settings that fell back to defaults.
       const latest = await api.settings();
+      // Even an unreadable revision rules out choosing an older snapshot on retry.
+      if (Number.isSafeInteger(latest.version)) seenVersion.current = Math.max(seenVersion.current, latest.version);
       const reported = conflict?.body.version;
       if (
         latest.invalid ||
@@ -120,7 +122,6 @@ export function useSettingsForm({ initial, version: initialVersion }: SettingsFo
       ) {
         throw new Error("Could not verify the latest settings. Your edits are still here. Try again.");
       }
-      seenVersion.current = latest.version;
       const saved = createDraft(latest.settings);
       const roundTrip = serializeDraft(saved);
       if (
