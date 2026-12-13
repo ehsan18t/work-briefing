@@ -1,7 +1,6 @@
 import { Alert, NumberInput, Select, Stack, Text } from "@mantine/core";
 import { MoneyActions } from "../../components/money/MoneyActions";
 import { fmtMoney } from "../../components/money/MoneyModals";
-import { accountOptions } from "../../components/money/moneyOptions";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { useSettlement } from "./hooks/useSettlement";
 import type { SettlementProps } from "./types/money";
@@ -9,9 +8,18 @@ import type { SettlementProps } from "./types/money";
 export function SettlementDialog(props: SettlementProps) {
   const { item, data: d, hidden } = props;
   const cur = d.currency;
-  const accSelectData = accountOptions(d.accounts);
-  const { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, canSubmit, submit } =
-    useSettlement(props);
+  const {
+    settleIouAmt,
+    setSettleIouAmt,
+    settleIouAcc,
+    setSettleIouAcc,
+    posting,
+    canSubmit,
+    invalidAmount,
+    staleAccount,
+    accSelectData,
+    submit,
+  } = useSettlement(props);
   return (
     <ResponsiveDialog
       opened
@@ -35,7 +43,7 @@ export function SettlementDialog(props: SettlementProps) {
           placeholder="Enter amount"
           required
           clampBehavior="none"
-          error={settleIouAmt !== "" && !canSubmit ? "Enter a valid payment of at least 0.01." : null}
+          error={invalidAmount ? "Enter a valid payment of at least 0.01." : null}
           min={0.01}
           decimalScale={2}
           disabled={posting.locked}
@@ -44,8 +52,15 @@ export function SettlementDialog(props: SettlementProps) {
         />
         <Select
           label="Account (Bank / bKash / Cash)"
-          placeholder="Leave empty for Unassigned"
+          placeholder={staleAccount ? "Unavailable account" : "Unassigned"}
           clearable
+          clearButtonProps={{ "aria-label": "Clear account", "aria-hidden": false, tabIndex: 0 }}
+          error={
+            !posting.locked && staleAccount
+              ? "Account unavailable. Clear the selection or choose another account."
+              : null
+          }
+          nothingFoundMessage="No active accounts"
           data={accSelectData}
           disabled={posting.locked}
           value={settleIouAcc}

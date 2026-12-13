@@ -1,6 +1,7 @@
-import { Button, Stack, Text } from "@mantine/core";
+import { Button, Group, Radio, Stack, Text } from "@mantine/core";
 import { IconDeviceFloppy } from "@tabler/icons-react";
 import { ConfirmDialog } from "../../design-system/composites/dialogs/ConfirmDialog";
+import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { BriefSettings } from "./BriefSettings";
 import { useGoogleConnectGuard } from "./hooks/useGoogleConnectGuard";
 import { useGoogleOptions } from "./hooks/useGoogleOptions";
@@ -16,7 +17,8 @@ import { TelegramCard } from "./TelegramCard";
 import type { SettingsFormProps } from "./types/form";
 
 export function SettingsForm(props: SettingsFormProps & { setGoogleBlocked: (blocked: boolean) => void }) {
-  const { form, opts, dirty, pending, save } = useSettingsForm(props);
+  const settings = useSettingsForm(props);
+  const { form, opts, dirty, pending, save, conflict, comparing, comparison } = settings;
   const leave = useSettingsLeaveGuard(dirty || pending);
   useGoogleConnectGuard(dirty || pending, props.setGoogleBlocked);
   const { tab, defaults, needsSave } = props;
@@ -44,15 +46,78 @@ export function SettingsForm(props: SettingsFormProps & { setGoogleBlocked: (blo
           {tab === "notifications" && <NotificationsSettings form={form} />}
         </Stack>
       </div>
-      {(dirty || pending || needsSave) && (
+      {(dirty || pending || needsSave || conflict) && (
         <footer className={styles.saveBar}>
           <Text size="sm" c="dimmed" role="status">
-            {pending ? "Saving…" : dirty ? "Unsaved changes" : "Applies on next refresh"}
+            {conflict
+              ? "Settings changed"
+              : pending
+                ? "Saving…"
+                : dirty
+                  ? "Unsaved changes"
+                  : "Applies on next refresh"}
           </Text>
-          <Button leftSection={<IconDeviceFloppy aria-hidden />} onClick={save} loading={pending}>
-            Save settings
+          <Button
+            leftSection={!conflict && <IconDeviceFloppy aria-hidden />}
+            onClick={save}
+            loading={pending || comparing}
+          >
+            {conflict ? "Compare changes" : "Save settings"}
           </Button>
         </footer>
+      )}
+      {comparison && leave.status !== "blocked" && (
+        <ResponsiveDialog opened onClose={settings.close} title="Compare settings">
+          <Stack>
+            <Text size="sm">
+              Only your edits that differ from saved version {comparison.version} are shown. Other saved changes stay in
+              place. Lists are replaced as a whole.
+            </Text>
+            {comparison.changes.length === 0 && <Text>No edits to reapply.</Text>}
+            {comparison.changes.map((change, index) => (
+              <div key={change.path} className="tw:wrap-anywhere">
+                <Text fw={600}>{change.path}</Text>
+                <Text size="sm">Your draft: {change.mine}</Text>
+                <Text size="sm">Saved: {change.latest}</Text>
+                {change.overlap && (
+                  <Radio.Group
+                    label={`Both changed. Which ${change.path} value should the draft use?`}
+                    value={settings.choices[index] ?? ""}
+                    onChange={(value) => settings.choose(index, value)}
+                  >
+                    <Group>
+                      <Radio value="mine" label="Use mine" />
+                      <Radio value="saved" label="Keep saved" />
+                    </Group>
+                  </Radio.Group>
+                )}
+              </div>
+            ))}
+            {settings.outdated ? (
+              <Text role="alert">Settings changed again. Close and compare again.</Text>
+            ) : (
+              <Text size="sm">Reapply updates your draft only. Review it before saving.</Text>
+            )}
+            <Group justify="flex-end">
+              <Button variant="default" data-autofocus onClick={settings.close}>
+                Keep editing
+              </Button>
+              <Button
+                variant="outline"
+                color="danger"
+                disabled={settings.outdated}
+                onClick={() => settings.resolve(false)}
+              >
+                Discard my draft
+              </Button>
+              {comparison.changes.length > 0 && (
+                <Button disabled={settings.outdated || settings.undecided} onClick={() => settings.resolve(true)}>
+                  Reapply edits
+                </Button>
+              )}
+            </Group>
+          </Stack>
+        </ResponsiveDialog>
       )}
       {leave.status === "blocked" && (
         <ConfirmDialog

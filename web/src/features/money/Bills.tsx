@@ -64,7 +64,7 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
                   <Button
                     variant="subtle"
                     leftSection={<IconClockPause size={16} aria-hidden />}
-                    loading={snoozeBillMut.isPending && snoozeBillMut.variables === b.id}
+                    loading={snoozeBillMut.pending.has(b.id)}
                     onClick={() => snoozeBillMut.mutate(b.id)}
                   >
                     Snooze 2d
@@ -72,8 +72,8 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
                   <BillActions
                     name={b.name}
                     paused={b.status === "paused"}
-                    toggling={toggleBillStatusMut.isPending && toggleBillStatusMut.variables?.id === b.id}
-                    deleting={deleteBillMut.isPending && deleteBillMut.variables === b.id}
+                    toggling={toggleBillStatusMut.pending.has(b.id)}
+                    deleting={deleteBillMut.pending.has(b.id)}
                     onToggle={() => toggleBillStatusMut.mutate(b)}
                     onDelete={() => deleteBill(b)}
                   />
@@ -139,7 +139,7 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
                     variant="subtle"
                     color="danger"
                     leftSection={<IconX size={16} aria-hidden />}
-                    loading={cancelPlannedMut.isPending && cancelPlannedMut.variables === p.id}
+                    loading={cancelPlannedMut.pending.has(p.id)}
                     onClick={() => cancelPlanned(p)}
                   >
                     Cancel

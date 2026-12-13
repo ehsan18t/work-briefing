@@ -1,6 +1,8 @@
 import { NumberInput, TextInput } from "@mantine/core";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
+import { defaultSavingsError, MAX_DEFAULT_SAVINGS } from "./draft";
 import { Section } from "./Section";
+import { integerInput } from "./settingsIntegers";
 import type { FormProps } from "./types/form";
 
 export function MoneyPreferences({
@@ -9,6 +11,8 @@ export function MoneyPreferences({
   changeCurrency,
 }: FormProps & { changeTarget: (v: number | string) => void; changeCurrency: (value: string) => void }) {
   const v = form.values;
+  const target = v.money?.default_monthly_savings_minor;
+  const error = defaultSavingsError(target);
   return (
     <Section
       title="Money preferences"
@@ -23,20 +27,20 @@ export function MoneyPreferences({
         />
         <NumberInput
           label="Default monthly savings target"
+          description={error ? undefined : `Maximum: ${MAX_DEFAULT_SAVINGS.toLocaleString("en-US")}`}
+          error={error}
           min={0}
+          clampBehavior="none"
           allowNegative={false}
-          allowDecimal={false}
-          value={v.money?.default_monthly_savings_minor ? Math.round(v.money.default_monthly_savings_minor / 100) : ""}
+          decimalScale={2}
+          value={target ? target / 100 : ""}
           placeholder="0"
           onChange={changeTarget}
         />
       </FieldGroup>
-      <NumberInput
-        label="Early salary cutoff day"
+      <TextInput
         description="Salary logged on/after this day auto-assigns to next month"
-        min={1}
-        max={28}
-        {...form.getInputProps("money.early_salary_day")}
+        {...integerInput(form, "money.early_salary_day")}
       />
     </Section>
   );
