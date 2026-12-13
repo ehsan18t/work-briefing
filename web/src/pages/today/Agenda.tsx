@@ -1,14 +1,14 @@
 import { ActionIcon, Button, Group, Text, Title, Tooltip, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { IconBrain, IconCalendarEvent, IconChevronDown, IconExternalLink, IconVideo } from "@tabler/icons-react";
 import type { ReactNode } from "react";
+import { ContextDrawer } from "../../components/ContextDrawer";
 import { meetingTime } from "../../format";
-import { AgendaNotes } from "./AgendaNotes";
 import { useAgenda } from "./hooks/useAgenda";
 import styles from "./Today.module.css";
 import type { AgendaData } from "./types/brief";
 
 export function Agenda({ brief, children }: { brief: AgendaData | undefined; children: ReactNode }) {
-  const { expanded, toggle, days, next, nextTime, contextFor, selected, notes, closeNotes, searchContext } =
+  const { expanded, toggle, days, next, nextTime, contextFor, selected, closeContext, selectTask, searchContext } =
     useAgenda(brief);
   return (
     <aside className={styles.agenda} aria-label="Agenda and refresh history">
@@ -81,11 +81,11 @@ export function Agenda({ brief, children }: { brief: AgendaData | undefined; chi
                                 Join
                               </Button>
                             )}
-                            <Tooltip label="Linked meeting notes">
+                            <Tooltip label="Meeting context">
                               <ActionIcon
                                 variant="subtle"
                                 color="neutral"
-                                aria-label={`Linked notes for ${m.title}`}
+                                aria-label={`Meeting context for ${m.title}`}
                                 onClick={contextFor(m.id)}
                               >
                                 <IconBrain aria-hidden size={18} stroke={1.8} />
@@ -125,7 +125,16 @@ export function Agenda({ brief, children }: { brief: AgendaData | undefined; chi
         )}
         {children}
       </div>
-      {selected && <AgendaNotes title={selected.title} notes={notes} onClose={closeNotes} onSearch={searchContext} />}
+      {selected && (
+        <ContextDrawer
+          eventId={selected.id}
+          fallbackTitle={selected.title}
+          timezone={brief?.timezone}
+          onClose={closeContext}
+          onSelectTask={selectTask}
+          onSearchByTitle={searchContext}
+        />
+      )}
     </aside>
   );
 }

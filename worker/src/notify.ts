@@ -358,7 +358,7 @@ async function processMeetingReminders(
         if (cleanQuery.length >= 2) {
           try {
             spendBudget(budget, 1);
-            const ctx = await getMeetingAlertContext(ws, cleanQuery);
+            const ctx = await getMeetingAlertContext(ws, cleanQuery, settings);
             if (ctx.open_tasks.length) {
               lines.push("\n<b>Open tasks &amp; commitments</b>");
               for (const t of ctx.open_tasks.slice(0, 4)) {

@@ -20,10 +20,10 @@ import type { ConsentReceipt, Preview } from "../../shared/ai_preview";
 import type { AiSettingsResponse } from "../../shared/ai_settings_api";
 import { type HostedTranscriptResult, isHostedTranscriptResult } from "../../shared/ai_transcript_result.ts";
 import type {
-  AgendaNote,
   Brief,
   ContextBundle,
   Me,
+  MeetingContextBundle,
   MeetingMemory,
   MoneyAccountView,
   MoneyAffordabilityResult,
@@ -385,8 +385,8 @@ export const api = {
     },
   ) => call<{ note: PersonalNoteView }>("PATCH", `/api/personal-notes/${id}`, patch),
   deletePersonalNote: (id: string) => call<{ ok: true }>("DELETE", `/api/personal-notes/${id}`),
-  agendaNotes: (event: string) =>
-    call<{ notes: AgendaNote[] }>("GET", `/api/agenda-notes?${new URLSearchParams({ event })}`),
+  meetingContext: (event: string) =>
+    call<MeetingContextBundle>("GET", `/api/meeting-context?${new URLSearchParams({ event })}`),
   context: (q: string) => call<ContextBundle>("GET", `/api/context?${new URLSearchParams({ q })}`),
   meetings: (q = "") => call<{ meetings: MeetingMemory[] }>("GET", `/api/meetings?${new URLSearchParams({ q })}`),
   reminders: () => call<{ reminders: ReminderView[] }>("GET", "/api/reminders"),

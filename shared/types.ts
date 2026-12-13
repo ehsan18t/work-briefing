@@ -128,6 +128,17 @@ export type AgendaNote = {
   link: string;
 };
 
+export type MeetingNoteTab = {
+  kind: "quick" | "full";
+  body: string;
+};
+
+export type SeriesDoc = {
+  file_id: string;
+  title: string;
+  link: string;
+};
+
 export type MeetingMemory = {
   file_id: string;
   title: string;
@@ -138,6 +149,7 @@ export type MeetingMemory = {
   waiting_on_others: { owner: string; item: string; due: string }[];
   open_questions: string[];
   link: string;
+  note_tab?: MeetingNoteTab | null;
 };
 
 export type ContextBundle = {
@@ -149,6 +161,28 @@ export type ContextBundle = {
   notes: NoteView[];
   personal_notes: PersonalNoteView[];
   upcoming_meetings: UpcomingMeeting[];
+};
+
+export type MeetingContextEvent = {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  day: string;
+  all_day: boolean;
+  rsvp: string;
+  organizer: string;
+  attendees: string[];
+  link: string;
+  meet_link: string;
+  location: string;
+  project: string;
+  series_docs: SeriesDoc[];
+};
+
+export type MeetingContextBundle = ContextBundle & {
+  event: MeetingContextEvent;
+  series_meetings: MeetingMemory[];
 };
 
 export type UpcomingMeeting = {

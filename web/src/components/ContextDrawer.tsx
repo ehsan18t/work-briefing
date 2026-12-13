@@ -11,49 +11,146 @@ import {
   Text,
   UnstyledButton,
 } from "@mantine/core";
-import { IconExternalLink } from "@tabler/icons-react";
+import { IconExternalLink, IconFileText, IconVideo } from "@tabler/icons-react";
 import { parseChecklist } from "../../../shared/checklist";
-import { useContextSearch } from "../app/hooks/useContextSearch";
 import { LoadError } from "../design-system/composites/layout/LoadError";
+import { useContextDrawer } from "../features/context/hooks/useContextDrawer";
+import { MeetingCard } from "../features/context/MeetingCard";
+import type { ContextDrawerProps } from "../features/context/types/context";
 import { day, meetingTime, PRIORITY_META } from "../format";
 import { EmptyState } from "./EmptyState";
 import { SectionHeader } from "./SectionHeader";
 
-export function ContextDrawer({
-  query,
-  timezone = "UTC",
-  onClose,
-  onSelectTask,
-}: {
-  query: string;
-  timezone?: string;
-  onClose: () => void;
-  onSelectTask: (id: string) => void;
-}) {
-  const { ctx, openTask } = useContextSearch(query, onSelectTask);
-  const d = ctx.data;
+export function ContextDrawer(props: ContextDrawerProps) {
+  const { timezone = "UTC", onClose, onSearchByTitle } = props;
+  const {
+    isMeeting,
+    heading,
+    subtitle,
+    event,
+    seriesMeetings,
+    data: d,
+    isPending,
+    error,
+    openTask,
+  } = useContextDrawer(props);
+
+  const hasContent = Boolean(
+    d &&
+      (d.open_tasks.length ||
+        d.waiting_on_others.length ||
+        seriesMeetings.length ||
+        d.meetings.length ||
+        d.upcoming_meetings.length ||
+        d.personal_notes.length ||
+        d.notes.length ||
+        d.recently_closed_tasks.length ||
+        event?.series_docs.length),
+  );
+
+  const relatedTitle = isMeeting
+    ? seriesMeetings.length > 0 && event?.project
+      ? `Related in ${event.project}`
+      : seriesMeetings.length > 0
+        ? "Related meetings"
+        : "Related past meetings"
+    : "Past meetings & decisions";
+
   return (
     <Drawer
       opened
       onClose={onClose}
+      closeButtonProps={{ "aria-label": isMeeting ? "Close meeting context" : "Close context and memory" }}
       position="right"
-      size="min(100%,34rem)"
+      size="min(100%,36rem)"
       classNames={{ content: "tw:bg-surface", header: "tw:bg-surface tw:border-b tw:border-rule" }}
       title={
         <span className="tw:grid tw:gap-1 tw:font-semibold">
-          Context and memory
-          <span className="tw:font-normal tw:text-body tw:text-muted tw:line-clamp-2">{query}</span>
+          {heading}
+          <span className="tw:font-normal tw:text-body tw:text-muted tw:line-clamp-2">{subtitle}</span>
         </span>
       }
     >
-      {ctx.isPending && <Loader size="sm" mt="md" />}
-      {ctx.error && (
+      {isPending && <Loader size="sm" mt="md" aria-label={`Loading ${heading.toLowerCase()}`} />}
+      {error && (
         <div className="tw:mt-4">
-          <LoadError title="Context unavailable" message={ctx.error.message} />
+          <LoadError title="Context unavailable" message={error.message} />
         </div>
       )}
       {d && (
         <Stack gap="lg" pt="md">
+          {event && (
+            <Paper p="sm" radius="md" className="wb-surface-subtle">
+              <Stack gap="xs">
+                <div className="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-2">
+                  <Text size="xs" c="dimmed" className="wb-tabular">
+                    {[
+                      event.day ? day(event.day, timezone) : "",
+                      event.start ? meetingTime(event.start, event.end, timezone, event.all_day) : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Text>
+                  <Group gap={6} wrap="wrap">
+                    {event.project && (
+                      <Badge size="xs" variant="light" color="accent">
+                        {event.project}
+                      </Badge>
+                    )}
+                    {event.rsvp === "needsAction" && (
+                      <Badge size="xs" variant="light" color="warning">
+                        Needs RSVP
+                      </Badge>
+                    )}
+                    {event.rsvp === "tentative" && (
+                      <Badge size="xs" variant="light" color="neutral">
+                        Tentative
+                      </Badge>
+                    )}
+                  </Group>
+                </div>
+
+                {(event.meet_link || event.link || event.series_docs.length > 0) && (
+                  <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-x-4 tw:gap-y-1">
+                    {event.meet_link && (
+                      <Anchor
+                        href={event.meet_link}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="tw:inline-flex tw:items-center tw:gap-1 tw:shrink-0 tw:whitespace-nowrap tw:text-caption tw:font-medium tw:min-h-target"
+                      >
+                        <IconVideo size={15} aria-hidden /> Join Meet
+                      </Anchor>
+                    )}
+                    {event.link && (
+                      <Anchor
+                        href={event.link}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="tw:inline-flex tw:items-center tw:gap-1 tw:shrink-0 tw:whitespace-nowrap tw:text-caption tw:font-medium tw:min-h-target"
+                      >
+                        Calendar <IconExternalLink size={14} aria-hidden />
+                      </Anchor>
+                    )}
+                    {event.series_docs.map((doc) => (
+                      <Anchor
+                        key={doc.file_id}
+                        href={doc.link}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="tw:inline-flex tw:items-center tw:gap-1 tw:max-w-full tw:text-caption tw:font-medium tw:min-h-target"
+                      >
+                        <IconFileText size={14} aria-hidden className="tw:shrink-0" />
+                        <span className="tw:truncate">{doc.title}</span>
+                        <IconExternalLink size={13} aria-hidden className="tw:shrink-0" />
+                      </Anchor>
+                    ))}
+                  </div>
+                )}
+              </Stack>
+            </Paper>
+          )}
+
           {d.open_tasks.length > 0 && (
             <Stack gap="xs">
               <SectionHeader title="Open tasks & commitments" count={d.open_tasks.length} />
@@ -111,64 +208,20 @@ export function ContextDrawer({
             </Stack>
           )}
 
+          {seriesMeetings.length > 0 && (
+            <Stack gap="xs">
+              <SectionHeader title="Previous in this series" count={seriesMeetings.length} />
+              {seriesMeetings.map((m) => (
+                <MeetingCard key={m.file_id} meeting={m} timezone={timezone} />
+              ))}
+            </Stack>
+          )}
+
           {d.meetings.length > 0 && (
             <Stack gap="xs">
-              <SectionHeader title="Past meetings & decisions" count={d.meetings.length} />
+              <SectionHeader title={relatedTitle} count={d.meetings.length} />
               {d.meetings.map((m) => (
-                <Paper key={m.file_id} p="sm" radius="md" className="wb-surface-subtle">
-                  <Stack gap={6}>
-                    <Group justify="space-between" wrap="nowrap" gap="xs">
-                      <Stack gap={1} style={{ minWidth: 0 }}>
-                        <Text size="sm" fw={600}>
-                          {m.title}
-                        </Text>
-                        <Text size="xs" c="dimmed" className="wb-mono">
-                          {m.date}
-                        </Text>
-                      </Stack>
-                      <Button
-                        variant="subtle"
-                        component="a"
-                        href={m.link}
-                        target="_blank"
-                        rel="noreferrer"
-                        rightSection={<IconExternalLink size={12} />}
-                      >
-                        Doc
-                      </Button>
-                    </Group>
-                    {m.summary && (
-                      <Text size="xs" lh={1.5}>
-                        {m.summary}
-                      </Text>
-                    )}
-                    {m.decisions.length > 0 && (
-                      <Stack gap={2}>
-                        <Text size="xs" fw={600} c="dimmed">
-                          Decisions
-                        </Text>
-                        {m.decisions.map((dec) => (
-                          <Text key={dec} size="xs" lh={1.45}>
-                            · {dec}
-                          </Text>
-                        ))}
-                      </Stack>
-                    )}
-                    {m.my_action_items.length > 0 && (
-                      <Stack gap={2}>
-                        <Text size="xs" fw={600} c="dimmed">
-                          Your commitments
-                        </Text>
-                        {m.my_action_items.map((a) => (
-                          <Text key={a.task} size="xs" lh={1.45}>
-                            · {a.task}
-                            {a.requester ? ` (${a.requester})` : ""}
-                          </Text>
-                        ))}
-                      </Stack>
-                    )}
-                  </Stack>
-                </Paper>
+                <MeetingCard key={m.file_id} meeting={m} timezone={timezone} />
               ))}
             </Stack>
           )}
@@ -178,28 +231,26 @@ export function ContextDrawer({
               <SectionHeader title="Upcoming meetings" count={d.upcoming_meetings.length} />
               {d.upcoming_meetings.map((m) => (
                 <Paper key={m.id} p="xs" radius="md" className="wb-surface-subtle">
-                  <Group justify="space-between" wrap="nowrap" gap="xs">
-                    <Stack gap={1} style={{ minWidth: 0 }}>
+                  <div className="tw:flex tw:items-center tw:justify-between tw:gap-3">
+                    <Stack gap={1} className="tw:min-w-0 tw:grow">
                       <Text size="sm" fw={500} truncate>
                         {m.title}
                       </Text>
-                      <Text size="xs" c="dimmed" className="wb-mono">
-                        {day(m.day)} · {meetingTime(m.start, m.end, timezone, m.all_day)}
+                      <Text size="xs" c="dimmed" className="wb-tabular">
+                        {day(m.day, timezone)} · {meetingTime(m.start, m.end, timezone, m.all_day)}
                       </Text>
                     </Stack>
                     {(m.meet_link || m.link) && (
-                      <Button
-                        variant="subtle"
-                        component="a"
+                      <Anchor
                         href={m.meet_link || m.link}
                         target="_blank"
                         rel="noreferrer"
-                        rightSection={<IconExternalLink size={12} />}
+                        className="tw:inline-flex tw:items-center tw:gap-1 tw:shrink-0 tw:whitespace-nowrap tw:text-caption tw:font-medium tw:min-h-target"
                       >
-                        {m.meet_link ? "Meet" : "Open"}
-                      </Button>
+                        {m.meet_link ? "Meet" : "Open"} <IconExternalLink size={14} aria-hidden />
+                      </Anchor>
                     )}
-                  </Group>
+                  </div>
                 </Paper>
               ))}
             </Stack>
@@ -217,7 +268,7 @@ export function ContextDrawer({
                         <Text size="sm" fw={600}>
                           {n.title}
                         </Text>
-                        <Text size="xs" c="dimmed" className="wb-mono">
+                        <Text size="xs" c="dimmed" className="wb-mono tw:shrink-0">
                           {n.id}
                         </Text>
                       </Group>
@@ -276,15 +327,21 @@ export function ContextDrawer({
             </>
           )}
 
-          {!d.open_tasks.length &&
-            !d.waiting_on_others.length &&
-            !d.meetings.length &&
-            !d.upcoming_meetings.length &&
-            !d.personal_notes.length &&
-            !d.notes.length &&
-            !d.recently_closed_tasks.length && (
-              <EmptyState message={`No stored tasks, meetings, or notes match "${query}".`} />
-            )}
+          {!hasContent && (
+            <EmptyState
+              message={
+                isMeeting
+                  ? "No stored commitments, past series notes, or related meetings for this event yet."
+                  : `No stored tasks, meetings, or notes match "${subtitle}".`
+              }
+            />
+          )}
+
+          {isMeeting && onSearchByTitle && (
+            <Button variant="default" onClick={onSearchByTitle}>
+              Search all workspace context by title
+            </Button>
+          )}
         </Stack>
       )}
     </Drawer>

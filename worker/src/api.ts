@@ -10,6 +10,7 @@ import { getContext, searchMeetings } from "./context.ts";
 import { num, str } from "./db.ts";
 import { accessToken, connection, disconnect, options } from "./google.ts";
 import { bearer, body, cookies, HttpError, json } from "./http.ts";
+import { getMeetingContext } from "./meeting_context.ts";
 import { handleMoneyApi } from "./money_api.ts";
 import { currencyError } from "./money_currency.ts";
 import { addPersonalNote, deletePersonalNote, editPersonalNote, listPersonalNotes } from "./personal_notes.ts";
@@ -213,21 +214,30 @@ export async function handleApi(
     if (!event) throw new HttpError(400, "bad_request", "Select a calendar event.");
     return json({ notes: await agendaNotes(ws, event) });
   }
+  if (path === "/api/meeting-context" && method === "GET") {
+    const event = url.searchParams.get("event");
+    if (!event) throw new HttpError(400, "bad_request", "Select a calendar event.");
+    const { settings } = await loadSettings(ws);
+    return json(await getMeetingContext(ws, settings, event));
+  }
   if (path === "/api/context" && method === "GET") {
     const { settings } = await loadSettings(ws);
     return json(
       await getContext(ws, settings, {
         query: url.searchParams.get("q") ?? "",
         includeClosed: url.searchParams.get("include_closed") !== "0",
+        includeNotes: true,
       }),
     );
   }
   if (path === "/api/meetings" && method === "GET") {
+    const { settings } = await loadSettings(ws);
     return json({
       meetings: await searchMeetings(ws, {
         q: url.searchParams.get("q") ?? "",
         since: url.searchParams.get("since") ?? "",
         limit: Number(url.searchParams.get("limit")) || 15,
+        settings,
       }),
     });
   }

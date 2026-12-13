@@ -1,9 +1,7 @@
 import { useDisclosure } from "@mantine/hooks";
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import dayjs from "dayjs";
 import { type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "../../../api";
 import { day, meetingTime } from "../../../format";
 import type { AgendaData } from "../types/brief";
 
@@ -43,11 +41,6 @@ export function useAgenda(brief: AgendaData | undefined) {
       : "";
   const { agenda, ctx } = useSearch({ from: "__root__" });
   const selected = !ctx && meetings.find((m) => m.id === agenda);
-  const notes = useQuery({
-    queryKey: ["context", "agenda", agenda],
-    queryFn: () => api.agendaNotes(agenda ?? ""),
-    enabled: Boolean(selected),
-  });
   const trigger = useRef<HTMLButtonElement>(null);
   // Closing via Back also unmounts the drawer before Mantine can return focus.
   useLayoutEffect(() => {
@@ -59,8 +52,10 @@ export function useAgenda(brief: AgendaData | undefined) {
     trigger.current = event.currentTarget;
     void navigate({ to: ".", search: (prev) => ({ ...prev, agenda: id }), resetScroll: false });
   };
-  const closeNotes = () =>
+  const closeContext = () =>
     navigate({ to: ".", search: ({ agenda: _agenda, ...rest }) => rest, replace: true, resetScroll: false });
+  const selectTask = (id: string) =>
+    void navigate({ to: ".", search: ({ agenda: _agenda, ...rest }) => ({ ...rest, id }), resetScroll: false });
   const searchContext = () =>
     selected &&
     navigate({
@@ -68,5 +63,5 @@ export function useAgenda(brief: AgendaData | undefined) {
       search: ({ agenda: _agenda, ...rest }) => ({ ...rest, ctx: selected.title }),
       resetScroll: false,
     });
-  return { expanded, toggle, days, next, nextTime, contextFor, selected, notes, closeNotes, searchContext };
+  return { expanded, toggle, days, next, nextTime, contextFor, selected, closeContext, selectTask, searchContext };
 }
