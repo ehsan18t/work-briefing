@@ -6,7 +6,8 @@ import type { PayBillModalProps } from "./types/MoneyForms";
 
 export function PayBillModal(props: PayBillModalProps) {
   const { bill, accountOptions, currency } = props;
-  const { amount, setAmount, setAccount, posting, canSubmit, submit, account } = usePayBill(props);
+  const { amount, setAmount, setAccount, posting, canSubmit, invalidAmount, staleAccount, submit, account } =
+    usePayBill(props);
   return (
     <ResponsiveDialog
       opened
@@ -28,7 +29,7 @@ export function PayBillModal(props: PayBillModalProps) {
           placeholder="Enter amount"
           required
           clampBehavior="none"
-          error={amount !== "" && !canSubmit ? "Enter a valid payment of at least 0.01." : null}
+          error={invalidAmount ? "Enter a valid payment of at least 0.01." : null}
           min={0.01}
           decimalScale={2}
           value={amount}
@@ -37,7 +38,15 @@ export function PayBillModal(props: PayBillModalProps) {
         />
         <Select
           label="Pay from account (optional)"
+          placeholder={staleAccount ? "Unavailable account" : "Unassigned"}
           clearable
+          clearButtonProps={{ "aria-label": "Clear account", "aria-hidden": false, tabIndex: 0 }}
+          error={
+            !posting.locked && staleAccount
+              ? "Account unavailable. Clear the selection or choose another account."
+              : null
+          }
+          nothingFoundMessage="No active accounts"
           data={accountOptions}
           value={account}
           disabled={posting.locked}
