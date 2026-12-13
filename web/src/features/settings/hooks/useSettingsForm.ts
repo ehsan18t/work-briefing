@@ -34,6 +34,9 @@ export function useSettingsForm({ initial, version: initialVersion }: SettingsFo
       qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["money"] });
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["task"] });
+      qc.invalidateQueries({ queryKey: ["context"] });
     },
     onError: (err: Error) => {
       if (err instanceof ApiError && err.status === 409) {
