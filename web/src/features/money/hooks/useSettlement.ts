@@ -2,6 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { useState } from "react";
 import { api } from "../../../api";
 import { useMoneyPosting } from "../../../components/money/hooks/useMoneyPosting";
+import { paymentAmount } from "../../../components/money/paymentAmount";
 import type { SettlementProps } from "../types/money";
 import { useMoneyFeedback } from "./useMoneyFeedback";
 
@@ -25,10 +26,14 @@ export function useSettlement({ data, hidden, item, onClose }: SettlementProps) 
       notifications.show({ color: "danger", title: "Repayment not confirmed", message: errText(e) });
     },
   });
-  const submit = () =>
+  const amount = paymentAmount(settleIouAmt);
+  const canSubmit = posting.uncertain || amount !== null;
+  const submit = () => {
+    if (!canSubmit) return;
     posting.submit({
-      ...(settleIouAmt !== "" ? { amount: Number(settleIouAmt) } : {}),
+      amount,
       ...(settleIouAcc ? { account_id: settleIouAcc } : {}),
     });
-  return { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, submit };
+  };
+  return { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, canSubmit, submit };
 }
