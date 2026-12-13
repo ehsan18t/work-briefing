@@ -94,14 +94,18 @@ export function useLogTransaction({ onClose, accounts, categories, currency, hid
       note,
       tags,
       ...(occurredOn ? { occurred_on: occurredOn } : {}),
-      ...(budgetMonth ? { budget_month: budgetMonth } : {}),
+      ...(kind === "income" && budgetMonth ? { budget_month: budgetMonth } : {}),
       ...(kind === "expense" && splitPeople.length > 0
         ? { split_with: splitPeople.map((person) => ({ person })) }
         : {}),
     });
 
   function changeKind(next: LogTransactionFields["kind"]) {
-    form.setValues({ kind: next, category: next === "income" ? "Salary" : "Food & Dining" });
+    form.setValues({
+      kind: next,
+      category: next === "income" ? "Salary" : "Food & Dining",
+      ...(next !== "income" ? { budgetMonth: "" } : {}),
+    });
   }
 
   return { form, kind, amount, accOptions, catOptions, posting, submit, changeKind };
