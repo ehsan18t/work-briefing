@@ -94,6 +94,21 @@ for (const path of ["sync", "verify"] as const) {
     assert.deepEqual(f.claims(), []);
   });
 
+  test(`${path}: track attachment changes independently of roster and schedule`, async (t) => {
+    const f = fixture(t);
+    const file = { fileId: "doc1", mimeType: "application/vnd.google-apps.document" };
+    f.provider.event.attachments = [file, file, { fileId: "other", mimeType: "image/png" }];
+    await f[path]();
+    assert.deepEqual(f.payload().attached_doc_ids, ["doc1"]);
+    file.fileId = "doc2";
+    await f[path]();
+    assert.deepEqual(f.payload().attached_doc_ids, ["doc2"]);
+    delete f.provider.event.attachments;
+    await f[path]();
+    assert.deepEqual(f.payload(), f.initial);
+    assert.equal(f.provider.sends, 0);
+  });
+
   test(`${path}: complete empty list removes prior attendees; missing is equivalent`, async (t) => {
     const f = fixture(t);
     f.provider.event.recurringEventId = "series";

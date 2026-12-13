@@ -90,6 +90,7 @@ export type CalendarPayload = {
   description?: string;
   attendees?: string[];
   attached_docs?: unknown[];
+  attached_doc_ids?: string[];
   change_hint?: string;
 };
 
@@ -204,6 +205,14 @@ export function buildCalendarPayload(
   if (description) payload.description = description;
   if (attendees.length) payload.attendees = attendees;
   if (prev?.attached_docs?.length) payload.attached_docs = prev.attached_docs;
+  if (Array.isArray(event.attachments)) {
+    const ids = new Set<string>();
+    for (const file of event.attachments) {
+      if (file?.mimeType === "application/vnd.google-apps.document" && typeof file.fileId === "string" && file.fileId)
+        ids.add(file.fileId);
+    }
+    if (ids.size) payload.attached_doc_ids = [...ids].sort();
+  }
   if (hints.length) payload.change_hint = hints.join("; ");
   return payload;
 }
@@ -319,11 +328,17 @@ function upsertCalendarStmt(
   };
 }
 
-// Patch only the people fields: a roster change must not rewrite series, dedup time or attachment evidence.
-function peopleUpdate(key: string, prev: Partial<CalendarPayload>, next: CalendarPayload, nowIso: string): Stmt | null {
+// Metadata changes must not rewrite series, dedup time or the hosted attachment display list.
+function metadataUpdate(
+  key: string,
+  prev: Partial<CalendarPayload>,
+  next: CalendarPayload,
+  nowIso: string,
+): Stmt | null {
   if (
     (prev.organizer ?? "") === next.organizer &&
-    JSON.stringify(prev.attendees ?? []) === JSON.stringify(next.attendees ?? [])
+    JSON.stringify(prev.attendees ?? []) === JSON.stringify(next.attendees ?? []) &&
+    JSON.stringify(prev.attached_doc_ids ?? []) === JSON.stringify(next.attached_doc_ids ?? [])
   ) {
     return null;
   }
@@ -331,7 +346,11 @@ function peopleUpdate(key: string, prev: Partial<CalendarPayload>, next: Calenda
     sql: `UPDATE raw_items SET payload_json = json_patch(payload_json, ?), modified_token = ?, fetched_at = ?
           WHERE source_key = ? AND source_type = 'calendar'`,
     args: [
-      JSON.stringify({ organizer: next.organizer, attendees: next.attendees ?? null }),
+      JSON.stringify({
+        organizer: next.organizer,
+        attendees: next.attendees ?? null,
+        attached_doc_ids: next.attached_doc_ids ?? null,
+      }),
       `live-${nowIso}`,
       nowIso,
       key,
@@ -783,7 +802,7 @@ export async function syncCalendarLive(
           prev.my_rsvp !== payload.my_rsvp ||
           prev.meet_link !== payload.meet_link;
         if (!changed) {
-          const update = peopleUpdate(sourceKey, prev, payload, nowIso);
+          const update = metadataUpdate(sourceKey, prev, payload, nowIso);
           if (update) upsertsByKey.set(sourceKey, [update]);
           continue;
         }
@@ -1092,7 +1111,7 @@ export async function verifyCalendarEventLive(
     };
   }
   if (fresh.status === "cancelled" || fresh.my_rsvp === "declined") return stale;
-  const update = peopleUpdate(sourceKey, cached, fresh, nowIso);
+  const update = metadataUpdate(sourceKey, cached, fresh, nowIso);
   if (update) {
     spendBudget(budget, 1);
     if (!(await commitCalendar(ws, generation, [update]).catch(() => false))) return stale;

@@ -1,7 +1,9 @@
 import { useDisclosure } from "@mantine/hooks";
-import { useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import dayjs from "dayjs";
 import { useEffect, useState } from "react";
+import { api } from "../../../api";
 import { day, meetingTime } from "../../../format";
 import type { AgendaData } from "../types/brief";
 
@@ -39,7 +41,23 @@ export function useAgenda(brief: AgendaData | undefined) {
           .filter(Boolean)
           .join(" ")
       : "";
-  const contextFor = (title: string) => () =>
-    navigate({ to: ".", search: (prev) => ({ ...prev, ctx: title }), resetScroll: false });
-  return { expanded, toggle, days, next, nextTime, contextFor };
+  const { agenda, ctx } = useSearch({ from: "__root__" });
+  const selected = !ctx && meetings.find((m) => m.id === agenda);
+  const notes = useQuery({
+    queryKey: ["context", "agenda", agenda],
+    queryFn: () => api.agendaNotes(agenda ?? ""),
+    enabled: Boolean(selected),
+  });
+  const contextFor = (id: string) => () =>
+    navigate({ to: ".", search: (prev) => ({ ...prev, agenda: id }), resetScroll: false });
+  const closeNotes = () =>
+    navigate({ to: ".", search: ({ agenda: _agenda, ...rest }) => rest, replace: true, resetScroll: false });
+  const searchContext = () =>
+    selected &&
+    navigate({
+      to: ".",
+      search: ({ agenda: _agenda, ...rest }) => ({ ...rest, ctx: selected.title }),
+      resetScroll: false,
+    });
+  return { expanded, toggle, days, next, nextTime, contextFor, selected, notes, closeNotes, searchContext };
 }

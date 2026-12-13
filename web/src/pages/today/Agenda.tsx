@@ -2,12 +2,14 @@ import { ActionIcon, Button, Group, Text, Title, Tooltip, UnstyledButton, Visual
 import { IconBrain, IconCalendarEvent, IconChevronDown, IconExternalLink, IconVideo } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { meetingTime } from "../../format";
+import { AgendaNotes } from "./AgendaNotes";
 import { useAgenda } from "./hooks/useAgenda";
 import styles from "./Today.module.css";
 import type { AgendaData } from "./types/brief";
 
 export function Agenda({ brief, children }: { brief: AgendaData | undefined; children: ReactNode }) {
-  const { expanded, toggle, days, next, nextTime, contextFor } = useAgenda(brief);
+  const { expanded, toggle, days, next, nextTime, contextFor, selected, notes, closeNotes, searchContext } =
+    useAgenda(brief);
   return (
     <aside className={styles.agenda} aria-label="Agenda and refresh history">
       <UnstyledButton
@@ -79,12 +81,12 @@ export function Agenda({ brief, children }: { brief: AgendaData | undefined; chi
                                 Join
                               </Button>
                             )}
-                            <Tooltip label="Context & memory">
+                            <Tooltip label="Linked meeting notes">
                               <ActionIcon
                                 variant="subtle"
                                 color="neutral"
-                                aria-label={`Context for ${m.title}`}
-                                onClick={contextFor(m.title)}
+                                aria-label={`Linked notes for ${m.title}`}
+                                onClick={contextFor(m.id)}
                               >
                                 <IconBrain aria-hidden size={18} stroke={1.8} />
                               </ActionIcon>
@@ -123,6 +125,7 @@ export function Agenda({ brief, children }: { brief: AgendaData | undefined; chi
         )}
         {children}
       </div>
+      {selected && <AgendaNotes title={selected.title} notes={notes} onClose={closeNotes} onSearch={searchContext} />}
     </aside>
   );
 }

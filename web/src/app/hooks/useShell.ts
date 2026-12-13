@@ -16,7 +16,7 @@ export function useShell() {
   const navigate = useNavigate();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [contextQuery, setContextQuery] = useState<string | null>(null);
-  const { id: openTaskId, ctx: routeContext } = useSearch({ from: "__root__" });
+  const { id: openTaskId, ctx: routeContext, agenda } = useSearch({ from: "__root__" });
   const path = useRouterState({ select: (s) => s.location.pathname });
   // During a pending navigation the mounted route can still be the previous one.
   // Do not mount an Outlet unless both its actual match and its destination are safe.
@@ -26,18 +26,18 @@ export function useShell() {
   useEffect(() => {
     // Old links may contain mixed-view search text. Never render it while the
     // replace is pending (Tasks also ignores q in work-only mode).
-    if (workOnly && (routeContext || q)) {
+    if (workOnly && (routeContext || agenda || q)) {
       void navigate({
         to: ".",
         search: (prev) => {
-          const { ctx: _ctx, q: _q, ...rest } = prev;
+          const { ctx: _ctx, agenda: _agenda, q: _q, ...rest } = prev;
           return rest;
         },
         replace: true,
         resetScroll: false,
       });
     }
-  }, [workOnly, routeContext, q, navigate]);
+  }, [workOnly, routeContext, agenda, q, navigate]);
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   useHotkeys([["mod+K", () => setPaletteOpen((o) => !o)]]);
   if (me.data) bindAccount(me.data.user.email);

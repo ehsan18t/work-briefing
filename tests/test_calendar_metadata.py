@@ -40,7 +40,9 @@ class CalendarMetadataTest(unittest.TestCase):
             self.assertNotIn("change_hint", row["payload"])
             return row["payload"]
 
-        sync("inserted")
+        self.assertEqual(sync("inserted")["attached_doc_ids"], ["fixture"])
+        event["attachments"][0]["fileId"] = "other"
+        self.assertEqual(sync("updated")["attached_doc_ids"], ["other"])
         event["organizer"] = {"email": "new@example.test"}
         self.assertEqual(sync("updated")["organizer"], "new@example.test")
         guest["responseStatus"] = "declined"

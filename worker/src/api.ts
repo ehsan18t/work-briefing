@@ -1,4 +1,5 @@
 // /api/*: the website's API. The user always comes from the session, a bot key or a job key.
+import { agendaNotes } from "./agenda_notes.ts";
 import { SESSION_COOKIE } from "./auth.ts";
 import { getContext, searchMeetings } from "./context.ts";
 import { num, str } from "./db.ts";
@@ -178,6 +179,11 @@ export async function handleApi(req: Request, env: Env, url: URL, ctx?: Executio
     }
   }
 
+  if (path === "/api/agenda-notes" && method === "GET") {
+    const event = url.searchParams.get("event");
+    if (!event) throw new HttpError(400, "bad_request", "Select a calendar event.");
+    return json({ notes: await agendaNotes(ws, event) });
+  }
   if (path === "/api/context" && method === "GET") {
     const { settings } = await loadSettings(ws);
     return json(
