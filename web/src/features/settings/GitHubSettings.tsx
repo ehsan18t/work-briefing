@@ -1,13 +1,14 @@
-import { ActionIcon, Autocomplete, Button, Group, NumberInput, Select, Switch, TextInput } from "@mantine/core";
+import { ActionIcon, Autocomplete, Button, Group, Select, Switch, Text, TextInput } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { useRepositories } from "./hooks/useRepositories";
 import { Section } from "./Section";
 import styles from "./Settings.module.css";
+import { integerInput } from "./settingsIntegers";
 import type { SourceProps } from "./types/form";
 
 export function GitHubSettings({ form, opts }: Pick<SourceProps, "form" | "opts">) {
-  const { projectKeys, addRepo, removeRepo, assign } = useRepositories({ form });
+  const { projectKeys, hasLongProjectKey, addRepo, removeRepo, assign } = useRepositories({ form });
   return (
     <Section
       title="GitHub"
@@ -16,12 +17,17 @@ export function GitHubSettings({ form, opts }: Pick<SourceProps, "form" | "opts"
       <Switch label="Read GitHub" {...form.getInputProps("github.enabled", { type: "checkbox" })} />
       <FieldGroup>
         <TextInput label="Your GitHub username" {...form.getInputProps("github.username")} />
-        <NumberInput label="Look back (days)" {...form.getInputProps("github.lookback_days")} />
+        <TextInput {...integerInput(form, "github.lookback_days")} />
       </FieldGroup>
       <Switch
         label="Check reviews on open PRs"
         {...form.getInputProps("github.check_open_pr_reviews", { type: "checkbox" })}
       />
+      {hasLongProjectKey && (
+        <Text size="sm" c="dimmed">
+          Some projects are hidden. To list them here, set a shorthand of 20 characters or fewer on the Projects tab.
+        </Text>
+      )}
       {form.values.github.repos.map((repo, i) => (
         <Group key={repo.rowId} className={styles.editRow} align="flex-end">
           <Autocomplete

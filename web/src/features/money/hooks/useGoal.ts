@@ -2,13 +2,14 @@ import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../../api";
+import { goalLabel } from "../../../components/money/formatMoney";
 import type { DialogProps } from "../types/money";
 import { useMoneyFeedback } from "./useMoneyFeedback";
 
 export function useGoal({ data, hidden, onClose }: DialogProps) {
   const { invalidate, errText } = useMoneyFeedback(data.currency, hidden);
-  const [goalName, setGoalName] = useState("Save 100k");
-  const [goalTarget, setGoalTarget] = useState<number | string>(100000);
+  const [goalName, setGoalName] = useState("");
+  const [goalTarget, setGoalTarget] = useState<number | string>("");
   const [goalOpening, setGoalOpening] = useState<number | string>(0);
   const [goalLinkedAcc, setGoalLinkedAcc] = useState<string | null>(null);
   const saveGoalMut = useMutation({
@@ -21,7 +22,7 @@ export function useGoal({ data, hidden, onClose }: DialogProps) {
       }),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "success", message: `Created goal "${res.goal.name}".` });
+      notifications.show({ color: "success", message: `Created goal "${goalLabel(res.goal, hidden)}".` });
 
       onClose();
     },

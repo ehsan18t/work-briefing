@@ -8,7 +8,8 @@ import type { SaveBillModalProps } from "./types/MoneyForms";
 
 export function SaveBillModal(props: SaveBillModalProps) {
   const { opened, onClose, currency } = props;
-  const { form, amount, amountKind, accOptions, cardOptions, catOptions, pending, submit, name } = useSaveBill(props);
+  const { form, amount, amountKind, accOptions, cardOptions, catOptions, sameAccount, pending, submit, name } =
+    useSaveBill(props);
   return (
     <ResponsiveDialog opened={opened} onClose={onClose} title="Add recurring bill" size="md">
       <Stack gap="sm">
@@ -52,7 +53,13 @@ export function SaveBillModal(props: SaveBillModalProps) {
           />
         </FieldGroup>
         <FieldGroup>
-          <Select label="Default pay from" clearable data={accOptions} {...form.getInputProps("account")} />
+          <Select
+            label="Default pay from"
+            clearable
+            data={accOptions}
+            {...form.getInputProps("account")}
+            error={sameAccount && "The destination card cannot pay itself. Choose another account or clear this field."}
+          />
           <Select label="Status" data={["active", "trial", "paused"]} {...form.getInputProps("status")} />
         </FieldGroup>
         {cardOptions.length > 0 && (
@@ -68,7 +75,7 @@ export function SaveBillModal(props: SaveBillModalProps) {
           onClose={onClose}
           submit={submit}
           pending={pending}
-          disabled={!name.trim() || (amountKind === "fixed" && !(Number(amount) > 0))}
+          disabled={sameAccount || !name.trim() || (amountKind === "fixed" && !(Number(amount) > 0))}
           label="Save bill"
         />
       </Stack>
