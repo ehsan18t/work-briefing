@@ -8,11 +8,8 @@ import "./styles.css";
 import { localStorageColorSchemeManager, MantineProvider } from "@mantine/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { watchAccount } from "./api";
 import { App } from "./app/App";
 import { cssVariablesResolver, theme } from "./design-system/theme";
-
-watchAccount();
 
 const colorSchemeManager = localStorageColorSchemeManager({ key: "wb-color-scheme" });
 
