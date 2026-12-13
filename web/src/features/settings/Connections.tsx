@@ -7,8 +7,9 @@ import { Runner } from "./Runner";
 import { Secrets } from "./Secrets";
 import { Section } from "./Section";
 
-export function Connections({ m }: { m: Me }) {
+export function Connections({ m, googleBlocked }: { m: Me; googleBlocked: boolean }) {
   const disconnect = useGoogleConnection();
+  const action = m.google.status === "connected" ? "Reconnect Google" : "Connect Google";
   return (
     <Stack gap="xl">
       <Section
@@ -22,9 +23,15 @@ export function Connections({ m }: { m: Me }) {
           {m.google.email && <Text size="sm">{m.google.email}</Text>}
         </Group>
         <Group gap="xs">
-          <Button component="a" href="/auth/google/start?mode=connect" leftSection={<IconBrandGoogle aria-hidden />}>
-            {m.google.status === "connected" ? "Reconnect Google" : "Connect Google"}
-          </Button>
+          {googleBlocked ? (
+            <Button disabled leftSection={<IconBrandGoogle aria-hidden />}>
+              {action}
+            </Button>
+          ) : (
+            <Button component="a" href="/auth/google/start?mode=connect" leftSection={<IconBrandGoogle aria-hidden />}>
+              {action}
+            </Button>
+          )}
           {m.google.status !== "disconnected" && (
             <Button
               variant="light"
@@ -38,7 +45,9 @@ export function Connections({ m }: { m: Me }) {
           )}
         </Group>
         <Text size="xs" c="dimmed">
-          Turn sources on or off under Sources first: the connection asks only for the scopes they need.
+          {googleBlocked
+            ? `Google uses your saved sources. Once your changes are saved, choose ${action}.`
+            : "Turn sources on or off under Sources first: the connection asks only for the scopes they need."}
         </Text>
       </Section>
 
