@@ -7,7 +7,7 @@ import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { ListFilters } from "../../design-system/composites/layout/ListFilters";
 import { LoadError } from "../../design-system/composites/layout/LoadError";
 import { SearchInput } from "../../design-system/primitives/SearchInput";
-import { useTransactions } from "./hooks/useTransactions";
+import { transactionLabel, useTransactions } from "./hooks/useTransactions";
 import styles from "./Money.module.css";
 import type { Filters, MoneyView } from "./types/money";
 
@@ -120,7 +120,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                         <IconArrowUpRight size={14} color="var(--wb-danger)" />
                       )}
                       <Text size="sm" fw={500}>
-                        {t.merchant || t.category}
+                        {transactionLabel(t, hidden)}
                       </Text>
                     </div>
                     <Text size="xs" c="dimmed">
@@ -154,7 +154,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                       placeholder="Assign account..."
                       data={accSelectData}
                       value={null}
-                      disabled={assignTx.isPending && assignTx.variables?.id === t.id}
+                      disabled={assignTx.pending.has(t.id)}
                       aria-label={`Assign account to ${t.id}`}
                       onChange={(val) => {
                         if (val) assignTx.mutate({ id: t.id, account: val });
@@ -185,7 +185,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                       variant="subtle"
                       color="danger"
                       onClick={() => undoTransaction(t)}
-                      loading={deleteTx.isPending && deleteTx.variables === t.id}
+                      loading={deleteTx.pending.has(t.id)}
                     >
                       <IconTrash size={14} />
                     </ActionIcon>

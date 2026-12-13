@@ -1,11 +1,13 @@
 import { useTabsContext } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { MoneyBillView, MoneyPlannedExpenseView } from "../../../../../shared/types";
 import { api } from "../../../api";
+import { planLabel } from "../../../components/money/formatMoney";
 import type { MoneyView } from "../types/money";
 import { useMoneyConfirm } from "./useMoneyConfirm";
 import { useMoneyFeedback } from "./useMoneyFeedback";
+import { usePendingMoneyRows } from "./usePendingMoneyRows";
 
 export function useBills({ data, hidden }: MoneyView) {
   const { confirm, confirmation } = useMoneyConfirm(data.currency, hidden);
@@ -16,7 +18,7 @@ export function useBills({ data, hidden }: MoneyView) {
     queryFn: () => api.moneyPlanned(false),
     enabled: value === "bills",
   });
-  const snoozeBillMut = useMutation({
+  const snoozeBillMut = usePendingMoneyRows("snoozeBill", {
     mutationFn: (id: string) => api.moneySnoozeBill(id, 2),
     onSuccess: (res) => {
       invalidate();
@@ -28,7 +30,7 @@ export function useBills({ data, hidden }: MoneyView) {
     onError: (e: Error) => notifications.show({ color: "danger", title: "Snooze failed", message: errText(e) }),
   });
 
-  const toggleBillStatusMut = useMutation({
+  const toggleBillStatusMut = usePendingMoneyRows("toggleBill", {
     mutationFn: (b: MoneyBillView) => api.moneySaveBill({ status: b.status === "paused" ? "active" : "paused" }, b.id),
     onSuccess: (res) => {
       invalidate();
@@ -37,7 +39,7 @@ export function useBills({ data, hidden }: MoneyView) {
     onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
-  const deleteBillMut = useMutation({
+  const deleteBillMut = usePendingMoneyRows("deleteBill", {
     mutationFn: (id: string) => api.moneyDeleteBill(id),
     onSuccess: () => {
       invalidate();
@@ -45,11 +47,11 @@ export function useBills({ data, hidden }: MoneyView) {
     },
     onError: (e: Error) => notifications.show({ color: "danger", title: "Delete failed", message: errText(e) }),
   });
-  const cancelPlannedMut = useMutation({
+  const cancelPlannedMut = usePendingMoneyRows("cancelPlan", {
     mutationFn: (id: string) => api.moneyCancelPlanned(id),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "neutral", message: `Cancelled "${res.planned.title}".` });
+      notifications.show({ color: "neutral", message: `Cancelled "${planLabel(res.planned, hidden)}".` });
     },
     onError: (e: Error) => notifications.show({ color: "danger", title: "Cancel failed", message: errText(e) }),
   });
@@ -67,8 +69,11 @@ export function useBills({ data, hidden }: MoneyView) {
     );
   }
   function cancelPlanned(p: MoneyPlannedExpenseView) {
-    confirm("Cancel planned expense?", "Cancel expense", `“${p.title}” will be removed from your open plans.`, () =>
-      cancelPlannedMut.mutate(p.id),
+    confirm(
+      "Cancel planned expense?",
+      "Cancel expense",
+      `“${planLabel(p, hidden)}” will be removed from your open plans.`,
+      () => cancelPlannedMut.mutate(p.id),
     );
   }
   return {

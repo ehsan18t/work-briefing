@@ -1,8 +1,10 @@
-import { Alert, Button, Group, JsonInput, NumberInput, Select, Text } from "@mantine/core";
+import { Alert, Button, Group, JsonInput, Select, Text, TextInput } from "@mantine/core";
 import type { Settings } from "../../../../shared/types";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
+import { modelProfileError } from "./draft";
 import { useModelSettings } from "./hooks/useModelSettings";
 import { Section } from "./Section";
+import { integerInput } from "./settingsIntegers";
 import type { FormProps } from "./types/form";
 
 export function ModelSettings({ form, defaults }: FormProps & { defaults: Settings }) {
@@ -10,16 +12,20 @@ export function ModelSettings({ form, defaults }: FormProps & { defaults: Settin
     { form },
     defaults,
   );
+  const error = modelProfileError(form.values.llm.profile, profiles);
   return (
     <Section title="Model" description="Gemini only. The key is GEMINI_API_KEY in your runner repository's secrets.">
       <FieldGroup>
-        <Select label="Profile" data={profiles} {...form.getInputProps("llm.profile")} />
-        <NumberInput
-          label="Retries for invalid replies"
-          min={0}
-          max={5}
-          {...form.getInputProps("llm.max_validation_retries")}
+        <Select
+          label="Profile"
+          required
+          allowDeselect={false}
+          data={profiles}
+          {...form.getInputProps("llm.profile")}
+          value={error ? null : form.values.llm.profile}
+          error={error}
         />
+        <TextInput {...integerInput(form, "llm.max_validation_retries")} />
       </FieldGroup>
       {(missingDefaultModels.length > 0 || missingDefaultProfiles.length > 0) && (
         <Alert color="accent" variant="light" title="New built-in model defaults available">
