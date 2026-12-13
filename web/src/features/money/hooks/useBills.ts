@@ -53,7 +53,9 @@ export function useBills({ data, hidden }: MoneyView) {
     },
     onError: (e: Error) => notifications.show({ color: "danger", title: "Cancel failed", message: errText(e) }),
   });
-  const fullPlannedList = allPlannedQuery.data?.planned ?? [
+  const planned = allPlannedQuery.data?.planned;
+  const plansComplete = planned != null && allPlannedQuery.isSuccess && allPlannedQuery.fetchStatus === "idle";
+  const plannedList = planned ?? [
     ...data.previous_month_unfinished_planned,
     ...data.planned_this_month,
     ...data.planned_next_month,
@@ -71,7 +73,8 @@ export function useBills({ data, hidden }: MoneyView) {
   }
   return {
     confirmation,
-    fullPlannedList,
+    plannedList,
+    plansComplete,
     allPlannedQuery,
     snoozeBillMut,
     toggleBillStatusMut,
