@@ -13,6 +13,11 @@ export function groupByProject(tasks: TaskView[]) {
   });
 }
 
+function hasOverduePlan({ tier, planned_date: plan }: TaskView, today: string) {
+  if (tier !== "today" || !plan || plan >= today) return false;
+  return new Date(`${plan}T00:00:00Z`).toJSON()?.slice(0, 10) === plan;
+}
+
 export function rankTasks(
   tasks: TaskView[],
   { today: todayStr, timezone: tz }: Brief,
@@ -44,7 +49,8 @@ export function rankTasks(
       (t.priority === "urgent" ||
         t.priority === "high" ||
         localDayKey(t.due_date, tz) === todayStr ||
-        t.planned_date === todayStr),
+        t.planned_date === todayStr ||
+        hasOverduePlan(t, todayStr)),
   );
   const focusPersonalIds = new Set(focusPersonalToday.map((t) => t.id));
 
