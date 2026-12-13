@@ -241,6 +241,15 @@ def sync_calendar(
                         payload["description"] = description
                     if attendees:
                         payload["attendees"] = attendees
+                    # Keep provider IDs separate: attached_docs is a display list that
+                    # also includes arbitrary links from the event description.
+                    doc_ids = sorted({
+                        a["fileId"] for a in event.get("attachments") or []
+                        if a.get("mimeType") == "application/vnd.google-apps.document"
+                        and isinstance(a.get("fileId"), str) and a["fileId"]
+                    })
+                    if doc_ids:
+                        payload["attached_doc_ids"] = doc_ids
                     if doc_links:
                         payload["attached_docs"] = [
                             t or fid for fid, t in doc_links.items()
@@ -260,6 +269,7 @@ def sync_calendar(
                         "location": payload.get("location"),
                         "description": payload.get("description"),
                         "attached_docs": payload.get("attached_docs"),
+                        **({"attached_doc_ids": payload["attached_doc_ids"]} if "attached_doc_ids" in payload else {}),
                         "link": payload.get("link"),
                         "meet_link": payload.get("meet_link"),
                         "has_call": payload.get("has_call"),

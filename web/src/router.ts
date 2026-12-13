@@ -2,8 +2,9 @@ import { createRootRoute, createRoute, createRouter, lazyRouteComponent } from "
 import { Shell } from "./app/Shell";
 
 const rootRoute = createRootRoute({
-  validateSearch: (s: Record<string, unknown>): { id?: string; ctx?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { id?: string; ctx?: string; agenda?: string } => ({
     ...(typeof s.id === "string" && /^[TFLW]-\d+$/.test(s.id) ? { id: s.id } : {}),
+    ...(typeof s.agenda === "string" && s.agenda.trim() ? { agenda: s.agenda.trim() } : {}),
     ...(typeof s.ctx === "string" && s.ctx.trim() ? { ctx: s.ctx.trim() } : {}),
   }),
   component: Shell,

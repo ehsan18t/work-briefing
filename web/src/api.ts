@@ -1,5 +1,6 @@
 // Calls to the Worker. State changes carry X-Requested-With, which the Worker requires (CSRF).
 import type {
+  AgendaNote,
   Brief,
   ContextBundle,
   Me,
@@ -162,6 +163,8 @@ export const api = {
     },
   ) => call<{ note: PersonalNoteView }>("PATCH", `/api/personal-notes/${id}`, patch),
   deletePersonalNote: (id: string) => call<{ ok: true }>("DELETE", `/api/personal-notes/${id}`),
+  agendaNotes: (event: string) =>
+    call<{ notes: AgendaNote[] }>("GET", `/api/agenda-notes?${new URLSearchParams({ event })}`),
   context: (q: string) => call<ContextBundle>("GET", `/api/context?${new URLSearchParams({ q })}`),
   meetings: (q = "") => call<{ meetings: MeetingMemory[] }>("GET", `/api/meetings?${new URLSearchParams({ q })}`),
   reminders: () => call<{ reminders: ReminderView[] }>("GET", "/api/reminders"),

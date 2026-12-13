@@ -121,6 +121,13 @@ export type PersonalNoteView = {
   updated_at: string;
 };
 
+export type AgendaNote = {
+  kind: "quick" | "full";
+  body: string;
+  date: string;
+  link: string;
+};
+
 export type MeetingMemory = {
   file_id: string;
   title: string;
