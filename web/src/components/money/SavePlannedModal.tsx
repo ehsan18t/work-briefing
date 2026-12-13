@@ -8,7 +8,7 @@ import type { SavePlannedModalProps } from "./types/MoneyForms";
 
 export function SavePlannedModal(props: SavePlannedModalProps) {
   const { opened, onClose, currency } = props;
-  const { form, amount, catOptions, monthValue, pending, submit, title } = useSavePlanned(props);
+  const { form, canSubmit, invalidAmount, catOptions, monthValue, pending, submit } = useSavePlanned(props);
   return (
     <ResponsiveDialog opened={opened} onClose={onClose} title="Plan a future expense" size="md">
       <Stack gap="sm">
@@ -19,7 +19,13 @@ export function SavePlannedModal(props: SavePlannedModalProps) {
           required
         />
         <FieldGroup>
-          <NumberInput label={`Estimated amount (${currency})`} min={1} {...form.getInputProps("amount")} required />
+          <TextInput
+            label={`Estimated amount (${currency})`}
+            inputMode="decimal"
+            {...form.getInputProps("amount")}
+            error={invalidAmount ? "Enter at least 0.01 with up to two decimal places." : null}
+            required
+          />
           <SearchSelect label="Category" data={catOptions} {...form.getInputProps("category")} />
         </FieldGroup>
         <FieldGroup>
@@ -43,13 +49,7 @@ export function SavePlannedModal(props: SavePlannedModalProps) {
           {...form.getInputProps("createTask", { type: "checkbox" })}
         />
         <TextInput label="Notes (optional)" {...form.getInputProps("notes")} />
-        <MoneyActions
-          onClose={onClose}
-          submit={submit}
-          pending={pending}
-          disabled={!title.trim() || !(Number(amount) > 0)}
-          label="Save plan"
-        />
+        <MoneyActions onClose={onClose} submit={submit} pending={pending} disabled={!canSubmit} label="Save plan" />
       </Stack>
     </ResponsiveDialog>
   );

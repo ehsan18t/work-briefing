@@ -2,8 +2,9 @@ import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../../../api";
-import { fmtMoney, maskMoneyText } from "../formatMoney";
+import { fmtMoney, maskMoneyText, planLabel } from "../formatMoney";
 import { categoryOptions } from "../moneyOptions";
+import { paymentAmount } from "../paymentAmount";
 import type { SavePlannedFields, SavePlannedModalProps } from "../types/MoneyForms";
 import { useInvalidateMoney } from "./useInvalidateMoney";
 
@@ -20,7 +21,9 @@ export function useSavePlanned({ onClose, categories, currency, defaultMonth, hi
       notes: "",
     },
   });
-  const { title, amount, category, targetMonth, dueDate, emiMonths, createTask, notes } = form.values;
+  const { title, category, targetMonth, dueDate, emiMonths, createTask, notes } = form.values;
+  const amount = paymentAmount(form.values.amount);
+  const invalidAmount = form.values.amount !== "" && amount === null;
   // Null follows the suggestion; clearing the field explicitly allows an undated plan.
   const monthValue = targetMonth ?? (dueDate.slice(0, 7) || defaultMonth);
   const monthToSave = (targetMonth ?? (dueDate ? "" : defaultMonth)).trim();
@@ -32,7 +35,7 @@ export function useSavePlanned({ onClose, categories, currency, defaultMonth, hi
     mutationFn: () =>
       api.moneySavePlanned({
         title,
-        amount: Number(amount),
+        amount,
         category: category || "Other",
         ...(monthToSave ? { target_month: monthToSave } : {}),
         ...(dueDate ? { due_date: dueDate } : {}),
@@ -42,11 +45,12 @@ export function useSavePlanned({ onClose, categories, currency, defaultMonth, hi
       }),
     onSuccess: (res) => {
       invalidate();
+      const label = hidden ? planLabel(res.planned, hidden) : title;
       notifications.show({
         color: "success",
         message: res.emi_created
-          ? `Planned ${res.emi_created.length} monthly installments for "${title}".`
-          : `Planned "${title}" (${fmtMoney(res.planned.estimated_minor, currency, hidden)}).`,
+          ? `Planned ${res.emi_created.length} monthly installments for "${label}".`
+          : `Planned "${label}" (${fmtMoney(res.planned.estimated_minor, currency, hidden)}).`,
       });
       form.setValues({
         title: "",
@@ -67,7 +71,10 @@ export function useSavePlanned({ onClose, categories, currency, defaultMonth, hi
       }),
   });
 
-  const submit = () => mut.mutate();
+  const canSubmit = !!title.trim() && amount !== null;
+  const submit = () => {
+    if (canSubmit && !mut.isPending) mut.mutate();
+  };
 
-  return { form, amount, catOptions, monthValue, pending: mut.isPending, submit, title };
+  return { form, canSubmit, invalidAmount, catOptions, monthValue, pending: mut.isPending, submit };
 }
