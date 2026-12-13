@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../../../api";
 import { goalLabel, maskMoneyText } from "../formatMoney";
+import { paymentAmount } from "../paymentAmount";
 import type { ContributeGoalFields, ContributeGoalModalProps } from "../types/MoneyForms";
 import { useInvalidateMoney } from "./useInvalidateMoney";
 import { useMoneyIntent } from "./useMoneyIntent";
@@ -17,7 +18,9 @@ export function useContributeGoal({ goal, onClose, accounts, currency, hidden }:
   const form = useForm<ContributeGoalFields>({
     initialValues: { kind: "earmark", amount: "", account: null, toAccount: linkedId ?? null, note: "" },
   });
-  const { kind, amount, account, toAccount, note } = form.values;
+  const { kind, account, toAccount, note } = form.values;
+  const amount = paymentAmount(form.values.amount);
+  const invalidAmount = form.values.amount !== "" && amount === null;
 
   const invalidate = useInvalidateMoney();
   const intent = useMoneyIntent();
@@ -32,7 +35,7 @@ export function useContributeGoal({ goal, onClose, accounts, currency, hidden }:
       return api.moneyContributeGoal(
         goal.id,
         intent.withKey(goal.id, {
-          amount: Number(amount),
+          amount,
           kind,
           ...(account ? { account } : {}),
           ...(kind === "transfer" && toAccount ? { to_account: toAccount } : {}),
@@ -72,7 +75,7 @@ export function useContributeGoal({ goal, onClose, accounts, currency, hidden }:
   const staleDestination = !!toAccount && !savingsOptions.some((option) => option.value === toAccount);
   const canSubmit =
     intent.uncertain ||
-    (Number(amount) > 0 && !staleSource && (kind === "earmark" || (!!account && !!toAccount && !staleDestination)));
+    (amount !== null && !staleSource && (kind === "earmark" || (!!account && !!toAccount && !staleDestination)));
 
   const submit = () => {
     if (canSubmit && !mut.isPending) mut.mutate();
@@ -82,6 +85,7 @@ export function useContributeGoal({ goal, onClose, accounts, currency, hidden }:
     form,
     kind,
     canSubmit,
+    invalidAmount,
     staleSource,
     staleDestination,
     uncertain: intent.uncertain,
