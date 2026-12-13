@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { ACTIVE_RUN, api } from "../../../api";
+import { useRunCompletion } from "./useRunCompletion";
 
 const route = getRouteApi("/runs/$runId");
 
@@ -13,10 +14,11 @@ export function useRun() {
   const q = useQuery({
     queryKey: ["run", runId],
     queryFn: () => api.run(runId),
-    refetchInterval: (query) => (ACTIVE_RUN.includes(query.state.data?.run.state ?? "") ? 4000 : false),
+    refetchInterval: (query) => (ACTIVE_RUN.includes(query.state.data?.run?.state ?? "") ? 4000 : false),
   });
   const run = q.data?.run;
   const active = run ? ACTIVE_RUN.includes(run.state) : false;
+  useRunCompletion(run?.id === runId ? run : undefined);
 
   return { run, tz, active, loading: q.isPending, error: q.error, retry: () => q.refetch() };
 }
