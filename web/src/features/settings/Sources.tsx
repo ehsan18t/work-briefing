@@ -1,9 +1,10 @@
-import { Group, MultiSelect, NumberInput, Switch, TagsInput, Textarea, TextInput } from "@mantine/core";
+import { Group, MultiSelect, Switch, TagsInput, Textarea, TextInput } from "@mantine/core";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { GitHubSettings } from "./GitHubSettings";
 import { values } from "./options";
 import { PickerButton } from "./PickerButton";
 import { Section } from "./Section";
+import { integerInput } from "./settingsIntegers";
 import type { GoogleOptions, SourceProps } from "./types/form";
 
 const ROLE_HELP: Record<string, string> = {
@@ -29,12 +30,9 @@ export function Sources({
         title="First refresh"
         description="How far back the first refresh reads. Use Backfill under Connections to read back again later."
       >
-        <NumberInput
-          label="Read back (days)"
+        <TextInput
           description="0 reads only what is new. Up to 90."
-          min={0}
-          max={90}
-          {...form.getInputProps("collector.initial_backfill_days")}
+          {...integerInput(form, "collector.initial_backfill_days")}
         />
       </Section>
       <Section title="Gmail">
@@ -46,8 +44,8 @@ export function Sources({
         />
         <TagsInput label="Ignored senders" {...form.getInputProps("gmail.ignored_senders")} />
         <FieldGroup>
-          <NumberInput label="Max body characters" {...form.getInputProps("gmail.max_body_chars")} />
-          <NumberInput label="Quota units per minute" {...form.getInputProps("gmail.max_units_per_minute")} />
+          <TextInput {...integerInput(form, "gmail.max_body_chars")} />
+          <TextInput {...integerInput(form, "gmail.max_units_per_minute")} />
         </FieldGroup>
       </Section>
       <Section title="Calendar">
@@ -59,8 +57,8 @@ export function Sources({
           {...form.getInputProps("calendar.calendar_ids")}
         />
         <FieldGroup>
-          <NumberInput label="Look back (days)" {...form.getInputProps("calendar.lookback_days")} />
-          <NumberInput label="Look ahead (days)" {...form.getInputProps("calendar.lookahead_days")} />
+          <TextInput {...integerInput(form, "calendar.lookback_days")} />
+          <TextInput {...integerInput(form, "calendar.lookahead_days")} />
         </FieldGroup>
       </Section>
       <Section
@@ -95,7 +93,7 @@ export function Sources({
           minRows={2}
           {...form.getInputProps("overrides")}
         />
-        <NumberInput label="Thread context messages" {...form.getInputProps("chat.thread_context_messages")} />
+        <TextInput {...integerInput(form, "chat.thread_context_messages")} />
       </Section>
       <Section title="Meeting notes" description="Google Docs transcripts and Gemini notes from Drive.">
         <Switch label="Read meeting notes" {...form.getInputProps("drive_transcripts.enabled", { type: "checkbox" })} />
@@ -120,7 +118,7 @@ export function Sources({
         />
         <TagsInput label="Title keywords" {...form.getInputProps("drive_transcripts.title_keywords")} />
         <TagsInput label="Exclude title keywords" {...form.getInputProps("drive_transcripts.exclude_title_keywords")} />
-        <NumberInput label="Minimum characters" {...form.getInputProps("drive_transcripts.min_substantive_chars")} />
+        <TextInput {...integerInput(form, "drive_transcripts.min_substantive_chars")} />
       </Section>
       <GitHubSettings form={form} opts={opts} />
       <Section
@@ -145,7 +143,7 @@ export function Sources({
           data={(opts.jira_status ?? []).map((o) => o.value)}
           {...form.getInputProps("jira.handed_off_statuses")}
         />
-        <NumberInput label="Look back (days)" {...form.getInputProps("jira.lookback_days")} />
+        <TextInput {...integerInput(form, "jira.lookback_days")} />
       </Section>
     </>
   );

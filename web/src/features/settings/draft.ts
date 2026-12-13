@@ -1,5 +1,6 @@
 import { randomId } from "@mantine/hooks";
 import type { Settings } from "../../../../shared/types";
+import { validateIntegers } from "./settingsIntegers";
 import type { SettingsDraft } from "./types/form";
 
 export const MAX_DEFAULT_SAVINGS = 1_000_000_000;
@@ -78,14 +79,9 @@ export function parseModels(text: string) {
   return null;
 }
 
-export function serializeDraft({
-  models,
-  overrides,
-  unreadableOverrides,
-  projects,
-  github,
-  ...values
-}: ReturnType<typeof createDraft>): Settings {
+export function serializeDraft(draft: ReturnType<typeof createDraft>): Settings {
+  validateIntegers(draft);
+  const { models, overrides, unreadableOverrides, projects, github, ...values } = draft;
   const llm = parseModels(models);
   if (!llm) throw new Error("Enter valid JSON with profiles and models objects under Model.");
   const zoneError = timezoneError(values.user.timezone);
