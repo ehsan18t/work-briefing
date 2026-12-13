@@ -78,10 +78,11 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
 export const api = {
   me: () => call<Me>("GET", "/api/me"),
   brief: () => call<Brief>("GET", "/api/brief"),
-  tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string }) => {
+  tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string; cursor?: string }) => {
     const params = new URLSearchParams({ q, status, limit: String(limit) });
     if (opts?.scope && opts.scope !== "ALL") params.set("scope", opts.scope);
     if (opts?.priority && opts.priority !== "ALL") params.set("priority", opts.priority);
+    if (opts?.cursor) params.set("cursor", opts.cursor);
     return call<{ tasks: TaskView[]; next_cursor: string | null }>("GET", `/api/tasks?${params}`);
   },
   task: (id: string) => call<TaskDetail>("GET", `/api/tasks/${id}`),
