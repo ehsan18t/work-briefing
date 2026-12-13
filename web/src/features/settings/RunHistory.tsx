@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Button, Group, Loader, NumberInput, Stack, Text } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Group, Loader, Stack, Text, TextInput } from "@mantine/core";
 import { IconBug, IconHistory } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { ACTIVE_RUN } from "../../api";
@@ -11,17 +11,33 @@ import { useRunHistory } from "./hooks/useRunHistory";
 import { Section } from "./Section";
 
 export function RunHistory({ tz }: { tz: string }) {
-  const { runs, refresh, debugOpen, setDebugOpen, backfill, startDebug, startBackfill, changeDays } = useRunHistory();
+  const { runs, refresh, debugOpen, setDebugOpen, backfill, validDays, startDebug, startBackfill, changeDays } =
+    useRunHistory();
   return (
     <Section id="runs" title="Runs" description="Recent refreshes and how each source went.">
       <Group align="flex-end">
-        <HelpField label="Backfill" help="Read this many days back, then process">
-          {(id) => <NumberInput id={id} min={1} max={90} w={200} value={backfill} onChange={changeDays} />}
+        <HelpField label="Backfill (1–90 days)" help="Read this many days back, then process">
+          {(id) => (
+            <TextInput
+              id={id}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={90}
+              step={1}
+              required
+              w={200}
+              value={backfill}
+              onChange={(event) => changeDays(event.currentTarget.value)}
+              error={validDays ? null : "Enter 1 to 90 whole days."}
+            />
+          )}
         </HelpField>
         <Button
           variant="light"
           leftSection={<IconHistory aria-hidden />}
           loading={refresh.isPending}
+          disabled={!validDays}
           onClick={startBackfill}
         >
           Backfill now
