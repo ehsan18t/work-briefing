@@ -1,8 +1,10 @@
 import { Button, Stack, Text } from "@mantine/core";
 import { IconDeviceFloppy } from "@tabler/icons-react";
+import { ConfirmDialog } from "../../design-system/composites/dialogs/ConfirmDialog";
 import { BriefSettings } from "./BriefSettings";
 import { useGoogleOptions } from "./hooks/useGoogleOptions";
 import { useSettingsForm } from "./hooks/useSettingsForm";
+import { useSettingsLeaveGuard } from "./hooks/useSettingsLeaveGuard";
 import { ModelSettings } from "./ModelSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { Profile } from "./Profile";
@@ -14,6 +16,7 @@ import type { SettingsFormProps } from "./types/form";
 
 export function SettingsForm(props: SettingsFormProps) {
   const { form, opts, dirty, pending, save } = useSettingsForm(props);
+  const leave = useSettingsLeaveGuard(dirty || pending);
   const { tab, defaults, needsSave } = props;
   const spaces = useGoogleOptions("spaces");
   const calendars = useGoogleOptions("calendars");
@@ -48,6 +51,21 @@ export function SettingsForm(props: SettingsFormProps) {
             Save settings
           </Button>
         </footer>
+      )}
+      {leave.status === "blocked" && (
+        <ConfirmDialog
+          opened
+          title="Leave settings?"
+          confirmLabel="Leave settings"
+          onClose={leave.reset}
+          onConfirm={leave.proceed}
+        >
+          {pending
+            ? "Your settings are still saving. If you leave now, your changes may be lost."
+            : dirty
+              ? "Leaving now will discard your unsaved changes."
+              : "You have no unsaved changes."}
+        </ConfirmDialog>
       )}
     </>
   );
