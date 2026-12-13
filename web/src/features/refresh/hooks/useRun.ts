@@ -18,7 +18,7 @@ export function useRun() {
   });
   const run = q.data?.run;
   const active = run ? ACTIVE_RUN.includes(run.state) : false;
-  useRunCompletion(run?.id === runId ? run : undefined);
+  useRunCompletion(q.isSuccess && run?.id === runId ? run : undefined, q.isFetchedAfterMount);
 
   return { run, tz, active, loading: q.isPending, error: q.error, retry: () => q.refetch() };
 }

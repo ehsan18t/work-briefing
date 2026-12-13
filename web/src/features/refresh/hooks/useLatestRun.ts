@@ -13,7 +13,7 @@ export function useLatestRun(enabled = true) {
     refetchInterval: (q) => (ACTIVE_RUN.includes(q.state.data?.runs[0]?.state ?? "") ? 4000 : false),
   });
   const latest = runs.data?.runs[0] ?? null;
-  useRunCompletion(enabled ? latest : null);
+  useRunCompletion(enabled && runs.isSuccess ? runs.data.runs : undefined, runs.isFetchedAfterMount);
   const refresh = useMutation({
     mutationFn: (o: { debug?: boolean; backfillDays?: number }) => api.refresh(o.debug ?? false, o.backfillDays ?? 0),
     onSuccess: (d) => {

@@ -1,31 +1,49 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type { RunView } from "../../../../../shared/types";
 import { ACTIVE_RUN } from "../../../api";
 
 const TERMINAL = ["succeeded", "partial", "failed", "needs_update", "cancelled"];
-// The list and detail can both observe the same finish, even across navigation.
-const lastCompletion = new WeakMap<QueryClient, string>();
+const RESULTS = ["runs", "brief", "me", "tasks", "task", "context"];
+// Share observations across screens, retaining only the recent runs window.
+const observations = new WeakMap<QueryClient, Map<string, "pending" | "done">>();
 
-export function useRunCompletion(run: RunView | null | undefined) {
+async function refreshResults(qc: QueryClient) {
+  // An older initial or inactive fetch could otherwise overwrite the invalidation.
+  await Promise.all(RESULTS.map((key) => qc.cancelQueries({ queryKey: [key] })));
+  for (const key of RESULTS) void qc.invalidateQueries({ queryKey: [key] });
+}
+
+export function useRunCompletion(data: RunView | RunView[] | undefined, fetchedAfterMount: boolean) {
   const qc = useQueryClient();
-  const activeId = useRef<string | undefined>(undefined);
-  const id = run?.id;
-  const state = run?.state;
 
   useEffect(() => {
-    if (activeId.current !== id) activeId.current = undefined;
-    if (!id || !state) return;
-    if (ACTIVE_RUN.includes(state)) {
-      activeId.current = id;
-      return;
+    if (!data) return;
+    const runs = Array.isArray(data) ? data : [data];
+    let seen = observations.get(qc);
+    if (!seen) {
+      seen = new Map();
+      observations.set(qc, seen);
     }
-    if (!activeId.current || !TERMINAL.includes(state)) return;
-    activeId.current = undefined;
-    if (lastCompletion.get(qc) === id) return;
-    lastCompletion.set(qc, id);
-    for (const key of ["runs", "brief", "me", "tasks", "task", "context"]) {
-      qc.invalidateQueries({ queryKey: [key] });
+
+    // Consume finishes before admitting new IDs that might evict them.
+    let finished = false;
+    for (const { id, state } of runs) {
+      if (seen.get(id) === "pending" && TERMINAL.includes(state)) {
+        seen.set(id, "done");
+        finished = true;
+      }
     }
-  }, [id, state, qc]);
+    if (fetchedAfterMount) {
+      for (const { id, state } of runs) {
+        if (!id || seen.has(id) || !ACTIVE_RUN.includes(state)) continue;
+        seen.set(id, "pending");
+        if (seen.size > 10) {
+          const oldest = seen.keys().next();
+          if (!oldest.done) seen.delete(oldest.value);
+        }
+      }
+    }
+    if (finished) void refreshResults(qc);
+  }, [data, fetchedAfterMount, qc]);
 }
