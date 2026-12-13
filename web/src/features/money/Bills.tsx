@@ -15,7 +15,8 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
   const cur = d.currency;
   const {
     confirmation,
-    fullPlannedList,
+    plannedList,
+    plansComplete,
     allPlannedQuery,
     snoozeBillMut,
     toggleBillStatusMut,
@@ -84,7 +85,7 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
       </MoneySection>
 
       <MoneySection
-        title={`Planned expenses (${fullPlannedList.length})`}
+        title={plansComplete ? `Planned expenses (${plannedList.length})` : "Planned expenses"}
         label="Plan expense"
         onAdd={() => open({ kind: "plan" })}
       >
@@ -96,12 +97,21 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
           />
         )}
         <Stack gap="sm">
-          {fullPlannedList.length === 0 ? (
+          {!plansComplete && (
+            <Text role="status" size="sm" c="dimmed">
+              {allPlannedQuery.isFetching && "Loading all plans… "}
+              {allPlannedQuery.isPaused && "Waiting to reconnect. "}
+              {allPlannedQuery.data?.planned
+                ? "Previously loaded plans may be out of date."
+                : "Summary only. Some plans may be missing."}
+            </Text>
+          )}
+          {plansComplete && plannedList.length === 0 ? (
             <Text size="sm" c="dimmed">
               No planned future expenses yet.
             </Text>
           ) : (
-            fullPlannedList.map((p) => (
+            plannedList.map((p) => (
               <div key={p.id} className={styles.item}>
                 <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
                   <div style={{ minWidth: 0, flex: 1 }}>
