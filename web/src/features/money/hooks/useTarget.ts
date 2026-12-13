@@ -8,7 +8,7 @@ import { useMoneyFeedback } from "./useMoneyFeedback";
 export function useTarget({ data, hidden, onClose }: DialogProps) {
   const { invalidate, errText } = useMoneyFeedback(data.currency, hidden);
   const [monthTargetVal, setMonthTargetVal] = useState<number | string>(
-    hidden ? "" : Math.round(data.guardrails.monthly_savings_target_minor / 100),
+    hidden ? "" : data.guardrails.monthly_savings_target_minor / 100,
   );
   const setMonthlyTargetMut = useMutation({
     mutationFn: () => api.moneySetMonthlyTarget({ target: Number(monthTargetVal || 0), month: data.month }),
