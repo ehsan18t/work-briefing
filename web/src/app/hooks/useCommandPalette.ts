@@ -1,7 +1,7 @@
 import { useCombobox } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type TaskScope, TIER_NAMES } from "../../../../shared/types";
 import { api } from "../../api";
 import { newOpId } from "../../format";
@@ -12,23 +12,29 @@ export function useCommandPalette({ opened, onClose, onOpenContext }: PalettePro
   const workOnly = useScopeMode() === "work";
   const notify = useTaskNotice();
   const [q, setQ] = useState("");
+  const taskDraft = useRef<{ title: string; scope: TaskScope; op_id: string } | null>(null);
   const qc = useQueryClient();
   const navigate = useNavigate();
   const brief = useQuery({ queryKey: ["brief"], queryFn: api.brief, enabled: opened });
 
   useEffect(() => {
-    if (!opened) setQ("");
+    if (!opened) {
+      taskDraft.current = null;
+      setQ("");
+    }
   }, [opened]);
 
   const addTask = useMutation({
-    mutationFn: ({ title, scope }: { title: string; scope: TaskScope }) =>
-      api.addTask({ title, scope, op_id: newOpId() }),
-    onSuccess: ({ task }) => {
+    mutationFn: api.addTask,
+    onSuccess: ({ task }, submitted) => {
       qc.invalidateQueries({ queryKey: ["brief"] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
       qc.invalidateQueries({ queryKey: ["context"] });
       notify({ message: `Added ${task.scope} task ${task.id}` }, "Work task added.");
-      onClose();
+      if (taskDraft.current === submitted) {
+        taskDraft.current = null;
+        onClose();
+      }
     },
     onError: (err: Error) =>
       notify({ color: "danger", title: "Not added", message: err.message }, "Task could not be added."),
@@ -69,7 +75,10 @@ export function useCommandPalette({ opened, onClose, onOpenContext }: PalettePro
   const store = useCombobox({ opened, onDropdownClose: onClose });
   function choose(value: string) {
     if (value === "personal" || value === "work") {
-      addTask.mutate({ title: query, scope: value });
+      if (taskDraft.current?.title !== query || taskDraft.current.scope !== value) {
+        taskDraft.current = { title: query, scope: value, op_id: newOpId() };
+      }
+      addTask.mutate(taskDraft.current);
       return;
     }
     if (value === "list") {
@@ -92,6 +101,7 @@ export function useCommandPalette({ opened, onClose, onOpenContext }: PalettePro
     error: brief.isError,
     update: (value: string) => {
       store.resetSelectedOption();
+      if (taskDraft.current && taskDraft.current.title !== value.trim()) taskDraft.current = null;
       setQ(value);
     },
     pending: addTask.isPending || addNote.isPending,
