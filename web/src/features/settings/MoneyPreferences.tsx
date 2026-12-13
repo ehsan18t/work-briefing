@@ -1,5 +1,6 @@
 import { NumberInput, TextInput } from "@mantine/core";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
+import { defaultSavingsError, MAX_DEFAULT_SAVINGS } from "./draft";
 import { Section } from "./Section";
 import type { FormProps } from "./types/form";
 
@@ -9,6 +10,8 @@ export function MoneyPreferences({
   changeCurrency,
 }: FormProps & { changeTarget: (v: number | string) => void; changeCurrency: (value: string) => void }) {
   const v = form.values;
+  const target = v.money?.default_monthly_savings_minor;
+  const error = defaultSavingsError(target);
   return (
     <Section
       title="Money preferences"
@@ -23,10 +26,13 @@ export function MoneyPreferences({
         />
         <NumberInput
           label="Default monthly savings target"
+          description={error ? undefined : `Maximum: ${MAX_DEFAULT_SAVINGS.toLocaleString("en-US")}`}
+          error={error}
           min={0}
+          clampBehavior="none"
           allowNegative={false}
           decimalScale={2}
-          value={v.money?.default_monthly_savings_minor ? v.money.default_monthly_savings_minor / 100 : ""}
+          value={target ? target / 100 : ""}
           placeholder="0"
           onChange={changeTarget}
         />

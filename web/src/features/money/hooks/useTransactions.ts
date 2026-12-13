@@ -17,6 +17,42 @@ export function transactionLabel(t: MoneyTransactionView, hidden: boolean): stri
   return t.merchant || t.category;
 }
 
+function undoDescription(t: MoneyTransactionView, { data, hidden }: MoneyView): string {
+  // The amount masker reads three-letter prefixes followed by digits as currency.
+  const split = hidden ? t.split_group_id?.replace(/^SPL-/, "#") : t.split_group_id;
+  const iou = hidden ? t.iou_id?.replace(/^IOU-/, "IOU #") : t.iou_id;
+  if (split && iou) {
+    return `${t.id} is a share of split ${split} (${iou}). You can’t undo a single share. Undo the original split instead.`;
+  }
+
+  const effects: string[] = [];
+  if (t.bill_id) {
+    effects.push(
+      `Bill ${t.bill_id}: undoing the latest payment may restore the previous due date, payment details or estimate.`,
+    );
+  }
+  if (t.planned_expense_id) {
+    effects.push(
+      `Plan ${t.planned_expense_id}: subtract this payment and update the status. Cancelled plans stay cancelled.`,
+    );
+  }
+  if (t.goal_id) effects.push(`Goal ${t.goal_id}: remove the linked savings contribution.`);
+  if (split) {
+    effects.push(`Split ${split}: remove the linked shares and cancel their IOUs. Undo any repayments first.`);
+  }
+  if (iou) {
+    const matches = data.people.flatMap((person) => person.items).filter((item) => item.id === t.iou_id);
+    const source = matches.length === 1 ? matches[0]?.source_tx_id : null;
+    if (source === t.id) effects.push(`${iou}: cancel this IOU. Undo any repayments first.`);
+    else if (source) effects.push(`${iou}: reverse this repayment.`);
+    else effects.push(`${iou}: the available details don’t show whether this cancels the IOU or reverses a repayment.`);
+  }
+
+  const label = hidden && effects.length ? "" : ` (${transactionLabel(t, hidden)})`;
+  const removal = `This removes ${t.id}${label} from ${t.occurred_on} and reverses its effects on the ledger.`;
+  return effects.length ? `${removal} Linked changes if verified: ${effects.join(" ")}` : removal;
+}
+
 export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
   const { confirm, confirmation } = useMoneyConfirm(data.currency, hidden);
   const { value } = useTabsContext();
@@ -74,12 +110,7 @@ export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
     onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
   function undoTransaction(t: MoneyTransactionView) {
-    confirm(
-      "Undo transaction?",
-      "Undo transaction",
-      `This removes ${t.id} (${transactionLabel(t, hidden)}) from ${t.occurred_on} and reverses its effects on the ledger.`,
-      () => deleteTx.mutate(t.id),
-    );
+    confirm("Undo transaction?", "Undo transaction", undoDescription(t, { data, hidden }), () => deleteTx.mutate(t.id));
   }
   return { confirmation, undoTransaction, txList, loadMore, deleteTx, assignTx, errText };
 }

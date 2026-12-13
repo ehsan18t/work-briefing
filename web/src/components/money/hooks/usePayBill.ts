@@ -52,14 +52,30 @@ export function usePayBill({ bill, accountOptions, onClose, currency, hidden }: 
       }),
   });
   const amountPaid = paymentAmount(amount);
-  const staleAccount = !!account && !accountOptions.some((option) => option.value === account);
+  const sourceRequired = !!bill.pay_to_account_id;
+  const sourceOptions = sourceRequired
+    ? accountOptions.filter((option) => option.value !== bill.pay_to_account_id)
+    : accountOptions;
+  const invalidAccount = account ? !sourceOptions.some((option) => option.value === account) : sourceRequired;
   const invalidAmount = amount !== "" && amountPaid === null;
-  const canSubmit = posting.uncertain || (amountPaid !== null && !staleAccount);
+  const canSubmit = posting.uncertain || (amountPaid !== null && !invalidAccount);
 
   const submit = () => {
     if (!canSubmit) return;
     posting.submit({ amount: amountPaid, account_id: account ?? "", expected_due_date: bill.next_due_date });
   };
 
-  return { amount, setAmount, setAccount, posting, canSubmit, invalidAmount, staleAccount, submit, account };
+  return {
+    amount,
+    setAmount,
+    setAccount,
+    posting,
+    canSubmit,
+    invalidAmount,
+    sourceRequired,
+    sourceOptions,
+    invalidAccount,
+    submit,
+    account,
+  };
 }
