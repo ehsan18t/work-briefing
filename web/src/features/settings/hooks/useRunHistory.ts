@@ -4,12 +4,20 @@ import { useLatestRun } from "../../refresh/hooks/useLatestRun";
 export function useRunHistory() {
   const { runs, refresh } = useLatestRun();
   const [debugOpen, setDebugOpen] = useState(false);
-  const [backfill, setBackfill] = useState(30);
+  const [backfill, changeDays] = useState("30");
+  const backfillDays = Number(backfill);
+  const validDays = /^\d+$/.test(backfill) && backfillDays >= 1 && backfillDays <= 90;
 
   function startDebug() {
     refresh.mutate({ debug: true });
     setDebugOpen(false);
   }
+
+  function startBackfill() {
+    if (!validDays) return;
+    refresh.mutate({ backfillDays });
+  }
+
   return {
     runs,
     refresh,
@@ -17,7 +25,8 @@ export function useRunHistory() {
     setDebugOpen,
     backfill,
     startDebug,
-    startBackfill: () => refresh.mutate({ backfillDays: backfill }),
-    changeDays: (v: string | number) => setBackfill(typeof v === "number" ? v : 30),
+    startBackfill,
+    changeDays,
+    validDays,
   };
 }
