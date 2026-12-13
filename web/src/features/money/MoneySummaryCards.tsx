@@ -28,7 +28,7 @@ export function MoneySummaryCards({
         <Paper withBorder p="md" radius="md">
           <Group justify="space-between" mb={4}>
             <Text size="xs" fw={600} tt="uppercase" c="dimmed">
-              Safe to spend ({d.month})
+              Safe to spend
             </Text>
             <Badge size="sm" color={statusColor}>
               {statusLabel}
@@ -38,8 +38,15 @@ export function MoneySummaryCards({
             {fmtMoney(g.safe_to_spend_minor, cur, hidden)}
           </Title>
           <Text size="xs" c="dimmed" mt={4}>
-            {fmtMoney(g.daily_allowance_minor, cur, hidden)}/day across {g.days_left}d left
+            Current balances, not a forecast. Unpaid bills: through {d.month}, including arrears. Planned spending and
+            savings target: {d.month} only.
           </Text>
+          {g.days_left > 0 && (
+            <Text size="xs" c="dimmed" mt={4}>
+              {fmtMoney(g.daily_allowance_minor, cur, hidden)}/day · {g.days_left} {g.days_left === 1 ? "day" : "days"}{" "}
+              left in {d.month}
+            </Text>
+          )}
           <Button
             variant="subtle"
             aria-expanded={showBreakdown}
@@ -52,7 +59,7 @@ export function MoneySummaryCards({
           {showBreakdown && (
             <Stack gap={3} mt={6} pt={6} style={{ borderTop: "1px solid var(--wb-rule)" }}>
               <Group justify="space-between">
-                <Text size="xs">Liquid (Bank+MFS+Cash)</Text>
+                <Text size="xs">Current bank, mobile banking &amp; cash</Text>
                 <Text size="xs" fw={500}>
                   {fmtMoney(g.liquid_total_minor, cur, hidden)}
                 </Text>
@@ -69,11 +76,14 @@ export function MoneySummaryCards({
                 </Group>
               )}
               <Group justify="space-between">
-                <Text size="xs">− Unpaid bills &amp; card debt</Text>
+                <Text size="xs">− Non-card bills through {d.month} &amp; card reserves</Text>
                 <Text size="xs">−{fmtMoney(g.unpaid_bills_this_month_minor, cur, hidden)}</Text>
               </Group>
+              <Text size="xs" c="dimmed">
+                Per card: current debt or scheduled payments due through {d.month}, whichever is higher.
+              </Text>
               <Group justify="space-between">
-                <Text size="xs">− Planned spends</Text>
+                <Text size="xs">− Planned spending for {d.month}</Text>
                 <Text size="xs">−{fmtMoney(g.planned_this_month_minor, cur, hidden)}</Text>
               </Group>
               <Group justify="space-between">
@@ -81,7 +91,7 @@ export function MoneySummaryCards({
                 <Text size="xs">−{fmtMoney(g.i_owe_minor, cur, hidden)}</Text>
               </Group>
               <Group justify="space-between">
-                <Text size="xs">− Remaining savings target</Text>
+                <Text size="xs">− Remaining savings target for {d.month}</Text>
                 <Text size="xs">−{fmtMoney(g.remaining_savings_target_minor, cur, hidden)}</Text>
               </Group>
               {g.earmarked_liquid_minor > 0 && (
@@ -93,7 +103,7 @@ export function MoneySummaryCards({
               {g.early_salary_ringfenced_minor > 0 && (
                 <Group justify="space-between">
                   <Text size="xs" c="success">
-                    − Next month&apos;s early salary
+                    − Income set aside for months after {d.month}
                   </Text>
                   <Text size="xs">−{fmtMoney(g.early_salary_ringfenced_minor, cur, hidden)}</Text>
                 </Group>
@@ -106,7 +116,7 @@ export function MoneySummaryCards({
         <Paper withBorder p="md" radius="md">
           <Group justify="space-between" mb={6}>
             <Text size="xs" fw={600} tt="uppercase" c="dimmed">
-              Where your money is
+              Current balances
             </Text>
             {d.locations.unassigned_count > 0 && (
               <Button variant="light" color="warning" onClick={showUnassigned}>
