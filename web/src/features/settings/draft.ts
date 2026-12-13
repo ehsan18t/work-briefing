@@ -2,6 +2,14 @@ import { randomId } from "@mantine/hooks";
 import type { Settings } from "../../../../shared/types";
 import type { SettingsDraft } from "./types/form";
 
+export const MAX_DEFAULT_SAVINGS = 1_000_000_000;
+
+export function defaultSavingsError(minor = 0) {
+  if (minor > MAX_DEFAULT_SAVINGS * 100) {
+    return `Default monthly savings target must be ${MAX_DEFAULT_SAVINGS.toLocaleString("en-US")} or less.`;
+  }
+}
+
 function overridesText(map: Record<string, string>): string {
   return Object.entries(map)
     .map(([k, v]) => `${k} = ${v}`)
@@ -53,6 +61,8 @@ export function parseModels(text: string) {
 export function serializeDraft({ models, overrides, projects, github, ...values }: SettingsDraft): Settings {
   const llm = parseModels(models);
   if (!llm) throw new Error("Enter valid JSON with profiles and models objects under Model.");
+  const savingsError = defaultSavingsError(values.money?.default_monthly_savings_minor);
+  if (savingsError) throw new Error(`Notifications: ${savingsError}`);
   return {
     ...values,
     projects: projects.map(({ rowId, ...project }) => project),
