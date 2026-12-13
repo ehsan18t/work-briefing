@@ -25,8 +25,8 @@ export function MoneyPreferences({
           label="Default monthly savings target"
           min={0}
           allowNegative={false}
-          allowDecimal={false}
-          value={v.money?.default_monthly_savings_minor ? Math.round(v.money.default_monthly_savings_minor / 100) : ""}
+          decimalScale={2}
+          value={v.money?.default_monthly_savings_minor ? v.money.default_monthly_savings_minor / 100 : ""}
           placeholder="0"
           onChange={changeTarget}
         />
