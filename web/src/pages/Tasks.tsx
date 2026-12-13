@@ -27,9 +27,22 @@ export function Tasks() {
     hasFilters,
     clearFilters,
   } = filters;
-  const { shown, searchingOlder, loading, error, retry, olderError, retryOlder } = useTaskResults(filters);
+  const {
+    shown,
+    searchingOlder,
+    loading,
+    error,
+    retry,
+    olderError,
+    retryOlder,
+    hasMore,
+    loadingMore,
+    moreError,
+    canLoadMore,
+    loadMore,
+  } = useTaskResults(filters);
   const statusLabel = { active: "open ", closed: "closed ", all: "" }[status];
-  const count = shown ? `${shown.length} ${statusLabel}task${shown.length === 1 ? "" : "s"}` : "Tasks";
+  const count = shown ? `${shown.length} ${statusLabel}task${shown.length === 1 ? "" : "s"} loaded` : "Tasks";
   return (
     <div className="wb-page wb-all-tasks">
       <PageHeader title="All tasks" />
@@ -101,9 +114,9 @@ export function Tasks() {
         />
       )}
       {shown && (
-        <section className="wb-inbox" aria-label="Task results" aria-busy={searchingOlder}>
+        <section className="wb-inbox" aria-label="Task results" aria-busy={searchingOlder || loadingMore}>
           <Text size="sm" c="dimmed" role="status" visibleFrom="sm" className="wb-results-count wb-tabular">
-            {shown.length} {shown.length === 1 ? "task" : "tasks"}
+            {count}
             {searchingOlder ? " · Searching older tasks…" : ""}
           </Text>
           {olderError && (
@@ -120,7 +133,10 @@ export function Tasks() {
               ))}
             </ul>
           ) : (
-            !searchingOlder && (
+            !searchingOlder &&
+            !olderError &&
+            !hasMore &&
+            !error && (
               <EmptyState
                 message={
                   q.trim() || hasFilters
@@ -140,6 +156,16 @@ export function Tasks() {
                 }
               />
             )
+          )}
+          {moreError && (
+            <Alert color="warning" title="Could not load more tasks" mt="sm">
+              Your loaded tasks are still here. Try again.
+            </Alert>
+          )}
+          {hasMore && (
+            <Button mt="sm" variant="light" onClick={loadMore} disabled={!canLoadMore} loading={loadingMore}>
+              {loadingMore ? "Loading more tasks…" : moreError ? "Retry loading more tasks" : "Load more tasks"}
+            </Button>
           )}
         </section>
       )}

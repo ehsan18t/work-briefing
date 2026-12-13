@@ -51,11 +51,28 @@ export function bindAccount(email: string): void {
 
 const SIGNED_OUT_KEY = "wb-signed-out";
 
-/** Other tabs reload when this one signs out or the server reports another account. */
-export function watchAccount(): void {
-  window.addEventListener("storage", (e) => {
-    if (e.key === SIGNED_OUT_KEY) window.location.reload();
-  });
+let endSession: (() => void) | undefined;
+
+function reloadAccount() {
+  endSession?.();
+  window.location.reload();
+}
+
+export function watchAccount(onEnd: () => void) {
+  endSession = onEnd;
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === SIGNED_OUT_KEY) reloadAccount();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    endSession = undefined;
+  };
+}
+
+function checkSession(status: number, error: unknown) {
+  if (status === 401 && error === "signed_out") endSession?.();
+  if (status === 409 && error === "account_changed") reloadAccount();
 }
 
 async function call<T>(method: string, path: string, data?: unknown): Promise<T> {
@@ -71,17 +88,18 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
   if (res.ok) return JSON.parse(text || "{}");
 
   const body: Record<string, unknown> = text ? JSON.parse(text) : {};
-  if (res.status === 409 && body.error === "account_changed") window.location.reload();
+  if (path.startsWith("/api/")) checkSession(res.status, body.error);
   throw new ApiError(res.status, String(body.error ?? "error"), String(body.message ?? `HTTP ${res.status}`), body);
 }
 
 export const api = {
   me: () => call<Me>("GET", "/api/me"),
   brief: () => call<Brief>("GET", "/api/brief"),
-  tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string }) => {
+  tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string; cursor?: string }) => {
     const params = new URLSearchParams({ q, status, limit: String(limit) });
     if (opts?.scope && opts.scope !== "ALL") params.set("scope", opts.scope);
     if (opts?.priority && opts.priority !== "ALL") params.set("priority", opts.priority);
+    if (opts?.cursor) params.set("cursor", opts.cursor);
     return call<{ tasks: TaskView[]; next_cursor: string | null }>("GET", `/api/tasks?${params}`);
   },
   task: (id: string) => call<TaskDetail>("GET", `/api/tasks/${id}`),
@@ -250,7 +268,10 @@ export const api = {
       headers,
     });
     if (!res.ok) {
-      if (res.status === 409) window.location.reload();
+      if (res.status === 401 || res.status === 409) {
+        const body = await res.json().catch(() => null);
+        checkSession(res.status, body?.error);
+      }
       throw new Error(`Export failed (HTTP ${res.status})`);
     }
     return res.text();
