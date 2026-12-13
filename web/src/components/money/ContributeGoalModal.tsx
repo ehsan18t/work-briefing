@@ -1,4 +1,4 @@
-import { Alert, NumberInput, SegmentedControl, Select, Stack, TextInput } from "@mantine/core";
+import { Alert, SegmentedControl, Select, Stack, TextInput } from "@mantine/core";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { goalLabel } from "./formatMoney";
 import { useContributeGoal } from "./hooks/useContributeGoal";
@@ -11,6 +11,7 @@ export function ContributeGoalModal(props: ContributeGoalModalProps) {
     form,
     kind,
     canSubmit,
+    invalidAmount,
     staleSource,
     staleDestination,
     uncertain,
@@ -45,10 +46,11 @@ export function ContributeGoalModal(props: ContributeGoalModalProps) {
             { value: "transfer", label: "Transfer to savings" },
           ]}
         />
-        <NumberInput
+        <TextInput
           label={`Amount (${currency})`}
-          min={1}
+          inputMode="decimal"
           {...form.getInputProps("amount")}
+          error={invalidAmount ? "Enter at least 0.01 with up to two decimal places." : null}
           disabled={locked}
           required
         />

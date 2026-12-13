@@ -1,4 +1,4 @@
-import { Alert, Checkbox, NumberInput, SegmentedControl, Select, Stack, TextInput } from "@mantine/core";
+import { Alert, Checkbox, SegmentedControl, Select, Stack, TextInput } from "@mantine/core";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { useRecordIou } from "./hooks/useRecordIou";
@@ -7,7 +7,7 @@ import type { RecordIouModalProps } from "./types/MoneyForms";
 
 export function RecordIouModal(props: RecordIouModalProps) {
   const { opened, currency } = props;
-  const { form, person, amount, isPreexisting, uncertain, accOptions, pending, locked, close, submit } =
+  const { form, canSubmit, invalidAmount, isPreexisting, uncertain, accOptions, pending, locked, close, submit } =
     useRecordIou(props);
   return (
     <ResponsiveDialog
@@ -41,10 +41,11 @@ export function RecordIouModal(props: RecordIouModalProps) {
             disabled={locked}
             required
           />
-          <NumberInput
+          <TextInput
             label={`Amount (${currency})`}
-            min={1}
+            inputMode="decimal"
             {...form.getInputProps("amount")}
+            error={invalidAmount ? "Enter at least 0.01 with up to two decimal places." : null}
             disabled={locked}
             required
           />
@@ -74,7 +75,7 @@ export function RecordIouModal(props: RecordIouModalProps) {
           onClose={close}
           submit={submit}
           pending={pending}
-          disabled={!person.trim() || !(Number(amount) > 0)}
+          disabled={!canSubmit}
           cancelLabel={uncertain ? "Close and check ledger" : "Cancel"}
           label={uncertain ? "Retry recording" : "Record IOU"}
         />
