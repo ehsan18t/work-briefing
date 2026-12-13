@@ -6,7 +6,7 @@ import type { PayBillModalProps } from "./types/MoneyForms";
 
 export function PayBillModal(props: PayBillModalProps) {
   const { bill, accountOptions, currency } = props;
-  const { defaultAmount, amount, setAmount, setAccount, posting, amountPaid, submit, account } = usePayBill(props);
+  const { amount, setAmount, setAccount, posting, canSubmit, submit, account } = usePayBill(props);
   return (
     <ResponsiveDialog
       opened
@@ -25,7 +25,10 @@ export function PayBillModal(props: PayBillModalProps) {
         )}
         <NumberInput
           label={`Amount paid (${currency})`}
-          placeholder={defaultAmount ? "Use bill amount" : "Enter amount"}
+          placeholder="Enter amount"
+          required
+          clampBehavior="none"
+          error={amount !== "" && !canSubmit ? "Enter a valid payment of at least 0.01." : null}
           min={0.01}
           decimalScale={2}
           value={amount}
@@ -44,7 +47,7 @@ export function PayBillModal(props: PayBillModalProps) {
           onClose={posting.close}
           submit={submit}
           pending={posting.pending}
-          disabled={!(amountPaid > 0)}
+          disabled={!canSubmit}
           cancelLabel={posting.uncertain ? "Close and check bill" : "Cancel"}
           label={posting.uncertain ? "Retry payment" : "Confirm paid"}
         />
