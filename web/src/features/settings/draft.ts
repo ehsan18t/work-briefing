@@ -17,25 +17,37 @@ function overridesText(map: Record<string, string>): string {
 }
 
 function parseOverrides(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const i = line.indexOf("=");
-    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  const names = new Map<string, string>();
+  for (const [index, line] of text.split("\n").entries()) {
+    if (!line.trim()) continue;
+    const separator = line.indexOf("=");
+    const key = line.slice(0, separator).trim();
+    const name = line.slice(separator + 1).trim();
+    if (separator < 1 || !key || !name) {
+      throw new Error(`Sources: use email or user ID = display name on line ${index + 1} of Name overrides.`);
+    }
+    if (names.has(key)) throw new Error(`Sources: duplicate key on line ${index + 1} of Name overrides.`);
+    names.set(key, name);
   }
-  return out;
+  return Object.fromEntries(names);
 }
 
 function modelText(settings: Settings): string {
   return JSON.stringify({ profiles: settings.llm.profiles, models: settings.llm.models }, null, 2);
 }
 
-export function createDraft(settings: Settings): SettingsDraft {
+export function createDraft(settings: Settings): SettingsDraft & { unreadableOverrides?: boolean } {
   return {
     ...settings,
     projects: settings.projects.map((project) => ({ ...project, rowId: randomId() })),
     github: { ...settings.github, repos: settings.github.repos.map((repo) => ({ ...repo, rowId: randomId() })) },
     models: modelText(settings),
+    // Keep user keys like "toString" out of form cloning and dirty checks. Only the textarea is edited.
+    chat: { ...settings.chat, user_name_overrides: {} },
     overrides: overridesText(settings.chat.user_name_overrides),
+    unreadableOverrides: Object.entries(settings.chat.user_name_overrides).some(
+      ([key, name]) => /[=\r\n]/.test(key) || /[\r\n]/.test(name),
+    ),
   };
 }
 
@@ -58,11 +70,20 @@ export function parseModels(text: string) {
   return null;
 }
 
-export function serializeDraft({ models, overrides, projects, github, ...values }: SettingsDraft): Settings {
+export function serializeDraft({
+  models,
+  overrides,
+  unreadableOverrides,
+  projects,
+  github,
+  ...values
+}: ReturnType<typeof createDraft>): Settings {
   const llm = parseModels(models);
   if (!llm) throw new Error("Enter valid JSON with profiles and models objects under Model.");
   const savingsError = defaultSavingsError(values.money?.default_monthly_savings_minor);
   if (savingsError) throw new Error(`Notifications: ${savingsError}`);
+  if (unreadableOverrides)
+    throw new Error("Saved name overrides cannot be represented in this form. Your draft is unchanged.");
   return {
     ...values,
     projects: projects.map(({ rowId, ...project }) => project),
