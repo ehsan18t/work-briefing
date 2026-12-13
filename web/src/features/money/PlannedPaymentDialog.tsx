@@ -1,6 +1,6 @@
 import { Alert, Checkbox, NumberInput, Select, Stack, Text } from "@mantine/core";
+import { planLabel } from "../../components/money/formatMoney";
 import { MoneyActions } from "../../components/money/MoneyActions";
-import { accountOptions } from "../../components/money/moneyOptions";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { usePlannedPayment } from "./hooks/usePlannedPayment";
 import type { PaymentProps } from "./types/money";
@@ -8,10 +8,12 @@ import type { PaymentProps } from "./types/money";
 export function PlannedPaymentDialog(props: PaymentProps) {
   const { item: payPlannedItem, data: d } = props;
   const cur = d.currency;
-  const accSelectData = accountOptions(d.accounts);
   const {
     covered,
     canSubmit,
+    invalidAmount,
+    staleAccount,
+    accSelectData,
     payPlannedAmt,
     setPayPlannedAmt,
     payPlannedAcc,
@@ -27,7 +29,7 @@ export function PlannedPaymentDialog(props: PaymentProps) {
       opened
       onClose={posting.close}
       closeButtonProps={{ disabled: posting.pending }}
-      title={`Mark "${payPlannedItem.title}" paid`}
+      title={`Mark "${planLabel(payPlannedItem, props.hidden)}" paid`}
       size="sm"
     >
       <Stack gap="sm">
@@ -43,7 +45,7 @@ export function PlannedPaymentDialog(props: PaymentProps) {
           placeholder="Enter amount"
           required={!covered}
           clampBehavior="none"
-          error={payPlannedAmt !== "" && !canSubmit ? "Enter a valid payment of at least 0.01." : null}
+          error={invalidAmount ? "Enter a valid payment of at least 0.01." : null}
           min={0.01}
           decimalScale={2}
           disabled={locked}
@@ -52,7 +54,11 @@ export function PlannedPaymentDialog(props: PaymentProps) {
         />
         <Select
           label="Paid from account (optional)"
+          placeholder={staleAccount ? "Unavailable account" : "Unassigned"}
           clearable
+          clearButtonProps={{ "aria-label": "Clear account", "aria-hidden": false, tabIndex: 0 }}
+          error={!locked && staleAccount ? "Account unavailable. Clear the selection or choose another account." : null}
+          nothingFoundMessage="No active accounts"
           data={accSelectData}
           disabled={locked}
           value={payPlannedAcc}

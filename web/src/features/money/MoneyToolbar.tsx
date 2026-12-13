@@ -36,12 +36,15 @@ export function MoneyToolbar({
   const { confirmation, exporting, handleExportCsv } = useExport({ data: d, hidden }, filters, tab);
   const compact = useMatches({ base: true, sm: false });
   const PrivacyIcon = hidden ? IconEye : IconEyeOff;
+  const privacyLabel = `${hidden ? "Show" : "Hide"} amounts, percentages, plan titles and goal names`;
+  const privacyNote = "Transaction text and form entries may remain visible.";
   const privacy = (
-    <Tooltip label={hidden ? "Show amounts" : "Hide amounts for privacy"}>
+    <Tooltip label={`${privacyLabel}. ${privacyNote}`} multiline className="tw:max-w-60">
       <ActionIcon
         variant={compact ? "subtle" : "light"}
         onClick={togglePrivacy}
-        aria-label={hidden ? "Show amounts" : "Hide amounts"}
+        aria-label={privacyLabel}
+        aria-description={privacyNote}
       >
         <PrivacyIcon size={18} stroke={1.8} aria-hidden />
       </ActionIcon>

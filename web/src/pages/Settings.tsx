@@ -9,7 +9,7 @@ import styles from "../features/settings/Settings.module.css";
 import { SettingsForm } from "../features/settings/SettingsForm";
 
 export function Settings() {
-  const { selected, search, me, settings, back, index } = useSettings();
+  const { selected, search, me, settings, back, index, googleBlocked, setGoogleBlocked } = useSettings();
   const tab = selected?.value ?? "profile";
   return (
     <div className={styles.page}>
@@ -52,10 +52,13 @@ export function Settings() {
               check every section first.
             </Alert>
           )}
-          <div hidden={tab !== "connections"}>{me.data && <Connections key={me.data.user.email} m={me.data} />}</div>
+          <div hidden={tab !== "connections"}>
+            {me.data && <Connections key={me.data.user.email} m={me.data} googleBlocked={googleBlocked} />}
+          </div>
           {settings.data && (
             <SettingsForm
               key={me.data?.user.email}
+              setGoogleBlocked={setGoogleBlocked}
               tab={tab}
               initial={settings.data.settings}
               defaults={settings.data.defaults}
