@@ -27,10 +27,11 @@ export function useSaveBill({ onClose, accounts, categories }: SaveBillModalProp
 
   const invalidate = useInvalidateMoney();
 
-  const accOptions = accountOptions(accounts);
+  const sameAccount = !!account && account === payToCard;
+  const accOptions = accountOptions(accounts).filter((option) => option.value !== payToCard);
   const cardOptions = accounts
     .filter((a) => !a.archived && a.type === "credit_card")
-    .map((a) => ({ value: a.id, label: a.name }));
+    .map((a) => ({ value: a.id, label: a.name, disabled: a.id === account }));
   const catOptions = categoryOptions(categories);
 
   const mut = useMutation({
@@ -58,7 +59,21 @@ export function useSaveBill({ onClose, accounts, categories }: SaveBillModalProp
       notifications.show({ color: "danger", title: "Could not save bill", message: err.message }),
   });
 
-  const submit = () => mut.mutate();
+  const submit = () => {
+    if (sameAccount) return;
+    mut.mutate();
+  };
 
-  return { form, amount, amountKind, accOptions, cardOptions, catOptions, pending: mut.isPending, submit, name };
+  return {
+    form,
+    amount,
+    amountKind,
+    accOptions,
+    cardOptions,
+    catOptions,
+    sameAccount,
+    pending: mut.isPending,
+    submit,
+    name,
+  };
 }
