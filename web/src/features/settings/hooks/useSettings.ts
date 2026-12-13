@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../../api";
 
 const route = getRouteApi("/settings");
@@ -17,6 +17,7 @@ export const settingSections = [
 
 export function useSettings() {
   const { tab, ...search } = route.useSearch();
+  const [googleBlocked, setGoogleBlocked] = useState(false);
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const settings = useQuery({
     queryKey: ["settings", me.data?.user.email],
@@ -36,5 +37,5 @@ export function useSettings() {
     if (selected) back.current?.focus({ preventScroll: true });
     else if (from) index.current?.querySelector<HTMLAnchorElement>(`[data-section="${from.value}"]`)?.focus();
   }, [selected]);
-  return { selected, search, me, settings, back, index };
+  return { selected, search, me, settings, back, index, googleBlocked, setGoogleBlocked };
 }

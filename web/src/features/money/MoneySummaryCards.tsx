@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Paper, Progress, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { IconChevronDown, IconChevronUp, IconPlus } from "@tabler/icons-react";
-import { fmtMoney, maskMoneyText } from "../../components/money/MoneyModals";
+import { fmtMoney, goalLabel, maskMoneyText } from "../../components/money/formatMoney";
 import { ContributeButton } from "./ContributeButton";
 import type { MoneyView, OpenDialog } from "./types/money";
 
@@ -218,7 +218,7 @@ export function MoneySummaryCards({
             <Stack gap={2}>
               <Group justify="space-between">
                 <Text size="xs" fw={600}>
-                  {d.goals[0].name}
+                  {goalLabel(d.goals[0], hidden)}
                 </Text>
                 <Text size="xs" c="success">
                   {hidden ? "••%" : `${d.goals[0].pct}%`}
