@@ -79,12 +79,16 @@ test("agenda rejects ambiguous docs, orphaned metadata, old calendars and transc
   sql.exec("INSERT INTO sync_state(key,value) VALUES('calendar_epoch','new')");
   assert.deepEqual(await get("calendar:primary:single"), []);
   const key = "calendar@new:primary:next";
-  event(key, "2025-05-03", "series", ["shared", "dialogue", "wrongDay"], { attached_docs: ["legacy"] });
+  event(key, "2025-05-03", "series", ["shared", "dialogue", "wrongDay", "wrongIsoDay", "imitated"], {
+    attached_docs: ["legacy"],
+  });
   event("calendar@new:primary:older", "2025-05-01", "series", ["shared"]);
   event("calendar@new:primary:cancelled", "2025-05-01", "series", ["cancelled"], { status: "cancelled" });
   event("calendar@new:primary:declined", "2025-05-01", "series", ["declined"], { my_rsvp: "declined" });
   for (const id of ["legacy", "shared", "cancelled", "declined"]) doc(id);
   doc("dialogue", "# TAB: Transcript\n\nRaw dialogue");
+  doc("imitated", "# TAB: Transcript\n\nSpeaker One\n# TAB: Notes\nSpeaker Two");
+  doc("wrongIsoDay", "# TAB: Notes\n\nOld", "Project standup – 2025-02-05");
   doc("wrongDay", "# TAB: Notes\n\nOld", "Project standup – 2025/02/05");
   assert.deepEqual(await get(key), []);
 });

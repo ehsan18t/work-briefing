@@ -6,7 +6,7 @@ import { CURRENT_CALENDAR } from "./google.ts";
 // note tab, never the entire document or a summary generated from a transcript.
 function noteTab(markdown: string) {
   let full: string | undefined;
-  for (const section of markdown.split(/^# TAB: /m).slice(1)) {
+  for (const section of markdown.split(/(?:^|\n\n---\n\n)# TAB: /).slice(1)) {
     const newline = section.indexOf("\n");
     if (newline < 0) continue;
     const heading = section
@@ -16,10 +16,9 @@ function noteTab(markdown: string) {
     if (!/^(?:(?:quick|full) )?notes?$/i.test(heading)) continue;
     const body = section
       .slice(newline + 1)
-      .split(/^#{1,6}\s+(?:.*?\s)?transcript\b/im, 1)[0]
+      .split(/^# TAB:|^#{1,6}[ \t]+(?:.*?[ \t])?transcript\b/im, 1)[0]
       ?.trim()
-      .replace(/\n+---$/, "")
-      .trim();
+      .replace(/\n+---$/, "");
     if (!body || body === "---") continue;
     if (/^quick/i.test(heading)) return { kind: "quick", body } as const;
     full ??= body;
@@ -62,7 +61,7 @@ export async function agendaNotes(ws: Db, event: string): Promise<AgendaNote[]> 
     const id = str(row.file_id);
     const key = str(row.source_key);
     if (!/^[\w-]+$/.test(id) || !/^\d{4}-\d\d-\d\d$/.test(date)) continue;
-    const stamps = str(row.title).match(/\b\d{4}\/\d{2}\/\d{2}\b/g);
+    const stamps = str(row.title).match(/\b\d{4}[-/]\d{2}[-/]\d{2}(?=\b|T\d)/g);
     if (stamps && (stamps.length !== 1 || stamps[0]?.replaceAll("/", "-") !== date)) continue;
     const tab = noteTab(str(row.tabs));
     if (!tab || (notes.has(key) && (tab.kind === "full" || notes.get(key)?.kind === "quick"))) continue;

@@ -40,13 +40,21 @@ function fixture(t: TestContext) {
   const env = { TELEGRAM_BOT_TOKEN: "fixture" } as Env;
   const user = { email: "fixture@example.test" } as User;
   const cache = { access: { token: "fixture", generation: 7 } };
-  const provider = { event: { ...event } as Record<string, unknown>, reads: 0, sends: 0, replace: false };
+  const provider = {
+    event: { ...event } as Record<string, unknown>,
+    reads: 0,
+    sends: 0,
+    replace: false,
+    detach: false,
+  };
   t.mock.method(globalThis, "fetch", async (url: string) => {
     if (url.startsWith("https://api.telegram.org/")) {
       provider.sends++;
       return Response.json({ ok: true });
     }
     provider.reads++;
+    if (provider.detach)
+      sql.exec("UPDATE raw_items SET payload_json = json_remove(payload_json, '$.attached_doc_ids')");
     if (provider.replace) sql.exec("UPDATE google_connection SET generation = 8");
     return Response.json(url.includes("/events?") ? { items: [provider.event] } : provider.event);
   });
@@ -107,6 +115,19 @@ for (const path of ["sync", "verify"] as const) {
     await f[path]();
     assert.deepEqual(f.payload(), f.initial);
     assert.equal(f.provider.sends, 0);
+  });
+
+  test(`${path}: a delayed metadata edit cannot restore a concurrently detached note`, async (t) => {
+    const f = fixture(t);
+    const file = { fileId: "doc1", mimeType: "application/vnd.google-apps.document" };
+    f.provider.event.attachments = [file];
+    await f[path]();
+    assert.deepEqual(f.payload().attached_doc_ids, ["doc1"]);
+    f.provider.detach = true;
+    f.provider.event.organizer = { displayName: "New host" };
+    file.fileId = "doc2";
+    await f[path]();
+    assert.equal(f.payload().attached_doc_ids, undefined);
   });
 
   test(`${path}: complete empty list removes prior attendees; missing is equivalent`, async (t) => {

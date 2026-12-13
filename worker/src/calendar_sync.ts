@@ -335,25 +335,26 @@ function metadataUpdate(
   next: CalendarPayload,
   nowIso: string,
 ): Stmt | null {
-  if (
-    (prev.organizer ?? "") === next.organizer &&
-    JSON.stringify(prev.attendees ?? []) === JSON.stringify(next.attendees ?? []) &&
-    JSON.stringify(prev.attached_doc_ids ?? []) === JSON.stringify(next.attached_doc_ids ?? [])
-  ) {
-    return null;
-  }
+  const docsChanged = JSON.stringify(prev.attached_doc_ids ?? []) !== JSON.stringify(next.attached_doc_ids ?? []);
+  const peopleChanged =
+    (prev.organizer ?? "") !== next.organizer ||
+    JSON.stringify(prev.attendees ?? []) !== JSON.stringify(next.attendees ?? []);
+  if (!peopleChanged && !docsChanged) return null;
+  const patch = {
+    ...(peopleChanged && { organizer: next.organizer, attendees: next.attendees ?? null }),
+    ...(docsChanged && { attached_doc_ids: next.attached_doc_ids ?? null }),
+  };
+  // A stale observation cannot reattach notes removed by another sync.
   return {
     sql: `UPDATE raw_items SET payload_json = json_patch(payload_json, ?), modified_token = ?, fetched_at = ?
-          WHERE source_key = ? AND source_type = 'calendar'`,
+          WHERE source_key = ? AND source_type = 'calendar'
+            AND json_extract(payload_json, '$.attached_doc_ids') IS ?`,
     args: [
-      JSON.stringify({
-        organizer: next.organizer,
-        attendees: next.attendees ?? null,
-        attached_doc_ids: next.attached_doc_ids ?? null,
-      }),
+      JSON.stringify(patch),
       `live-${nowIso}`,
       nowIso,
       key,
+      prev.attached_doc_ids ? JSON.stringify(prev.attached_doc_ids) : null,
     ],
   };
 }
