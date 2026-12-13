@@ -58,7 +58,12 @@ export function useTaskResults({
   const shown = useMemo(() => {
     if (!local) return undefined;
     const seen = new Set<string>();
-    const rows = matches ? [...local, ...matches.pages.flatMap((page) => page.tasks)] : local;
+    let rows = local;
+    if (matches) {
+      // Keep server ranking, including deep-note hits beyond the local index. Filter-only lists stay recent first.
+      const serverRows = matches.pages.flatMap((page) => page.tasks);
+      rows = debounced ? serverRows.concat(local) : local.concat(serverRows);
+    }
     return rows.filter((t) => {
       if (scopeFilter !== "ALL" && t.scope !== scopeFilter) return false;
       if (priorityFilter !== "ALL" && (t.priority || "auto") !== priorityFilter) return false;
@@ -66,7 +71,7 @@ export function useTaskResults({
       seen.add(t.id);
       return true;
     });
-  }, [local, matches, priorityFilter, scopeFilter]);
+  }, [local, matches, debounced, priorityFilter, scopeFilter]);
 
   const source = needsRemote ? remote : all;
   const hasMore = (!needsRemote || ready) && source.hasNextPage;
