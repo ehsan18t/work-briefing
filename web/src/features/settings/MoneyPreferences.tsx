@@ -31,16 +31,13 @@ export function MoneyPreferences({
           onChange={changeTarget}
         />
       </FieldGroup>
-      <FieldGroup>
-        <NumberInput
-          label="Early salary cutoff day"
-          description="Salary logged on/after this day auto-assigns to next month"
-          min={1}
-          max={28}
-          {...form.getInputProps("money.early_salary_day")}
-        />
-        <NumberInput label="Budget cycle start day" min={1} max={28} {...form.getInputProps("money.cycle_start_day")} />
-      </FieldGroup>
+      <NumberInput
+        label="Early salary cutoff day"
+        description="Salary logged on/after this day auto-assigns to next month"
+        min={1}
+        max={28}
+        {...form.getInputProps("money.early_salary_day")}
+      />
     </Section>
   );
 }
