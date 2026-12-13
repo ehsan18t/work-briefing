@@ -19,6 +19,7 @@ export function AgendaNotes({
     <Drawer
       opened
       onClose={onClose}
+      closeButtonProps={{ "aria-label": "Close linked meeting notes" }}
       position="right"
       size="min(100%,34rem)"
       classNames={{ content: "tw:bg-surface", header: "tw:bg-surface tw:border-b tw:border-rule" }}
