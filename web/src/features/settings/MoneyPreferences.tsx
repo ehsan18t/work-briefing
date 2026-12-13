@@ -2,6 +2,7 @@ import { NumberInput, TextInput } from "@mantine/core";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { defaultSavingsError, MAX_DEFAULT_SAVINGS } from "./draft";
 import { Section } from "./Section";
+import { integerInput } from "./settingsIntegers";
 import type { FormProps } from "./types/form";
 
 export function MoneyPreferences({
@@ -37,12 +38,9 @@ export function MoneyPreferences({
           onChange={changeTarget}
         />
       </FieldGroup>
-      <NumberInput
-        label="Early salary cutoff day"
+      <TextInput
         description="Salary logged on/after this day auto-assigns to next month"
-        min={1}
-        max={28}
-        {...form.getInputProps("money.early_salary_day")}
+        {...integerInput(form, "money.early_salary_day")}
       />
     </Section>
   );

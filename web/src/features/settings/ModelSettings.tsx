@@ -1,9 +1,10 @@
-import { Alert, Button, Group, JsonInput, NumberInput, Select, Text } from "@mantine/core";
+import { Alert, Button, Group, JsonInput, Select, Text, TextInput } from "@mantine/core";
 import type { Settings } from "../../../../shared/types";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { modelProfileError } from "./draft";
 import { useModelSettings } from "./hooks/useModelSettings";
 import { Section } from "./Section";
+import { integerInput } from "./settingsIntegers";
 import type { FormProps } from "./types/form";
 
 export function ModelSettings({ form, defaults }: FormProps & { defaults: Settings }) {
@@ -24,12 +25,7 @@ export function ModelSettings({ form, defaults }: FormProps & { defaults: Settin
           value={error ? null : form.values.llm.profile}
           error={error}
         />
-        <NumberInput
-          label="Retries for invalid replies"
-          min={0}
-          max={5}
-          {...form.getInputProps("llm.max_validation_retries")}
-        />
+        <TextInput {...integerInput(form, "llm.max_validation_retries")} />
       </FieldGroup>
       {(missingDefaultModels.length > 0 || missingDefaultProfiles.length > 0) && (
         <Alert color="accent" variant="light" title="New built-in model defaults available">

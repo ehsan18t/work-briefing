@@ -1,9 +1,10 @@
-import { ActionIcon, Autocomplete, Button, Group, NumberInput, Select, Switch, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Autocomplete, Button, Group, Select, Switch, Text, TextInput } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { useRepositories } from "./hooks/useRepositories";
 import { Section } from "./Section";
 import styles from "./Settings.module.css";
+import { integerInput } from "./settingsIntegers";
 import type { SourceProps } from "./types/form";
 
 export function GitHubSettings({ form, opts }: Pick<SourceProps, "form" | "opts">) {
@@ -16,7 +17,7 @@ export function GitHubSettings({ form, opts }: Pick<SourceProps, "form" | "opts"
       <Switch label="Read GitHub" {...form.getInputProps("github.enabled", { type: "checkbox" })} />
       <FieldGroup>
         <TextInput label="Your GitHub username" {...form.getInputProps("github.username")} />
-        <NumberInput label="Look back (days)" {...form.getInputProps("github.lookback_days")} />
+        <TextInput {...integerInput(form, "github.lookback_days")} />
       </FieldGroup>
       <Switch
         label="Check reviews on open PRs"

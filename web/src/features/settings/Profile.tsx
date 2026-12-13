@@ -1,9 +1,10 @@
-import { NumberInput, TagsInput, TextInput } from "@mantine/core";
+import { TagsInput, TextInput } from "@mantine/core";
 import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { HelpField } from "../../design-system/composites/layout/HelpField";
 import { SearchSelect } from "../../design-system/primitives/SearchSelect";
 import { timezoneError } from "./draft";
 import { Section } from "./Section";
+import { integerInput } from "./settingsIntegers";
 import type { FormProps } from "./types/form";
 
 const TIMEZONES = Intl.supportedValuesOf?.("timeZone") ?? [];
@@ -35,7 +36,7 @@ export function Profile({ form }: FormProps) {
           error={timezoneError(timezone)}
         />
         <HelpField label="Morning refresh hour" help="Local hour for the daily refresh">
-          {(id) => <NumberInput id={id} min={0} max={23} {...form.getInputProps("user.morning_hour")} />}
+          {(id) => <TextInput id={id} {...integerInput(form, "user.morning_hour")} />}
         </HelpField>
       </FieldGroup>
     </Section>
