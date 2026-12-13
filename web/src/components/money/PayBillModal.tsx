@@ -5,8 +5,24 @@ import { MoneyActions } from "./MoneyActions";
 import type { PayBillModalProps } from "./types/MoneyForms";
 
 export function PayBillModal(props: PayBillModalProps) {
-  const { bill, accountOptions, currency } = props;
-  const { amount, setAmount, setAccount, posting, canSubmit, submit, account } = usePayBill(props);
+  const { bill, currency } = props;
+  const {
+    amount,
+    setAmount,
+    setAccount,
+    posting,
+    canSubmit,
+    invalidAmount,
+    sourceRequired,
+    sourceOptions,
+    invalidAccount,
+    submit,
+    account,
+  } = usePayBill(props);
+  const emptySource = sourceRequired ? "Choose an account" : "Unassigned";
+  const sourceError = sourceRequired
+    ? "Choose an active account other than the destination."
+    : "Account unavailable. Clear the selection or choose another account.";
   return (
     <ResponsiveDialog
       opened
@@ -28,7 +44,7 @@ export function PayBillModal(props: PayBillModalProps) {
           placeholder="Enter amount"
           required
           clampBehavior="none"
-          error={amount !== "" && !canSubmit ? "Enter a valid payment of at least 0.01." : null}
+          error={invalidAmount ? "Enter a valid payment of at least 0.01." : null}
           min={0.01}
           decimalScale={2}
           value={amount}
@@ -36,9 +52,15 @@ export function PayBillModal(props: PayBillModalProps) {
           onChange={setAmount}
         />
         <Select
-          label="Pay from account (optional)"
+          label={sourceRequired ? "Pay from account" : "Pay from account (optional)"}
+          required={sourceRequired}
+          aria-required={sourceRequired}
+          placeholder={invalidAccount && account ? "Unavailable account" : emptySource}
           clearable
-          data={accountOptions}
+          clearButtonProps={{ "aria-label": "Clear account", "aria-hidden": false, tabIndex: 0 }}
+          error={!posting.locked && invalidAccount ? sourceError : null}
+          nothingFoundMessage={sourceRequired ? "No other active accounts" : "No active accounts"}
+          data={sourceOptions}
           value={account}
           disabled={posting.locked}
           onChange={setAccount}

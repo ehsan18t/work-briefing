@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Group, Loader, Paper, Select, Switch, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Group, Loader, Paper, Select, Switch, Text, Tooltip } from "@mantine/core";
 import { IconArrowDownLeft, IconArrowsLeftRight, IconArrowUpRight, IconTrash } from "@tabler/icons-react";
 import { fmtMoney, maskMoneyText } from "../../components/money/MoneyModals";
 import { accountOptions } from "../../components/money/moneyOptions";
@@ -7,7 +7,7 @@ import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { ListFilters } from "../../design-system/composites/layout/ListFilters";
 import { LoadError } from "../../design-system/composites/layout/LoadError";
 import { SearchInput } from "../../design-system/primitives/SearchInput";
-import { useTransactions } from "./hooks/useTransactions";
+import { transactionLabel, useTransactions } from "./hooks/useTransactions";
 import styles from "./Money.module.css";
 import type { Filters, MoneyView } from "./types/money";
 
@@ -25,15 +25,20 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
     txAllMonths,
     setTxAllMonths,
   } = filters;
-  const { confirmation, undoTransaction, txList, deleteTx, assignTx, errText } = useTransactions(
+  const { confirmation, undoTransaction, txList, loadMore, deleteTx, assignTx, errText } = useTransactions(
     { data: d, hidden },
     filters,
   );
+  const page = txList.data?.pages[0];
+  const count = page?.transactions.length ?? 0;
+  let summary = page ? `Showing ${count} transaction${count === 1 ? "" : "s"}` : "Transactions";
+  if (page?.more) summary += " · More available";
+  else if (page?.capped || txList.hasNextPage) summary += " · Results may be incomplete";
   return (
     <Paper withBorder p="md" radius="md">
       <ListFilters
         title="Transaction filters"
-        summary={txList.data ? `${txList.data.count} transaction${txList.data.count === 1 ? "" : "s"}` : "Transactions"}
+        summary={summary}
         active={filters.activeCount}
         onReset={filters.clearFilters}
       >
@@ -71,21 +76,26 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
           <Switch label="All months" checked={txAllMonths} onChange={(e) => setTxAllMonths(e.currentTarget.checked)} />
         </Group>
       </ListFilters>
-      {txList.error ? (
-        <LoadError
-          title="Could not load transactions"
-          message={errText(txList.error)}
-          onRetry={() => txList.refetch()}
-        />
-      ) : txList.isPending ? (
-        <Loader size="sm" />
-      ) : (txList.data?.transactions.length ?? 0) === 0 ? (
-        <Text size="sm" c="dimmed" py="md">
-          No matching transactions{txAllMonths ? "" : ` in ${d.month}`}.
+      {page && (
+        <Text size="sm" c="dimmed" visibleFrom="sm" role="status" className="tw:mb-2">
+          {summary}
         </Text>
-      ) : (
+      )}
+      {txList.isPending && (
+        <Group role="status">
+          <Loader size="sm" /> Loading transactions…
+        </Group>
+      )}
+      {page && count === 0 && (
+        <Text size="sm" c="dimmed" py="md">
+          {txQuery.trim()
+            ? "No matches in this search window."
+            : `No matching transactions${txAllMonths ? "" : ` in ${d.month}`}.`}
+        </Text>
+      )}
+      {page && count > 0 && (
         <ul className={styles.transactions}>
-          {txList.data?.transactions.map((t) => {
+          {page.transactions.map((t) => {
             const isPositive =
               t.kind === "income" || t.kind === "refund" || (t.kind === "adjustment" && t.amount_minor >= 0);
             const isTransfer = t.kind === "transfer";
@@ -110,7 +120,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                         <IconArrowUpRight size={14} color="var(--wb-danger)" />
                       )}
                       <Text size="sm" fw={500}>
-                        {t.merchant || t.category}
+                        {transactionLabel(t, hidden)}
                       </Text>
                     </div>
                     <Text size="xs" c="dimmed">
@@ -186,6 +196,21 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
           })}
         </ul>
       )}
+      {txList.error && !txList.isFetching ? (
+        <LoadError
+          title={txList.isFetchNextPageError ? "Could not load more transactions" : "Could not load transactions"}
+          message={errText(txList.error)}
+          onRetry={txList.isFetchNextPageError ? loadMore : () => txList.refetch()}
+        />
+      ) : txList.hasNextPage ? (
+        <Button variant="light" aria-busy={txList.isFetching} loading={txList.isFetching} onClick={loadMore}>
+          {page?.more ? "Load more transactions" : "Search more transactions"}
+        </Button>
+      ) : page?.capped ? (
+        <Text size="sm" c="dimmed" role="status">
+          This view checks up to 2,000 transactions. Narrow your filters to find other matches.
+        </Text>
+      ) : null}
       {confirmation && <ConfirmDialog {...confirmation} />}
     </Paper>
   );

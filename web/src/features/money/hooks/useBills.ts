@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { MoneyBillView, MoneyPlannedExpenseView } from "../../../../../shared/types";
 import { api } from "../../../api";
+import { planLabel } from "../../../components/money/formatMoney";
 import type { MoneyView } from "../types/money";
 import { useMoneyConfirm } from "./useMoneyConfirm";
 import { useMoneyFeedback } from "./useMoneyFeedback";
@@ -49,11 +50,13 @@ export function useBills({ data, hidden }: MoneyView) {
     mutationFn: (id: string) => api.moneyCancelPlanned(id),
     onSuccess: (res) => {
       invalidate();
-      notifications.show({ color: "neutral", message: `Cancelled "${res.planned.title}".` });
+      notifications.show({ color: "neutral", message: `Cancelled "${planLabel(res.planned, hidden)}".` });
     },
     onError: (e: Error) => notifications.show({ color: "danger", title: "Cancel failed", message: errText(e) }),
   });
-  const fullPlannedList = allPlannedQuery.data?.planned ?? [
+  const planned = allPlannedQuery.data?.planned;
+  const plansComplete = planned != null && allPlannedQuery.isSuccess && allPlannedQuery.fetchStatus === "idle";
+  const plannedList = planned ?? [
     ...data.previous_month_unfinished_planned,
     ...data.planned_this_month,
     ...data.planned_next_month,
@@ -65,13 +68,17 @@ export function useBills({ data, hidden }: MoneyView) {
     );
   }
   function cancelPlanned(p: MoneyPlannedExpenseView) {
-    confirm("Cancel planned expense?", "Cancel expense", `“${p.title}” will be removed from your open plans.`, () =>
-      cancelPlannedMut.mutate(p.id),
+    confirm(
+      "Cancel planned expense?",
+      "Cancel expense",
+      `“${planLabel(p, hidden)}” will be removed from your open plans.`,
+      () => cancelPlannedMut.mutate(p.id),
     );
   }
   return {
     confirmation,
-    fullPlannedList,
+    plannedList,
+    plansComplete,
     allPlannedQuery,
     snoozeBillMut,
     toggleBillStatusMut,
