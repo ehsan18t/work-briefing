@@ -1,5 +1,5 @@
 import { Alert, Badge, Button, Group, SimpleGrid, Stack, Text } from "@mantine/core";
-import { fmtMoney } from "../../components/money/MoneyModals";
+import { fmtMoney, planLabel } from "../../components/money/formatMoney";
 import { BillUrgency } from "./BillUrgency";
 import { useOverview } from "./hooks/useOverview";
 import { MarkPaidButton } from "./MarkPaidButton";
@@ -33,7 +33,7 @@ export function MoneyOverview({
           <Group justify="space-between" align="center" wrap="wrap">
             <Text size="sm">
               {d.previous_month_unfinished_planned.length} planned spend(s) from previous months weren&apos;t paid yet:{" "}
-              {d.previous_month_unfinished_planned.map((p) => p.title).join(", ")}.
+              {d.previous_month_unfinished_planned.map((p) => planLabel(p, hidden)).join(", ")}.
             </Text>
             <Button
               variant="light"
@@ -103,7 +103,7 @@ export function MoneyOverview({
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <Group gap={6} wrap="wrap">
                       <Text size="sm" fw={500} style={{ overflowWrap: "anywhere" }}>
-                        {p.title}
+                        {planLabel(p, hidden)}
                       </Text>
                       <Badge size="xs" variant="light" color={p.target_month === d.month ? "accent" : "neutral"}>
                         {p.due_date ?? (p.target_month ? `${p.target_month} (TBD)` : "Undated")}
