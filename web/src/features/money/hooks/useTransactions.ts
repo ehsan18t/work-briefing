@@ -1,12 +1,13 @@
 import { useTabsContext } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import type { MoneyTransactionView } from "../../../../../shared/types";
 import { api } from "../../../api";
 import { maskMoneyText } from "../../../components/money/MoneyModals";
 import type { Filters, MoneyView } from "../types/money";
 import { useMoneyConfirm } from "./useMoneyConfirm";
 import { useMoneyFeedback } from "./useMoneyFeedback";
+import { usePendingMoneyRows } from "./usePendingMoneyRows";
 
 const PAGE_SIZE = 150;
 const MAX_RESULTS = 2000;
@@ -80,7 +81,7 @@ export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
     getNextPageParam: (page) => page.next,
   });
   const loadMore = () => txList.fetchNextPage({ cancelRefetch: false });
-  const deleteTx = useMutation({
+  const deleteTx = usePendingMoneyRows("undoTransaction", {
     mutationFn: (id: string) => api.moneyDeleteTransaction(id),
     onSuccess: (res) => {
       invalidate();
@@ -93,7 +94,7 @@ export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
     onError: (e: Error) => notifications.show({ color: "danger", title: "Failed", message: errText(e) }),
   });
 
-  const assignTx = useMutation({
+  const assignTx = usePendingMoneyRows("assignAccount", {
     mutationFn: ({ id, account }: { id: string; account: string }) => api.moneyAssignAccounts([{ id, account }]),
     onSuccess: (res) => {
       invalidate();
