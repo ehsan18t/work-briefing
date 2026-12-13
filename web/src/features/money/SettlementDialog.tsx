@@ -1,7 +1,6 @@
 import { Alert, NumberInput, Select, Stack, Text } from "@mantine/core";
 import { MoneyActions } from "../../components/money/MoneyActions";
 import { fmtMoney } from "../../components/money/MoneyModals";
-import { accountOptions } from "../../components/money/moneyOptions";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { useSettlement } from "./hooks/useSettlement";
 import type { SettlementProps } from "./types/money";
@@ -9,8 +8,18 @@ import type { SettlementProps } from "./types/money";
 export function SettlementDialog(props: SettlementProps) {
   const { item, data: d, hidden } = props;
   const cur = d.currency;
-  const accSelectData = accountOptions(d.accounts);
-  const { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, submit } = useSettlement(props);
+  const {
+    settleIouAmt,
+    setSettleIouAmt,
+    settleIouAcc,
+    setSettleIouAcc,
+    posting,
+    canSubmit,
+    invalidAmount,
+    staleAccount,
+    accSelectData,
+    submit,
+  } = useSettlement(props);
   return (
     <ResponsiveDialog
       opened
@@ -31,16 +40,27 @@ export function SettlementDialog(props: SettlementProps) {
         </Text>
         <NumberInput
           label={`Repayment amount (${cur})`}
-          placeholder="Leave full or enter partial amount"
-          min={1}
+          placeholder="Enter amount"
+          required
+          clampBehavior="none"
+          error={invalidAmount ? "Enter a valid payment of at least 0.01." : null}
+          min={0.01}
+          decimalScale={2}
           disabled={posting.locked}
           value={settleIouAmt}
           onChange={setSettleIouAmt}
         />
         <Select
           label="Account (Bank / bKash / Cash)"
-          placeholder="Leave empty for Unassigned"
+          placeholder={staleAccount ? "Unavailable account" : "Unassigned"}
           clearable
+          clearButtonProps={{ "aria-label": "Clear account", "aria-hidden": false, tabIndex: 0 }}
+          error={
+            !posting.locked && staleAccount
+              ? "Account unavailable. Clear the selection or choose another account."
+              : null
+          }
+          nothingFoundMessage="No active accounts"
           data={accSelectData}
           disabled={posting.locked}
           value={settleIouAcc}
@@ -50,7 +70,7 @@ export function SettlementDialog(props: SettlementProps) {
           onClose={posting.close}
           pending={posting.pending}
           submit={submit}
-          disabled={false}
+          disabled={!canSubmit}
           label={posting.uncertain ? "Retry repayment" : "Record repayment"}
           cancelLabel={posting.uncertain ? "Close and check ledger" : "Cancel"}
         />
