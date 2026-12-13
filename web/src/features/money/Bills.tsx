@@ -1,6 +1,6 @@
 import { Badge, Button, Group, SimpleGrid, Stack, Text } from "@mantine/core";
 import { IconClockPause, IconX } from "@tabler/icons-react";
-import { fmtMoney } from "../../components/money/MoneyModals";
+import { fmtMoney, planLabel } from "../../components/money/formatMoney";
 import { ConfirmDialog } from "../../design-system/composites/dialogs/ConfirmDialog";
 import { LoadError } from "../../design-system/composites/layout/LoadError";
 import { BillActions } from "./BillActions";
@@ -15,7 +15,8 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
   const cur = d.currency;
   const {
     confirmation,
-    fullPlannedList,
+    plannedList,
+    plansComplete,
     allPlannedQuery,
     snoozeBillMut,
     toggleBillStatusMut,
@@ -63,7 +64,7 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
                   <Button
                     variant="subtle"
                     leftSection={<IconClockPause size={16} aria-hidden />}
-                    loading={snoozeBillMut.isPending && snoozeBillMut.variables === b.id}
+                    loading={snoozeBillMut.pending.has(b.id)}
                     onClick={() => snoozeBillMut.mutate(b.id)}
                   >
                     Snooze 2d
@@ -71,8 +72,8 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
                   <BillActions
                     name={b.name}
                     paused={b.status === "paused"}
-                    toggling={toggleBillStatusMut.isPending && toggleBillStatusMut.variables?.id === b.id}
-                    deleting={deleteBillMut.isPending && deleteBillMut.variables === b.id}
+                    toggling={toggleBillStatusMut.pending.has(b.id)}
+                    deleting={deleteBillMut.pending.has(b.id)}
                     onToggle={() => toggleBillStatusMut.mutate(b)}
                     onDelete={() => deleteBill(b)}
                   />
@@ -84,7 +85,7 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
       </MoneySection>
 
       <MoneySection
-        title={`Planned expenses (${fullPlannedList.length})`}
+        title={plansComplete ? `Planned expenses (${plannedList.length})` : "Planned expenses"}
         label="Plan expense"
         onAdd={() => open({ kind: "plan" })}
       >
@@ -96,18 +97,27 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
           />
         )}
         <Stack gap="sm">
-          {fullPlannedList.length === 0 ? (
+          {!plansComplete && (
+            <Text role="status" size="sm" c="dimmed">
+              {allPlannedQuery.isFetching && "Loading all plans… "}
+              {allPlannedQuery.isPaused && "Waiting to reconnect. "}
+              {allPlannedQuery.data?.planned
+                ? "Previously loaded plans may be out of date."
+                : "Summary only. Some plans may be missing."}
+            </Text>
+          )}
+          {plansComplete && plannedList.length === 0 ? (
             <Text size="sm" c="dimmed">
               No planned future expenses yet.
             </Text>
           ) : (
-            fullPlannedList.map((p) => (
+            plannedList.map((p) => (
               <div key={p.id} className={styles.item}>
                 <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <Group gap={6} wrap="wrap">
                       <Text fw={600} size="sm" style={{ overflowWrap: "anywhere" }}>
-                        {p.title}
+                        {planLabel(p, hidden)}
                       </Text>
                       <Badge size="xs" variant="light">
                         {p.due_date ?? (p.target_month ? `${p.target_month} (TBD)` : "Undated")}
@@ -129,7 +139,7 @@ export function Bills({ data: d, hidden, open }: MoneyView & { open: OpenDialog 
                     variant="subtle"
                     color="danger"
                     leftSection={<IconX size={16} aria-hidden />}
-                    loading={cancelPlannedMut.isPending && cancelPlannedMut.variables === p.id}
+                    loading={cancelPlannedMut.pending.has(p.id)}
                     onClick={() => cancelPlanned(p)}
                   >
                     Cancel

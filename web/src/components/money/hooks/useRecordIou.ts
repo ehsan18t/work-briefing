@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../../../api";
 import { accountOptions } from "../moneyOptions";
+import { paymentAmount } from "../paymentAmount";
 import type { RecordIouFields, RecordIouModalProps } from "../types/MoneyForms";
 import { useInvalidateMoney } from "./useInvalidateMoney";
 import { useMoneyIntent } from "./useMoneyIntent";
@@ -19,7 +20,9 @@ export function useRecordIou({ onClose, accounts }: RecordIouModalProps) {
       note: "",
     },
   });
-  const { person, direction, amount, account, isPreexisting, dueDate, note } = form.values;
+  const { person, direction, account, isPreexisting, dueDate, note } = form.values;
+  const amount = paymentAmount(form.values.amount);
+  const invalidAmount = form.values.amount !== "" && amount === null;
 
   const invalidate = useInvalidateMoney();
 
@@ -33,7 +36,7 @@ export function useRecordIou({ onClose, accounts }: RecordIouModalProps) {
         intent.withKey("record", {
           person,
           direction,
-          amount: Number(amount),
+          amount,
           ...(!isPreexisting && account ? { account_id: account } : {}),
           is_preexisting: isPreexisting,
           ...(dueDate ? { due_date: dueDate } : {}),
@@ -64,12 +67,15 @@ export function useRecordIou({ onClose, accounts }: RecordIouModalProps) {
     onClose();
   };
 
-  const submit = () => mut.mutate();
+  const canSubmit = intent.uncertain || (!!person.trim() && amount !== null);
+  const submit = () => {
+    if (canSubmit && !mut.isPending) mut.mutate();
+  };
 
   return {
     form,
-    person,
-    amount,
+    canSubmit,
+    invalidAmount,
     isPreexisting,
     uncertain: intent.uncertain,
     accOptions,
