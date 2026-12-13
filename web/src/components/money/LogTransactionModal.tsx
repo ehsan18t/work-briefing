@@ -8,7 +8,19 @@ import type { LogTransactionModalProps } from "./types/MoneyForms";
 
 export function LogTransactionModal(props: LogTransactionModalProps) {
   const { currency } = props;
-  const { form, kind, amount, accOptions, catOptions, posting, submit, changeKind } = useLogTransaction(props);
+  const {
+    form,
+    kind,
+    accOptions,
+    catOptions,
+    posting,
+    submit,
+    canSubmit,
+    changeKind,
+    defaultCash,
+    validSource,
+    validDestination,
+  } = useLogTransaction(props);
   return (
     <ResponsiveDialog
       opened
@@ -64,15 +76,36 @@ export function LogTransactionModal(props: LogTransactionModalProps) {
           clearable
           data={accOptions}
           {...form.getInputProps("account")}
+          required={kind === "transfer"}
+          error={
+            kind === "transfer" &&
+            !posting.locked &&
+            form.values.account &&
+            !validSource &&
+            "Choose an active source account."
+          }
         />
         {kind === "transfer" && (
           <SearchSelect
             disabled={posting.locked}
-            label="To account (defaults to Cash for withdrawals)"
+            label="To account"
+            required={!defaultCash}
+            description={
+              !posting.locked &&
+              defaultCash &&
+              form.values.toAccount === null &&
+              `Leave empty to transfer to ${defaultCash.name} (cash).`
+            }
             placeholder="Pick destination account"
             clearable
-            data={accOptions}
+            data={accOptions.map((option) => ({ ...option, disabled: option.value === form.values.account }))}
             {...form.getInputProps("toAccount")}
+            error={
+              !posting.locked &&
+              form.values.toAccount &&
+              !validDestination &&
+              "Choose a different active destination account."
+            }
           />
         )}
         {kind !== "transfer" && (
@@ -125,7 +158,7 @@ export function LogTransactionModal(props: LogTransactionModalProps) {
           onClose={posting.close}
           submit={submit}
           pending={posting.pending}
-          disabled={!(Number(amount) > 0)}
+          disabled={!canSubmit}
           cancelLabel={posting.uncertain ? "Close and check ledger" : "Cancel"}
           label={posting.uncertain ? "Retry transaction" : "Save"}
         />
