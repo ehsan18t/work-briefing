@@ -7,7 +7,7 @@ import type { PayBillModalProps } from "../types/MoneyForms";
 import { useInvalidateMoney } from "./useInvalidateMoney";
 import { useMoneyPosting } from "./useMoneyPosting";
 
-export function usePayBill({ bill, onClose, currency, hidden }: PayBillModalProps) {
+export function usePayBill({ bill, accountOptions, onClose, currency, hidden }: PayBillModalProps) {
   // The parent supplies the bill the user clicked, not a live query result that can advance underneath them.
   const defaultAmount = bill.expected_amount_minor / 100;
   const [amount, setAmount] = useState<number | string>(!hidden && defaultAmount ? defaultAmount : "");
@@ -52,12 +52,14 @@ export function usePayBill({ bill, onClose, currency, hidden }: PayBillModalProp
       }),
   });
   const amountPaid = paymentAmount(amount);
-  const canSubmit = posting.uncertain || amountPaid !== null;
+  const staleAccount = !!account && !accountOptions.some((option) => option.value === account);
+  const invalidAmount = amount !== "" && amountPaid === null;
+  const canSubmit = posting.uncertain || (amountPaid !== null && !staleAccount);
 
   const submit = () => {
     if (!canSubmit) return;
     posting.submit({ amount: amountPaid, account_id: account ?? "", expected_due_date: bill.next_due_date });
   };
 
-  return { amount, setAmount, setAccount, posting, canSubmit, submit, account };
+  return { amount, setAmount, setAccount, posting, canSubmit, invalidAmount, staleAccount, submit, account };
 }

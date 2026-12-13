@@ -12,6 +12,7 @@ export function ContributeGoalModal(props: ContributeGoalModalProps) {
     kind,
     canSubmit,
     staleSource,
+    staleDestination,
     uncertain,
     liquidOptions,
     savingsOptions,
@@ -65,8 +66,12 @@ export function ContributeGoalModal(props: ContributeGoalModalProps) {
         {kind === "transfer" && (
           <Select
             label="Destination savings/DPS account"
+            required
+            placeholder="Choose a savings or DPS account"
             data={savingsOptions}
             {...form.getInputProps("toAccount")}
+            error={!locked && staleDestination ? "Destination unavailable. Choose another account." : null}
+            nothingFoundMessage="No active savings or DPS accounts"
             disabled={locked}
           />
         )}
