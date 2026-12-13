@@ -1,7 +1,6 @@
 import { Button, Center, Loader, Stack, Text, Title } from "@mantine/core";
 import { Notifications, notificationsStore } from "@mantine/notifications";
 import { Link, Outlet } from "@tanstack/react-router";
-import { ApiError } from "../api";
 import { CommandPalette } from "../components/CommandPalette";
 import { ContextDrawer } from "../components/ContextDrawer";
 import { TaskDrawer } from "../components/TaskDrawer";
@@ -9,7 +8,6 @@ import { scopeWasSaved, workNotices } from "./hooks/presentation";
 import { useShell } from "./hooks/useShell";
 import { Navigation } from "./Navigation";
 import styles from "./Shell.module.css";
-import { SignIn } from "./SignIn";
 
 export function Shell() {
   const shell = useShell();
@@ -20,7 +18,6 @@ export function Shell() {
         <Loader size="sm" />
       </Center>
     );
-  if (me.error instanceof ApiError && me.error.status === 401) return <SignIn />;
   if (me.error)
     return (
       <Center mih="100dvh" p="md">
