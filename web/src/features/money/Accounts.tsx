@@ -1,6 +1,6 @@
 import { ActionIcon, Badge, Group, Progress, SimpleGrid, Stack, Text, Tooltip } from "@mantine/core";
 import { IconArchive, IconScale } from "@tabler/icons-react";
-import { fmtMoney } from "../../components/money/MoneyModals";
+import { fmtMoney, goalLabel } from "../../components/money/formatMoney";
 import { ConfirmDialog } from "../../design-system/composites/dialogs/ConfirmDialog";
 import { CategoryBudgets } from "./CategoryBudgets";
 import { ContributeButton } from "./ContributeButton";
@@ -73,7 +73,7 @@ export function Accounts({ data: d, hidden, open }: MoneyView & { open: OpenDial
         <MoneySection title="Savings goals" label="Add goal" onAdd={() => open({ kind: "goal" })}>
           {d.goals.length === 0 ? (
             <Text size="sm" c="dimmed">
-              Create a goal like &quot;Save 100k&quot; to track progress &amp; live ETA.
+              Create a goal like &quot;Emergency fund&quot; to track progress &amp; live ETA.
             </Text>
           ) : (
             <Stack gap="sm">
@@ -81,7 +81,7 @@ export function Accounts({ data: d, hidden, open }: MoneyView & { open: OpenDial
                 <div key={goal.id} className={styles.item}>
                   <Group justify="space-between" mb={4}>
                     <Text fw={600} size="sm">
-                      {goal.name}
+                      {goalLabel(goal, hidden)}
                     </Text>
                     <Badge color="success" variant="light" size="sm">
                       {hidden ? "••%" : `${goal.pct}%`}
