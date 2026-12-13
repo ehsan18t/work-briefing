@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api } from "../../../api";
 import { planLabel } from "../../../components/money/formatMoney";
 import { useMoneyPosting } from "../../../components/money/hooks/useMoneyPosting";
+import { accountOptions } from "../../../components/money/moneyOptions";
 import { paymentAmount } from "../../../components/money/paymentAmount";
 import type { PaymentProps } from "../types/money";
 import { useMoneyFeedback } from "./useMoneyFeedback";
@@ -38,18 +39,24 @@ export function usePlannedPayment({ data, hidden, item, onClose }: PaymentProps)
   });
   const covered = item.remaining_minor === 0;
   const amount = paymentAmount(payPlannedAmt);
-  const canSubmit = posting.uncertain || covered || amount !== null;
+  const accSelectData = accountOptions(data.accounts);
+  const staleAccount = !!payPlannedAcc && !accSelectData.some((option) => option.value === payPlannedAcc);
+  const invalidAmount = payPlannedAmt !== "" && amount === null;
+  const canSubmit = posting.uncertain || covered || (amount !== null && !staleAccount);
   const submit = () => {
     if (!canSubmit) return;
     posting.submit({
       ...(covered ? {} : { amount }),
-      account_id: payPlannedAcc ?? "",
+      account_id: covered && staleAccount ? "" : (payPlannedAcc ?? ""),
       partial: !covered && payPlannedPartial,
     });
   };
   return {
     covered,
     canSubmit,
+    invalidAmount,
+    staleAccount,
+    accSelectData,
     payPlannedAmt,
     setPayPlannedAmt,
     payPlannedAcc,

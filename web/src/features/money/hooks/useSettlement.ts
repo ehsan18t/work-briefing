@@ -2,6 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { useState } from "react";
 import { api } from "../../../api";
 import { useMoneyPosting } from "../../../components/money/hooks/useMoneyPosting";
+import { accountOptions } from "../../../components/money/moneyOptions";
 import { paymentAmount } from "../../../components/money/paymentAmount";
 import type { SettlementProps } from "../types/money";
 import { useMoneyFeedback } from "./useMoneyFeedback";
@@ -27,7 +28,10 @@ export function useSettlement({ data, hidden, item, onClose }: SettlementProps) 
     },
   });
   const amount = paymentAmount(settleIouAmt);
-  const canSubmit = posting.uncertain || amount !== null;
+  const accSelectData = accountOptions(data.accounts);
+  const staleAccount = !!settleIouAcc && !accSelectData.some((option) => option.value === settleIouAcc);
+  const invalidAmount = settleIouAmt !== "" && amount === null;
+  const canSubmit = posting.uncertain || (amount !== null && !staleAccount);
   const submit = () => {
     if (!canSubmit) return;
     posting.submit({
@@ -35,5 +39,16 @@ export function useSettlement({ data, hidden, item, onClose }: SettlementProps) 
       ...(settleIouAcc ? { account_id: settleIouAcc } : {}),
     });
   };
-  return { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, canSubmit, submit };
+  return {
+    settleIouAmt,
+    setSettleIouAmt,
+    settleIouAcc,
+    setSettleIouAcc,
+    posting,
+    canSubmit,
+    invalidAmount,
+    staleAccount,
+    accSelectData,
+    submit,
+  };
 }
