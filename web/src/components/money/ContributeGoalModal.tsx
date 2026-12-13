@@ -1,5 +1,6 @@
 import { Alert, NumberInput, SegmentedControl, Select, Stack, TextInput } from "@mantine/core";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
+import { goalLabel } from "./formatMoney";
 import { useContributeGoal } from "./hooks/useContributeGoal";
 import { MoneyActions } from "./MoneyActions";
 import type { ContributeGoalModalProps } from "./types/MoneyForms";
@@ -13,7 +14,7 @@ export function ContributeGoalModal(props: ContributeGoalModalProps) {
       opened={Boolean(goal)}
       onClose={close}
       closeButtonProps={{ disabled: pending }}
-      title={`Contribute to ${goal?.name ?? "Goal"}`}
+      title={`Contribute to ${goalLabel(goal, props.hidden)}`}
       size="md"
     >
       <Stack gap="sm">

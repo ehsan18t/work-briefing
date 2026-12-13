@@ -2,7 +2,7 @@ import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../../../api";
-import { maskMoneyText } from "../formatMoney";
+import { goalLabel, maskMoneyText } from "../formatMoney";
 import type { ContributeGoalFields, ContributeGoalModalProps } from "../types/MoneyForms";
 import { useInvalidateMoney } from "./useInvalidateMoney";
 import { useMoneyIntent } from "./useMoneyIntent";
@@ -42,7 +42,7 @@ export function useContributeGoal({ goal, onClose, accounts, currency, hidden }:
       invalidate();
       notifications.show({
         color: "success",
-        message: `Saved ${hidden ? "••••" : `${amount} ${currency}`} toward "${goal?.name}".`,
+        message: `Saved ${hidden ? "••••" : `${amount} ${currency}`} toward "${goalLabel(goal, hidden)}".`,
       });
       intent.reset();
       onClose();

@@ -11,6 +11,12 @@ import { useMoneyFeedback } from "./useMoneyFeedback";
 const PAGE_SIZE = 150;
 const MAX_RESULTS = 2000;
 
+export function transactionLabel(t: MoneyTransactionView, hidden: boolean): string {
+  if (hidden && t.planned_expense_id) return `Plan ${t.planned_expense_id}`;
+  if (hidden && t.goal_id) return `Goal ${t.goal_id}`;
+  return t.merchant || t.category;
+}
+
 export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
   const { confirm, confirmation } = useMoneyConfirm(data.currency, hidden);
   const { value } = useTabsContext();
@@ -71,7 +77,7 @@ export function useTransactions({ data, hidden }: MoneyView, filters: Filters) {
     confirm(
       "Undo transaction?",
       "Undo transaction",
-      `This removes ${t.id} (${t.merchant || t.category}) from ${t.occurred_on} and reverses its effects on the ledger.`,
+      `This removes ${t.id} (${transactionLabel(t, hidden)}) from ${t.occurred_on} and reverses its effects on the ledger.`,
       () => deleteTx.mutate(t.id),
     );
   }
