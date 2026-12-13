@@ -11,7 +11,8 @@ export function useNoteActions() {
       notifications.show({ message: `${id} ${reopen ? "reopened" : "marked completed"}` }),
     onError: (err: Error, { reopen }) =>
       notifications.show({ color: "danger", title: reopen ? "Not reopened" : "Not saved", message: err.message }),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["brief"] }),
+    onSettled: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: ["brief"] }), qc.invalidateQueries({ queryKey: ["context"] })]),
   });
   return {
     pending: update.isPending,
