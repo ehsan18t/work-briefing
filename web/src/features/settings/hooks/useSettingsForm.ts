@@ -4,22 +4,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../../api";
 import { createDraft, serializeDraft } from "../draft";
-import type { SettingsDraft, SettingsFormProps } from "../types/form";
+import type { FormProps, SettingsDraft, SettingsFormProps } from "../types/form";
+
+// After resetDirty(submitted), Mantine's aggregate status can miss edits made during the save.
+function hasDraftChanges(form: FormProps["form"]) {
+  return Object.keys(form.getValues()).some((key) => form.isDirty(key));
+}
 
 export function useSettingsForm({ initial, version: initialVersion }: SettingsFormProps) {
   const qc = useQueryClient();
   const [initialDraft] = useState(() => createDraft(initial));
   const form = useForm({ initialValues: initialDraft });
   const version = useRef(initialVersion);
-  const lastSeen = useRef(initialVersion);
-  useEffect(() => {
-    if (initialVersion === lastSeen.current) return;
-    lastSeen.current = initialVersion;
-    if (form.isDirty() || version.current === initialVersion) return;
-    version.current = initialVersion;
-    form.setInitialValues(createDraft(initial));
-    form.reset();
-  }, [form, initial, initialVersion]);
 
   const save = useMutation({
     mutationFn: (draft: SettingsDraft) => api.saveSettings(serializeDraft(draft), version.current),
@@ -52,11 +48,18 @@ export function useSettingsForm({ initial, version: initialVersion }: SettingsFo
     },
   });
 
+  useEffect(() => {
+    if (initialVersion <= version.current || save.isPending || hasDraftChanges(form)) return;
+    version.current = initialVersion;
+    form.setInitialValues(createDraft(initial));
+    form.reset();
+  }, [form, initial, initialVersion, save.isPending]);
+
   const discovered = useQuery({ queryKey: ["discovered"], queryFn: api.discovered });
   return {
     opts: discovered.data?.options ?? {},
     form,
-    dirty: form.isDirty(),
+    dirty: hasDraftChanges(form),
     pending: save.isPending,
     save: () => save.mutate(form.getValues()),
   };

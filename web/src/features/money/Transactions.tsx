@@ -7,7 +7,7 @@ import { FieldGroup } from "../../design-system/composites/layout/FieldGroup";
 import { ListFilters } from "../../design-system/composites/layout/ListFilters";
 import { LoadError } from "../../design-system/composites/layout/LoadError";
 import { SearchInput } from "../../design-system/primitives/SearchInput";
-import { useTransactions } from "./hooks/useTransactions";
+import { transactionLabel, useTransactions } from "./hooks/useTransactions";
 import styles from "./Money.module.css";
 import type { Filters, MoneyView } from "./types/money";
 
@@ -120,7 +120,7 @@ export function Transactions({ data: d, hidden, filters }: MoneyView & { filters
                         <IconArrowUpRight size={14} color="var(--wb-danger)" />
                       )}
                       <Text size="sm" fw={500}>
-                        {t.merchant || t.category}
+                        {transactionLabel(t, hidden)}
                       </Text>
                     </div>
                     <Text size="xs" c="dimmed">

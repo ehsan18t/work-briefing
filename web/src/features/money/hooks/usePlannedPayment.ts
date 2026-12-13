@@ -1,8 +1,8 @@
 import { notifications } from "@mantine/notifications";
 import { useState } from "react";
 import { api } from "../../../api";
+import { planLabel } from "../../../components/money/formatMoney";
 import { useMoneyPosting } from "../../../components/money/hooks/useMoneyPosting";
-import { maskMoneyText } from "../../../components/money/MoneyModals";
 import { paymentAmount } from "../../../components/money/paymentAmount";
 import type { PaymentProps } from "../types/money";
 import { useMoneyFeedback } from "./useMoneyFeedback";
@@ -26,9 +26,10 @@ export function usePlannedPayment({ data, hidden, item, onClose }: PaymentProps)
     onReceipt: (res) => {
       notifications.show({
         color: "success",
-        message: res.message
-          ? maskMoneyText(res.message, data.currency, hidden)
-          : `Updated "${res.planned.title}" (${res.planned.status}).`,
+        message:
+          hidden && res.transaction_id === null
+            ? "No additional payment was posted."
+            : (!hidden && res.message) || `Updated "${planLabel(res.planned, hidden)}" (${res.planned.status}).`,
       });
     },
     onError: (e) => {

@@ -1,4 +1,5 @@
 import { Alert, Checkbox, NumberInput, Select, Stack, Text } from "@mantine/core";
+import { planLabel } from "../../components/money/formatMoney";
 import { MoneyActions } from "../../components/money/MoneyActions";
 import { accountOptions } from "../../components/money/moneyOptions";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
@@ -27,7 +28,7 @@ export function PlannedPaymentDialog(props: PaymentProps) {
       opened
       onClose={posting.close}
       closeButtonProps={{ disabled: posting.pending }}
-      title={`Mark "${payPlannedItem.title}" paid`}
+      title={`Mark "${planLabel(payPlannedItem, props.hidden)}" paid`}
       size="sm"
     >
       <Stack gap="sm">
