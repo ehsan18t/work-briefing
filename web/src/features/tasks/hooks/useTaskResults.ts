@@ -1,5 +1,5 @@
 import { useDebouncedValue } from "@mantine/hooks";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { type Indexed, index, rank } from "../../../../../shared/search";
 import type { TaskView } from "../../../../../shared/types";
@@ -7,7 +7,7 @@ import { api } from "../../../api";
 import { isWorkTask } from "../../../app/hooks/presentation";
 import type { useTaskFilters } from "./useTaskFilters";
 
-/** How many recent tasks the page holds for instant search. */
+/** Page size for recent tasks, also used for instant search. */
 const LOADED = 500;
 
 function indexTask(t: TaskView): Indexed {
@@ -24,11 +24,16 @@ export function useTaskResults({
 }: ReturnType<typeof useTaskFilters>) {
   const [debounced] = useDebouncedValue(q.trim(), 300);
   // The recent tasks load once per status; typing filters them in the browser, with no round trip.
-  const all = useQuery({
+  const all = useInfiniteQuery({
     queryKey: ["tasks", "recent", status, workOnly],
-    queryFn: () => api.tasks("", status, LOADED, { scope: workOnly ? "work" : "ALL" }),
+    initialPageParam: "",
+    queryFn: ({ pageParam }) => api.tasks("", status, LOADED, { scope: workOnly ? "work" : "ALL", cursor: pageParam }),
+    getNextPageParam: (page) => page.next_cursor,
   });
-  const scoped = useMemo(() => (workOnly ? all.data?.tasks.filter(isWorkTask) : all.data?.tasks), [all.data, workOnly]);
+  const scoped = useMemo(() => {
+    const rows = all.data?.pages.flatMap((page) => page.tasks);
+    return workOnly ? rows?.filter(isWorkTask) : rows;
+  }, [all.data, workOnly]);
   const index = useMemo(() => {
     const map = new Map<string, Indexed>();
     for (const t of scoped ?? []) map.set(t.id, indexTask(t));
@@ -38,35 +43,45 @@ export function useTaskResults({
     () => (scoped ? rank(q, scoped, (t) => index.get(t.id) ?? indexTask(t)) : undefined),
     [q, scoped, index],
   );
-  // Only when the list was cut off can older tasks be missing, so then the server searches them too.
-  const truncated = Boolean(all.data?.next_cursor);
-  const needsRemote = truncated && (debounced !== "" || hasFilters);
-  const remote = useQuery({
-    queryKey: ["tasks", "older", debounced, status, scopeFilter, priorityFilter],
-    queryFn: () => api.tasks(debounced, status, 200, { scope: scopeFilter, priority: priorityFilter }),
-    enabled: needsRemote,
+  // Keep the server search available even after paging through the recent list.
+  const needsRemote = Boolean(all.data?.pages[0]?.next_cursor) && (q.trim() !== "" || hasFilters);
+  const ready = debounced === q.trim();
+  const remote = useInfiniteQuery({
+    queryKey: ["tasks", "older", debounced, status, scopeFilter, priorityFilter, workOnly],
+    initialPageParam: "",
+    queryFn: ({ pageParam }) =>
+      api.tasks(debounced, status, 200, { scope: scopeFilter, priority: priorityFilter, cursor: pageParam }),
+    getNextPageParam: (page) => page.next_cursor,
+    enabled: needsRemote && ready,
   });
+  const matches = needsRemote && ready ? remote.data : undefined;
   const shown = useMemo(() => {
     if (!local) return undefined;
-    const seen = new Set(local.map((t) => t.id));
-    const base =
-      remote.data && needsRemote && debounced === q.trim()
-        ? [...local, ...remote.data.tasks.filter((t) => !seen.has(t.id))]
-        : local;
-    let out = base;
-    if (priorityFilter !== "ALL") out = out.filter((t) => (t.priority || "auto") === priorityFilter);
-    if (scopeFilter !== "ALL") out = out.filter((t) => t.scope === scopeFilter);
-    return out;
-  }, [local, remote.data, needsRemote, debounced, q, priorityFilter, scopeFilter]);
-  const searchingOlder = needsRemote && (debounced !== q.trim() || remote.isFetching);
+    const seen = new Set<string>();
+    const rows = matches ? [...local, ...matches.pages.flatMap((page) => page.tasks)] : local;
+    return rows.filter((t) => {
+      if (scopeFilter !== "ALL" && t.scope !== scopeFilter) return false;
+      if (priorityFilter !== "ALL" && (t.priority || "auto") !== priorityFilter) return false;
+      if (seen.has(t.id)) return false;
+      seen.add(t.id);
+      return true;
+    });
+  }, [local, matches, priorityFilter, scopeFilter]);
 
+  const source = needsRemote ? remote : all;
+  const hasMore = (!needsRemote || ready) && source.hasNextPage;
   return {
     shown,
-    searchingOlder,
+    searchingOlder: needsRemote && (!ready || remote.isPending || remote.isRefetching),
     loading: all.isPending,
-    error: all.error,
+    error: all.isFetchNextPageError ? null : all.error,
     retry: () => all.refetch(),
-    olderError: remote.error && needsRemote && debounced === q.trim(),
+    olderError: needsRemote && ready && remote.isError && !remote.isFetchNextPageError,
     retryOlder: () => remote.refetch(),
+    hasMore,
+    loadingMore: hasMore && source.isFetchingNextPage,
+    moreError: hasMore && source.isFetchNextPageError,
+    canLoadMore: hasMore && !source.isFetching,
+    loadMore: () => source.fetchNextPage({ cancelRefetch: false }),
   };
 }

@@ -2,6 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { useState } from "react";
 import { api } from "../../../api";
 import { maskMoneyText } from "../formatMoney";
+import { paymentAmount } from "../paymentAmount";
 import type { PayBillModalProps } from "../types/MoneyForms";
 import { useInvalidateMoney } from "./useInvalidateMoney";
 import { useMoneyPosting } from "./useMoneyPosting";
@@ -50,10 +51,13 @@ export function usePayBill({ bill, onClose, currency, hidden }: PayBillModalProp
         message: maskMoneyText(err.message, currency, hidden),
       }),
   });
-  const amountPaid = amount === "" ? defaultAmount : Number(amount);
+  const amountPaid = paymentAmount(amount);
+  const canSubmit = posting.uncertain || amountPaid !== null;
 
-  const submit = () =>
+  const submit = () => {
+    if (!canSubmit) return;
     posting.submit({ amount: amountPaid, account_id: account ?? "", expected_due_date: bill.next_due_date });
+  };
 
-  return { defaultAmount, amount, setAmount, setAccount, posting, amountPaid, submit, account };
+  return { amount, setAmount, setAccount, posting, canSubmit, submit, account };
 }
