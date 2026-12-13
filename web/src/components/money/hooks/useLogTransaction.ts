@@ -82,13 +82,22 @@ export function useLogTransaction({ onClose, accounts, categories, currency, hid
         message: maskMoneyText(err.message, currency, hidden),
       }),
   });
-  const submit = () =>
+  const cash = accounts.filter((a) => !a.archived && a.type === "cash");
+  const defaultCash = cash.length === 1 && cash[0]?.id !== account ? cash[0] : undefined;
+  const destination = toAccount ?? defaultCash?.id;
+  const validSource = accOptions.some((option) => option.value === account);
+  const validDestination = destination !== account && accOptions.some((option) => option.value === destination);
+  const canSubmit =
+    posting.uncertain || (Number(amount) > 0 && (kind !== "transfer" || (validSource && validDestination)));
+
+  function submit() {
+    if (!canSubmit) return;
     posting.submit({
       kind,
       amount: Number(amount),
       ...(kind === "transfer" && fee !== "" && Number(fee) > 0 ? { fee: Number(fee) } : {}),
       ...(account ? { account_id: account } : {}),
-      ...(kind === "transfer" && toAccount ? { to_account_id: toAccount } : {}),
+      ...(kind === "transfer" ? { to_account_id: destination } : {}),
       ...(kind !== "transfer" ? { category: category || "Other" } : {}),
       merchant,
       note,
@@ -99,6 +108,7 @@ export function useLogTransaction({ onClose, accounts, categories, currency, hid
         ? { split_with: splitPeople.map((person) => ({ person })) }
         : {}),
     });
+  }
 
   function changeKind(next: LogTransactionFields["kind"]) {
     form.setValues({
@@ -108,5 +118,17 @@ export function useLogTransaction({ onClose, accounts, categories, currency, hid
     });
   }
 
-  return { form, kind, amount, accOptions, catOptions, posting, submit, changeKind };
+  return {
+    form,
+    kind,
+    accOptions,
+    catOptions,
+    posting,
+    submit,
+    canSubmit,
+    changeKind,
+    defaultCash,
+    validSource,
+    validDestination,
+  };
 }
