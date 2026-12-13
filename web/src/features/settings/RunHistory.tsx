@@ -20,11 +20,7 @@ export function RunHistory({ tz }: { tz: string }) {
           {(id) => (
             <TextInput
               id={id}
-              type="number"
               inputMode="numeric"
-              min={1}
-              max={90}
-              step={1}
               required
               w={200}
               value={backfill}
