@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api } from "../../../api";
 import { useMoneyPosting } from "../../../components/money/hooks/useMoneyPosting";
 import { maskMoneyText } from "../../../components/money/MoneyModals";
+import { paymentAmount } from "../../../components/money/paymentAmount";
 import type { PaymentProps } from "../types/money";
 import { useMoneyFeedback } from "./useMoneyFeedback";
 
@@ -34,13 +35,20 @@ export function usePlannedPayment({ data, hidden, item, onClose }: PaymentProps)
       notifications.show({ color: "danger", title: "Payment not confirmed", message: errText(e) });
     },
   });
-  const submit = () =>
+  const covered = item.remaining_minor === 0;
+  const amount = paymentAmount(payPlannedAmt);
+  const canSubmit = posting.uncertain || covered || amount !== null;
+  const submit = () => {
+    if (!canSubmit) return;
     posting.submit({
-      ...(payPlannedAmt !== "" ? { amount: Number(payPlannedAmt) } : {}),
+      ...(covered ? {} : { amount }),
       account_id: payPlannedAcc ?? "",
-      partial: payPlannedPartial,
+      partial: !covered && payPlannedPartial,
     });
+  };
   return {
+    covered,
+    canSubmit,
     payPlannedAmt,
     setPayPlannedAmt,
     payPlannedAcc,

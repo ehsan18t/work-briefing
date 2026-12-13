@@ -10,7 +10,8 @@ export function SettlementDialog(props: SettlementProps) {
   const { item, data: d, hidden } = props;
   const cur = d.currency;
   const accSelectData = accountOptions(d.accounts);
-  const { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, submit } = useSettlement(props);
+  const { settleIouAmt, setSettleIouAmt, settleIouAcc, setSettleIouAcc, posting, canSubmit, submit } =
+    useSettlement(props);
   return (
     <ResponsiveDialog
       opened
@@ -31,8 +32,12 @@ export function SettlementDialog(props: SettlementProps) {
         </Text>
         <NumberInput
           label={`Repayment amount (${cur})`}
-          placeholder="Leave full or enter partial amount"
-          min={1}
+          placeholder="Enter amount"
+          required
+          clampBehavior="none"
+          error={settleIouAmt !== "" && !canSubmit ? "Enter a valid payment of at least 0.01." : null}
+          min={0.01}
+          decimalScale={2}
           disabled={posting.locked}
           value={settleIouAmt}
           onChange={setSettleIouAmt}
@@ -50,7 +55,7 @@ export function SettlementDialog(props: SettlementProps) {
           onClose={posting.close}
           pending={posting.pending}
           submit={submit}
-          disabled={false}
+          disabled={!canSubmit}
           label={posting.uncertain ? "Retry repayment" : "Record repayment"}
           cancelLabel={posting.uncertain ? "Close and check ledger" : "Cancel"}
         />
