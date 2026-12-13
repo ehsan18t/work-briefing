@@ -29,7 +29,6 @@ export function MoneyPreferences({
           description={error ? undefined : `Maximum: ${MAX_DEFAULT_SAVINGS.toLocaleString("en-US")}`}
           error={error}
           min={0}
-          max={MAX_DEFAULT_SAVINGS}
           clampBehavior="none"
           allowNegative={false}
           decimalScale={2}
