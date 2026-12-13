@@ -65,12 +65,19 @@ export function useContributeGoal({ goal, onClose, accounts, currency, hidden }:
     onClose();
   };
 
-  const submit = () => mut.mutate();
+  // Recheck refreshed choices without rewriting the draft or its retry key.
+  const staleSource = !!account && !liquidOptions.some((option) => option.value === account);
+  const canSubmit = intent.uncertain || (Number(amount) > 0 && !staleSource && (kind === "earmark" || !!account));
+
+  const submit = () => {
+    if (canSubmit && !mut.isPending) mut.mutate();
+  };
 
   return {
     form,
     kind,
-    amount,
+    canSubmit,
+    staleSource,
     uncertain: intent.uncertain,
     liquidOptions,
     savingsOptions,
