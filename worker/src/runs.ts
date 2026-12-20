@@ -3,7 +3,7 @@
 import type { Runner, RunView } from "../../shared/types.ts";
 import { budgetLeft, type SubrequestBudget, spendBudget } from "./calendar_sync.ts";
 import { open, seal } from "./crypto.ts";
-import { type Db, num, type Row, type Stmt, str } from "./db.ts";
+import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { dayIn, hourIn } from "./ranking.ts";
 import { loadSettings } from "./tasks.ts";
@@ -97,6 +97,7 @@ function runView(r: Row): RunView {
     id: str(r.id),
     trigger: str(r.trigger),
     state: str(r.state),
+    ai_mode: str(r.ai_mode) || "legacy",
     debug: num(r.debug) === 1,
     stage: str(r.stage),
     problem: str(r.problem),
@@ -114,9 +115,14 @@ function runView(r: Row): RunView {
 
 export async function latestRuns(ws: Db, limit = 10): Promise<RunView[]> {
   // The private log stays out of lists, which are polled; one run's page loads it.
-  return (await ws.all(`SELECT ${LIST_COLUMNS} FROM runs ORDER BY created_at DESC LIMIT ${Math.min(limit, 50)}`)).map(
-    runView,
-  );
+  const query = (mode: string) =>
+    ws.all(`SELECT ${LIST_COLUMNS}, ${mode} FROM runs ORDER BY created_at DESC LIMIT ${Math.min(limit, 50)}`);
+  try {
+    return (await query("ai_mode")).map(runView);
+  } catch (err) {
+    if (!(err instanceof DbError) || !/no such column: ai_mode/i.test(err.message)) throw err;
+    return (await query("'legacy' AS ai_mode")).map(runView); // Pre-0015 workspace, no protected runs possible.
+  }
 }
 
 export async function getRun(ws: Db, id: string): Promise<RunView> {
@@ -138,7 +144,7 @@ function expireStmts(t = Date.now()): Stmt[] {
       args: [stamp, new Date(t - START_TIMEOUT_MS).toISOString()],
     },
     {
-      // The six-hourly backstop or a manual GitHub run would have claimed it by now.
+      // Limit the wait for a compatible dispatcher; legacy rows can also use the six-hourly backstop.
       sql: "UPDATE runs SET state = 'failed', problem = CASE WHEN problem = '' THEN 'The refresh never started.' ELSE problem END, finished_at = ? WHERE state = 'queued' AND created_at < ?",
       args: [stamp, new Date(t - QUEUED_TIMEOUT_MS).toISOString()],
     },
@@ -153,27 +159,55 @@ export async function requestRun(
   debug = false,
   backfillDays = 0,
   budget?: SubrequestBudget,
+  mode: "legacy" | "sources_only" = "legacy",
 ): Promise<{ run: RunView; created: boolean }> {
   const ws = workspace(env, user);
   const marks = ACTIVE.map(() => "?").join(", ");
   const id = crypto.randomUUID();
+  const protectedRun = mode === "sources_only";
+  const days = Math.max(0, Math.min(Math.trunc(backfillDays), 90));
+  // Test the hard claim fence in the insertion statement itself. A v15 workspace already has
+  // ai_mode, but it cannot safely admit protected runs while an old runner may still claim them.
+  const fenced = "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'source_sync_claim_v1')";
+  const workspaceUpdate = () =>
+    new HttpError(409, "workspace_update", "Update the workspace before starting a Sync only run.");
   // Batch expire + conditional insert + active read into ONE Turso subrequest.
   spendBudget(budget, 1);
-  const results = await ws.many([
-    ...expireStmts(),
-    {
-      sql: `INSERT INTO runs(id, trigger, state, debug, created_at, backfill_days)
-            SELECT ?, ?, 'queued', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks}))`,
-      args: [id, trigger, debug ? 1 : 0, now(), Math.max(0, Math.min(Math.trunc(backfillDays), 90)), ...ACTIVE],
-    },
-    {
-      sql: `SELECT * FROM runs WHERE state IN (${marks}) ORDER BY created_at LIMIT 1`,
-      args: ACTIVE,
-    },
-  ]);
+  const results = await ws
+    .many([
+      ...expireStmts(),
+      {
+        sql: `INSERT INTO runs(id, trigger, state, debug, created_at, backfill_days${protectedRun ? ", ai_mode, source_requested_days" : ""})
+            SELECT ?, ?, 'queued', ?, ?, ?${protectedRun ? ", 'sources_only', ?" : ""} WHERE NOT EXISTS (SELECT 1 FROM runs WHERE state IN (${marks})) ${protectedRun ? `AND ${fenced}` : ""}`,
+        args: [id, trigger, debug ? 1 : 0, now(), days, ...(protectedRun ? [days] : []), ...ACTIVE],
+      },
+      {
+        sql: `SELECT * FROM runs WHERE state IN (${marks}) ${protectedRun ? `AND ${fenced}` : ""} ORDER BY created_at LIMIT 1`,
+        args: ACTIVE,
+      },
+    ])
+    .catch((err: unknown) => {
+      if (
+        protectedRun &&
+        err instanceof DbError &&
+        /(?:has no column named|no such column:) (?:ai_mode|source_requested_days)/i.test(err.message)
+      )
+        throw workspaceUpdate();
+      throw err;
+    });
   const active = results[results.length - 1]?.[0];
+  if (!active && protectedRun) throw workspaceUpdate();
   if (!active) throw new HttpError(500, "internal", "The run could not be queued.");
   const created = str(active.id) === id;
+  if (
+    (str(active.ai_mode) || "legacy") !== mode ||
+    (protectedRun && (num(active.debug) !== Number(debug) || active.source_requested_days !== days))
+  )
+    throw new HttpError(
+      409,
+      "active_run_conflict",
+      "A different refresh is active. Wait for it to finish or cancel it first.",
+    );
   if (created || str(active.state) === "queued") {
     await dispatch(env, user, ws, str(active.id), num(active.debug) === 1, budget);
   }
@@ -194,7 +228,7 @@ export async function dispatch(
   if (!row) {
     spendBudget(budget, 1);
     await ws.run("UPDATE runs SET problem = ? WHERE id = ? AND state = 'queued'", [
-      "Connect your runner repository in Settings, or run refresh.yml from GitHub.",
+      "Connect a synced runner repository in Settings to dispatch this refresh.",
       runId,
     ]);
     return;
@@ -213,10 +247,20 @@ export async function dispatch(
   const stamp = new Date().toISOString();
   spendBudget(budget, 1);
   const reserved = await ws.one(
-    "UPDATE runs SET state = 'dispatched', dispatched_at = ?, problem = ? WHERE id = ? AND state = 'queued' RETURNING id",
+    "UPDATE runs SET state = 'dispatched', dispatched_at = ?, problem = ? WHERE id = ? AND state = 'queued' RETURNING *",
     [stamp, "Dispatch not confirmed. Waiting for the runner to claim this refresh.", runId],
   );
   if (!reserved) return;
+  const mode = str(reserved.ai_mode) || "legacy";
+  const owned = "WHERE id = ? AND state = 'dispatched' AND dispatched_at = ? RETURNING id";
+  if (mode !== "legacy" && mode !== "sources_only") {
+    spendBudget(budget, 1);
+    await ws.one(`UPDATE runs SET state = 'needs_update', problem = 'Unsupported refresh mode.' ${owned}`, [
+      runId,
+      stamp,
+    ]);
+    return;
+  }
 
   spendBudget(budget, 1);
   const res = await fetch(`${GH}/repos/${repo}/actions/workflows/${WORKFLOW}/dispatches`, {
@@ -225,12 +269,26 @@ export async function dispatch(
     headers: { ...gh(token), "Content-Type": "application/json" },
     body: JSON.stringify({
       ref: str(row.default_branch) || "main",
-      inputs: { run_id: runId, debug: debug ? "true" : "false" },
+      inputs: {
+        run_id: runId,
+        debug: debug ? "true" : "false",
+        ...(mode === "sources_only" ? { sources_only_v1: "true" } : {}),
+      },
       return_run_details: true,
     }),
   }).catch(() => null);
   if (!res) return;
-  const owned = "WHERE id = ? AND state = 'dispatched' AND dispatched_at = ? RETURNING id";
+  if (res.status === 422 && mode === "sources_only") {
+    // GitHub rejects undeclared workflow inputs. Do not retry without the versioned contract.
+    spendBudget(budget, 1);
+    await ws.one(`UPDATE runs SET state = 'needs_update', finished_at = ?, problem = ? ${owned}`, [
+      now(),
+      "GitHub refused the Sync only dispatch. Verify the branch and sync your runner fork before trying again.",
+      runId,
+      stamp,
+    ]);
+    return;
+  }
   if (res.status === 200 || res.status === 204) {
     let ghId: string | null = null;
     let url: string | null = null;

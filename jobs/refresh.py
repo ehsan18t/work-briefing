@@ -23,7 +23,7 @@ from typing import Any, Callable, Iterator
 
 from jobs.hrana import DatabaseError, GuardFailed, Hrana, utc_now
 
-JOB_VERSION = 5
+JOB_VERSION = 6
 REVIEW_PENDING = "hosted_review_pending"
 MAX_BACKFILL_DAYS = 90
 # Sources with a saved read position; one without gets the first-run window once.
@@ -210,27 +210,43 @@ def gh_links() -> tuple[str | None, str | None]:
     return run_id, f"{base}/{env('GITHUB_REPOSITORY')}/actions/runs/{run_id}"
 
 
-def claim(db: Hrana, run_id: str, debug: bool, only_queued: bool = False) -> tuple[str, int] | None:
+def claim(db: Hrana, run_id: str, debug: bool, only_queued: bool = False, *, sources_only: bool = False) -> tuple[str, int] | None:
     """Claims the requested run, or the user's active run, or a new one. None: nothing to do.
 
     The scheduled backstop passes only_queued: it picks up a run the website could not
     dispatch, and never starts a new one.
     """
+    if sources_only and not run_id:
+        return None  # The versioned dispatch contract can only narrow a particular web request.
     gh_id, gh_url = gh_links()
     now = utc_now()
     stmts = []
     if run_id:
-        active = db.execute("SELECT id, claim_gen FROM runs WHERE id = ?", (run_id,))
+        active = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,))
         if not active:
             return None
     else:
         active = db.execute(
-            "SELECT id, claim_gen, state, heartbeat_at FROM runs WHERE state IN ('queued', 'dispatched', 'running') "
+            "SELECT * FROM runs WHERE state IN ('queued', 'dispatched', 'running') "
             "ORDER BY created_at LIMIT 1"
         )
         if active and active[0]["state"] == "running" and (active[0]["heartbeat_at"] or "") >= stale_before():
             return None
+    claim_stamp, mode_guard, mode_args = "", "", ()
     if active:
+        row = active[0]
+        mode = row.get("ai_mode", "legacy")  # Pre-0015 workspace only.
+        # Only a matching ID + v1 input can claim a protected row. A manual/cron pickup
+        # remains a legacy request; it may not commandeer even a source-only run.
+        if mode != ("sources_only" if sources_only else "legacy"):
+            return None
+        if mode == "sources_only" and bool(row["debug"]) != debug:
+            return None
+        if mode == "sources_only":
+            # Independent of job_version: every takeover must prove this claim knows v1.
+            claim_stamp = ", source_claim_gen = claim_gen + 1"
+        if "ai_mode" in row:
+            mode_guard, mode_args = " AND ai_mode = ?", (mode,)
         run_id = active[0]["id"]
         generation = active[0]["claim_gen"]
     elif only_queued:
@@ -259,10 +275,10 @@ def claim(db: Hrana, run_id: str, debug: bool, only_queued: bool = False) -> tup
         (
             "UPDATE runs SET state = 'running', claim_gen = claim_gen + 1, claimed_at = ?, heartbeat_at = ?, "
             "stage = 'starting', job_version = ?, debug = ?, problem = '', "
-            "gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url) "
+            f"gh_run_id = COALESCE(?, gh_run_id), gh_run_url = COALESCE(?, gh_run_url){claim_stamp} "
             "WHERE id = ? AND claim_gen = ? AND (state IN ('queued', 'dispatched') "
-            "OR (state = 'running' AND heartbeat_at < ?))",
-            (now, now, JOB_VERSION, int(debug), gh_id, gh_url, run_id, generation, stale_before()),
+            "OR (state = 'running' AND heartbeat_at < ?))" + mode_guard,
+            (now, now, JOB_VERSION, int(debug), gh_id, gh_url, run_id, generation, stale_before(), *mode_args),
         ),
         ("INSERT OR REPLACE INTO meta(key, value) SELECT ?, ? WHERE changes() = 1", (key, receipt)),
         (
@@ -363,6 +379,7 @@ class Job:
         self.local = workdir / "workspace.db"
         self.base = workdir / "base.db"
         self.ai_done = True
+        self.sources_only = False
         self.initial_days = 0
         self.discover_sources: dict[str, bool] | None = None
         self.configured_jira_hosts: set[str] = set()
@@ -420,7 +437,7 @@ class Job:
         """Days to read back: asked for on the website or GitHub, or the first-run setting."""
         rows = self.db.execute("SELECT backfill_days FROM runs WHERE id = ?", (self.run_id,))
         days = int(rows[0]["backfill_days"] or 0) if rows else 0
-        if not days and env("BRIEFING_BACKFILL_DAYS").isdigit():
+        if not self.sources_only and not days and env("BRIEFING_BACKFILL_DAYS").isdigit():
             days = int(env("BRIEFING_BACKFILL_DAYS"))
         if not days:
             done = self.db.execute(
@@ -635,6 +652,15 @@ class Job:
         from core.structured import sync_structured
         from jobs.snapshot import copy, download
 
+        # Read the immutable mode from the *owned generation*, not from workflow hints.
+        rows = self.db.execute("SELECT * FROM runs WHERE id = ? AND claim_gen = ? AND state = 'running'",
+                               (self.run_id, self.gen))
+        if not rows:
+            raise GuardFailed("Refresh claim lost")
+        mode = rows[0].get("ai_mode", "legacy")
+        if mode not in ("legacy", "sources_only") or (env("BRIEFING_SOURCES_ONLY_V1") == "true" and mode != "sources_only"):
+            raise Stop("needs_update", "Runner does not support this refresh mode.", "unsupported_mode")
+        self.sources_only = mode == "sources_only"
         self.stage("settings")
         config = self.load_settings()
         localtime.set_timezone(str(config["user"].get("timezone") or ""))
@@ -665,6 +691,11 @@ class Job:
         self.checkpoint("sync")
         self.save_discovered(config)
 
+        if self.sources_only:
+            # Source checkpoint and discovery are complete. Do not enter extraction, token
+            # counting or evidence review, even when credentials and backlogs are present.
+            self.sources["ai"] = {"state": "off", "detail": "Sync only: AI was not requested."}
+            return "partial" if any(s["state"] not in ("ok", "off") for s in self.sources.values()) else "succeeded"
         if not env("GEMINI_API_KEY"):
             self.sources["ai"] = {"state": "not_configured", "detail": "Add GEMINI_API_KEY to the runner repository's secrets."}
             self.ai_done = False
@@ -858,9 +889,13 @@ def _main(debug: bool, log: Log, started: float) -> int:
     if run_id and not re.fullmatch(r"[0-9a-f-]{36}", run_id):
         log.event(stage="start", state="failed", category="bad_run_id")
         return 1
+    mode_flag = env("BRIEFING_SOURCES_ONLY_V1")
+    if mode_flag not in ("", "true", "false") or (mode_flag == "true" and not run_id):
+        log.event(stage="start", state="failed", category="bad_mode")
+        return 1
     try:
         required = check_version(db)
-        claimed = claim(db, run_id, debug, only_queued=env("GITHUB_EVENT_NAME") == "schedule")
+        claimed = claim(db, run_id, debug, only_queued=env("GITHUB_EVENT_NAME") == "schedule", sources_only=mode_flag == "true")
     except Exception as exc:
         log.event(stage="claim", state="failed", category=category(exc))
         return 1

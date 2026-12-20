@@ -210,3 +210,97 @@ test("only a configured runner reserves a launch and a rejection cannot mark a r
   assert.equal(refused.state, "queued");
   assert.equal((await db.one("SELECT status FROM runners"))?.status, "ok");
 });
+
+test("explicit Sync only uses a versioned contract across reconnect; never coalesces with a legacy refresh", async (t) => {
+  const { env, user, post, request, db, cron } = await setup(t);
+  const calls: unknown[] = [];
+  const statuses = [401, 204];
+  post.mock.mockImplementation(async (_url, init) => {
+    calls.push(JSON.parse(String(init?.body)).inputs);
+    return new Response(null, { status: statuses.shift() });
+  });
+  const start = () => requestRun(env, user, "web", false, 3, undefined, "sources_only");
+  const { run } = await start();
+  assert.equal(run.state, "queued");
+  assert.equal(run.ai_mode, "sources_only");
+  await assert.rejects(request, { code: "active_run_conflict" });
+  await assert.rejects(() => requestRun(env, user, "web", false, 7, undefined, "sources_only"), {
+    code: "active_run_conflict",
+  });
+  await cron(8);
+  assert.equal((await start()).run.id, run.id);
+  assert.equal((await getRun(db, run.id)).state, "dispatched");
+  // A run may replace backfill_days with its effective window; deduplication uses the frozen request.
+  await db.run("UPDATE runs SET backfill_days=30 WHERE id=?", [run.id]);
+  assert.equal((await start()).run.id, run.id);
+  assert.deepEqual(calls, Array(2).fill({ run_id: run.id, debug: "false", sources_only_v1: "true" }));
+});
+
+test("an older runner workflow is refused without retrying as legacy", async (t) => {
+  const { env, user, post, db, cron, request, queue, sql } = await setup(t);
+  const start = () => requestRun(env, user, "web", false, 0, undefined, "sources_only");
+  queue();
+  await assert.rejects(start, { code: "active_run_conflict" });
+  assert.equal(post.mock.callCount(), 0);
+  sql.exec("UPDATE runs SET state='succeeded'");
+  const payloads: unknown[] = [];
+  post.mock.mockImplementation(async (_url, init) => {
+    const inputs = JSON.parse(String(init?.body)).inputs;
+    payloads.push(inputs);
+    return new Response(null, { status: inputs.sources_only_v1 ? 422 : 204 });
+  });
+  const { run } = await start();
+  assert.equal(run.state, "needs_update");
+  assert.match(run.problem, /sync your runner fork/i);
+  assert.equal((await getRun(db, run.id)).ai_mode, "sources_only");
+  await cron(8);
+  assert.equal(payloads.length, 1);
+  const next = (await request()).run;
+  assert.deepEqual(payloads, [
+    { run_id: run.id, debug: "false", sources_only_v1: "true" },
+    { run_id: next.id, debug: "false" },
+  ]);
+  assert.equal(next.ai_mode, "legacy"); // Explicit mode was per-run only.
+});
+
+test("partially migrated workspace never queues a protected shadow row", async (t) => {
+  const { env, user, post, sql, request } = await setup(t);
+  sql.exec("DROP TRIGGER source_sync_claim_v1");
+  await assert.rejects(() => requestRun(env, user, "web", false, 0, undefined, "sources_only"), {
+    code: "workspace_update",
+  });
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM runs").get()?.n, 0);
+  assert.equal(post.mock.callCount(), 0);
+  assert.equal((await request()).run.ai_mode, "legacy");
+});
+
+test("source-only endpoint is session/CSRF gated; unknown input cannot request AI", async (t) => {
+  const { env, post, sql } = await setup(t);
+  const app = (await import("../src/index.ts")).default;
+  const token = "fixture-session";
+  sql
+    .prepare("INSERT INTO sessions(hash,user_id,created_at,expires_at) VALUES(?,'owner','now','9999-01-01')")
+    .run(await sha256(token));
+  const call = (path: string, data: object, auth = true, csrf = true) =>
+    app.fetch(
+      new Request(`https://app.invalid/api/runs${path}`, {
+        method: "POST",
+        headers: {
+          ...(auth ? { Cookie: `wb_session=${token}` } : {}),
+          ...(csrf ? { "X-Requested-With": "briefing" } : {}),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(data),
+      }),
+      env,
+      {} as ExecutionContext,
+    );
+  assert.equal((await call("/sync-only", {}, false)).status, 401);
+  assert.equal((await call("/sync-only", {}, true, false)).status, 403);
+  assert.equal((await call("", { ai_mode: "sources_only" })).status, 422);
+  assert.equal((await call("/sync-only", { ai_mode: "full" })).status, 422);
+  assert.equal(post.mock.callCount(), 0);
+  const result = await call("/sync-only", {});
+  assert.equal(result.status, 202);
+  assert.equal((await result.json()).run.ai_mode, "sources_only");
+});

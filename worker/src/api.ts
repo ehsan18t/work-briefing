@@ -336,12 +336,27 @@ export async function handleApi(req: Request, env: Env, url: URL, ctx?: Executio
   }
 
   if (path === "/api/runs" && method === "GET") return json({ runs: await latestRuns(ws, 10) });
-  if (path === "/api/runs" && method === "POST") {
+  if ((path === "/api/runs" || path === "/api/runs/sync-only") && method === "POST") {
+    // Old Workers ignored unknown request fields. Use a new route (old Worker: 404), never a legacy retry.
     const b = await body<{ debug?: unknown; backfill_days?: unknown }>(req);
+    if (Object.keys(b).some((key) => key !== "debug" && key !== "backfill_days"))
+      throw new HttpError(
+        422,
+        "invalid",
+        "Unexpected refresh option. Use the Sync only endpoint for a source-only run.",
+      );
     const days = b.backfill_days ?? 0;
     if (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > 90)
       throw new HttpError(422, "invalid", "backfill_days must be a whole number from 0 to 90.");
-    const { run, created } = await requestRun(env, user, "web", b.debug === true, days);
+    const { run, created } = await requestRun(
+      env,
+      user,
+      "web",
+      b.debug === true,
+      days,
+      undefined,
+      path === "/api/runs/sync-only" ? "sources_only" : "legacy",
+    );
     return json({ run, created }, 202);
   }
   const r = RUN.exec(path);

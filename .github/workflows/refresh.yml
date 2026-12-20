@@ -21,12 +21,17 @@ on:
         required: false
         default: false
         type: boolean
+      sources_only_v1:
+        description: "Website Sync only protocol v1; requires its matching run ID. No AI stages."
+        required: false
+        default: false
+        type: boolean
       skip_briefing:
         description: "Sync sources and extract transcripts only; leave briefing chunks pending for manual processing."
         required: false
         default: false
         type: boolean
-  # Backstop: picks up a refresh the website queued but could not dispatch. Starts nothing new.
+  # Legacy backstop only. Protected runs need their exact ID and protocol input; never start a new run here.
   schedule:
     - cron: "23 */6 * * *"
 
@@ -55,6 +60,7 @@ jobs:
           BRIEFING_RUN_ID: ${{ inputs.run_id }}
           BRIEFING_BACKFILL_DAYS: ${{ inputs.backfill_days }}
           BRIEFING_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
+          BRIEFING_SOURCES_ONLY_V1: ${{ inputs.sources_only_v1 && 'true' || 'false' }}
           BRIEFING_SKIP_BRIEFING: ${{ inputs.skip_briefing && 'true' || 'false' }}
           BRIEFING_API_URL: ${{ secrets.BRIEFING_API_URL }}
           BRIEFING_JOB_KEY: ${{ secrets.BRIEFING_JOB_KEY }}
@@ -64,4 +70,4 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_SITE: ${{ secrets.JIRA_SITE }}
           JIRA_SITES_JSON: ${{ secrets.JIRA_SITES_JSON }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY: ${{ ! inputs.sources_only_v1 && secrets.GEMINI_API_KEY || '' }}
