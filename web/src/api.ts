@@ -1,5 +1,14 @@
 // Calls to the Worker. State changes carry X-Requested-With, which the Worker requires (CSRF).
 import type {
+  AiBinding,
+  AiBindingChange,
+  AiConnectionDraft,
+  AiContext,
+  AiPresetDraft,
+  AiWriteReceipt,
+} from "../../shared/ai";
+import type { AiSettingsResponse } from "../../shared/ai_settings_api";
+import type {
   AgendaNote,
   Brief,
   ContextBundle,
@@ -94,6 +103,30 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
 }
 
 export const api = {
+  aiSettings: () => call<AiSettingsResponse>("GET", "/api/ai/settings"),
+  createAiConnection: (draft: AiConnectionDraft) => call<AiWriteReceipt>("POST", "/api/ai/connections", { draft }),
+  editAiConnection: (id: string, expected_revision: number, draft: AiConnectionDraft) =>
+    call<AiWriteReceipt>("PATCH", `/api/ai/connections/${encodeURIComponent(id)}`, { expected_revision, draft }),
+  setAiConnectionEnabled: (id: string, expected_revision: number, enabled: boolean) =>
+    call<AiWriteReceipt>("POST", `/api/ai/connections/${encodeURIComponent(id)}/enabled`, {
+      expected_revision,
+      enabled,
+    }),
+  createAiPreset: (draft: AiPresetDraft) => call<AiWriteReceipt>("POST", "/api/ai/presets", { draft }),
+  editAiPreset: (id: string, expected_revision: number, draft: AiPresetDraft) =>
+    call<AiWriteReceipt>("PATCH", `/api/ai/presets/${encodeURIComponent(id)}`, { expected_revision, draft }),
+  deleteAiSetting: (
+    kind: "connections" | "presets",
+    id: string,
+    expected_revision: number,
+    settings_revision: number,
+  ) =>
+    call<AiWriteReceipt>("DELETE", `/api/ai/${kind}/${encodeURIComponent(id)}`, {
+      expected_revision,
+      settings_revision,
+    }),
+  setAiBindings: (context: AiContext, changes: AiBindingChange[]) =>
+    call<{ bindings: AiBinding[] }>("PUT", `/api/ai/bindings/${context}`, { changes }),
   me: () => call<Me>("GET", "/api/me"),
   brief: () => call<Brief>("GET", "/api/brief"),
   tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string; cursor?: string }) => {

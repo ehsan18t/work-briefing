@@ -2,10 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../../api";
+import { useAiOverview } from "../../ai/hooks/useAiPanel";
+import { aiSettingsRoute } from "../../ai/settingsRoute";
 
 const route = getRouteApi("/settings");
 
-export const settingSections = [
+const settingSections = [
   { value: "profile", label: "Profile" },
   { value: "projects", label: "Projects" },
   { value: "sources", label: "Sources" },
@@ -14,6 +16,9 @@ export const settingSections = [
   { value: "notifications", label: "Notifications" },
   { value: "connections", label: "Connections" },
 ];
+
+const aiSection = { value: "ai", label: "AI connections and presets" };
+const withAi = [...settingSections, aiSection];
 
 export function useSettings() {
   const { tab, ...search } = route.useSearch();
@@ -26,7 +31,10 @@ export function useSettings() {
     staleTime: 10_000,
   });
 
-  const selected = settingSections.find((section) => section.value === tab);
+  const ai = useAiOverview(me.data?.user.email ?? "");
+  const aiRoute = aiSettingsRoute(tab === aiSection.value, ai);
+  const sections = aiRoute.showLink ? withAi : settingSections;
+  const selected = aiRoute.detail ? aiSection : settingSections.find((section) => section.value === tab);
   const previous = useRef(selected);
   const back = useRef<HTMLAnchorElement>(null);
   const index = useRef<HTMLElement>(null);
@@ -35,7 +43,21 @@ export function useSettings() {
     previous.current = selected;
     if (from === selected || !window.matchMedia("(width < 48em)").matches) return;
     if (selected) back.current?.focus({ preventScroll: true });
-    else if (from) index.current?.querySelector<HTMLAnchorElement>(`[data-section="${from.value}"]`)?.focus();
+    else if (from) {
+      const prior = index.current?.querySelector<HTMLAnchorElement>(`[data-section="${from.value}"]`);
+      (prior ?? index.current?.querySelector("a"))?.focus();
+    }
   }, [selected]);
-  return { selected, search, me, settings, back, index, googleBlocked, setGoogleBlocked };
+  return {
+    ai,
+    sections,
+    selected,
+    search,
+    me,
+    settings,
+    back,
+    index,
+    googleBlocked,
+    setGoogleBlocked,
+  };
 }

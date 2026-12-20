@@ -1,5 +1,6 @@
 // /api/*: the website's API. The user always comes from the session, a bot key or a job key.
 import { agendaNotes } from "./agenda_notes.ts";
+import { handleAiSettings } from "./ai_settings_api.ts";
 import { SESSION_COOKIE } from "./auth.ts";
 import { getContext, searchMeetings } from "./context.ts";
 import { num, str } from "./db.ts";
@@ -102,6 +103,7 @@ export async function handleApi(req: Request, env: Env, url: URL, ctx?: Executio
   }
 
   const user = await sessionUser(req, env);
+  if (path.startsWith("/api/ai/")) return handleAiSettings(req, env, user.id, path);
   const ws = workspace(env, user);
 
   if (path === "/api/me" && method === "GET") return json(await me(env, user));

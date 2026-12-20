@@ -14,7 +14,7 @@
     "fix": "biome check --error-on-warnings --write",
     "typecheck": "npm run gen && tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
     "typecheck:full": "tsc -p tsconfig.json --skipLibCheck false --exactOptionalPropertyTypes false --lib ES2024,ES2025.Collection,DOM,DOM.Iterable",
-    "test": "npm run gen && node --test \"worker/test/*.test.ts\"",
+    "test": "npm run gen && node --test \"worker/test/*.test.ts\" \"web/src/features/ai/*.test.mjs\"",
     "build": "npm run gen && vite build --config web/vite.config.ts && wrangler deploy --dry-run --outdir .wrangler/bundle",
     "deploy": "npm run gen && vite build --config web/vite.config.ts && wrangler deploy",
     "cf-types": "wrangler types worker/worker-configuration.d.ts --env-file worker/secrets.example.env",
