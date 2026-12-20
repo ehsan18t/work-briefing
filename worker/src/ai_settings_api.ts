@@ -1,16 +1,11 @@
 // Private session API for configuration ONLY. No provider client, inference or grant path.
-import type { AiModelOption } from "../../shared/ai.ts";
 import type { AiSettingsResponse } from "../../shared/ai_settings_api.ts";
+import { providerCatalog } from "./ai_providers.ts";
 import { AiSettingsStore } from "./ai_settings.ts";
 import { b64url, fromB64url } from "./crypto.ts";
 import { body, HttpError, json } from "./http.ts";
 import { control } from "./users.ts";
 
-// Exact tuples covered by offline configuration tests. These are not statements about runtime eligibility.
-const CATALOG: readonly AiModelOption[] = [
-  { provider: "opencode_console", protocol: "chat_completions", model: "deepseek-v4.1-flash" },
-  { provider: "deepseek", protocol: "chat_completions", model: "deepseek-flash" },
-];
 function keyV1(env: Env) {
   const secret = env.AI_SETTINGS_KEY_V1;
   if (!secret || !/^[A-Za-z0-9_-]{43}$/.test(secret)) return;
@@ -45,18 +40,19 @@ function revision(v: unknown): number {
 }
 export async function handleAiSettings(req: Request, env: Env, userId: string, path: string): Promise<Response> {
   const configuration = env.AI_SETTINGS_CONFIG === "enabled";
+  // Catalog entries are configuration choices, not grants, default routes or a fallback order.
+  const catalog = configuration ? providerCatalog() : [];
   const key = configuration ? keyV1(env) : undefined;
   const capabilities: AiSettingsResponse["capabilities"] = {
     configuration,
-    key_write: Boolean(key && CATALOG.length),
+    key_write: Boolean(key && catalog.length),
     runtime: false,
   };
   const reading = req.method === "GET" && path === "/api/ai/settings";
   if (!configuration)
     return reading ? json({ capabilities, catalog: [], settings: null } satisfies AiSettingsResponse) : notFound();
-  const store = new AiSettingsStore(control(env), userId, { catalog: CATALOG, ...(key ? { key } : {}) });
-  if (reading)
-    return json({ capabilities, catalog: CATALOG, settings: await store.read() } satisfies AiSettingsResponse);
+  const store = new AiSettingsStore(control(env), userId, { catalog, ...(key ? { key } : {}) });
+  if (reading) return json({ capabilities, catalog, settings: await store.read() } satisfies AiSettingsResponse);
   // Key loss pauses configuration, never revocation; runtime is always off in this slice.
   const writable = () => {
     if (!capabilities.key_write) unavailable();

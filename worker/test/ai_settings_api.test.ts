@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { AI_STAGES } from "../../shared/ai.ts";
 import type { AiSettingsResponse } from "../../shared/ai_settings_api.ts";
+import { providerLabels, supportedCatalog } from "../../web/src/features/ai/editorOptions.ts";
 import { b64url, sha256 } from "../src/crypto.ts";
 import worker from "../src/index.ts";
 import { moneyWorker, workspace } from "./money_fixture.ts";
@@ -84,6 +85,25 @@ test("the public entry point ships off and admits only authenticated owner sessi
   assert.equal((await f.send("POST", "connections", { ...p, user_id: "bob" })).status, 400);
   assert.deepEqual((await f.get()).settings?.connections, []);
 });
+test("configuration lists six editor choices across five providers without a key, grant or fallback order", async (t) => {
+  const f = await fixture(t);
+  f.env.AI_SETTINGS_CONFIG = "enabled";
+  const { capabilities, catalog, settings } = await f.get();
+  assert.deepEqual(capabilities, { configuration: true, key_write: false, runtime: false });
+  assert.deepEqual(settings?.presets, []);
+  assert.deepEqual(settings?.bindings, []);
+  assert.deepEqual(supportedCatalog(catalog), catalog);
+  // Compare membership, not display order: only a saved preset defines fallback priority.
+  assert.deepEqual(catalog.map(({ provider, protocol, model }) => `${provider}/${protocol}/${model}`).sort(), [
+    "cloudflare/chat_completions/@cf/meta/llama-3.1-8b-instruct",
+    "deepseek/chat_completions/deepseek-flash",
+    "gemini/chat_completions/gemini-helium",
+    "gemini/generate_content/gemini-helium",
+    "opencode_console/chat_completions/deepseek-v4.1-flash",
+    "xai/responses/grok-4.7",
+  ]);
+  assert.equal(providerLabels.opencode_console, "OpenCode Console (metered, not Go)");
+});
 test("synthetic settings-only HTTP round trip: explicit ordered presets, independent credentials, guarded writes and distinct task contexts", async (t) => {
   const f = await fixture(t);
   f.enable();
@@ -93,22 +113,29 @@ test("synthetic settings-only HTTP round trip: explicit ordered presets, indepen
   const fresh = await f.get();
   assert.equal(fresh.capabilities.runtime, false);
   assert.equal(fresh.settings?.bindings.length, 0);
+  let geminiId: string | undefined;
   for (const route of fresh.catalog) {
     const draft = { ...f.draft, ...route, account_id: route.provider === "cloudflare" ? "0".repeat(32) : null };
-    assert.equal((await f.send("POST", "connections", { draft })).status, 201);
+    const created = await f.send("POST", "connections", { draft });
+    assert.equal(created.status, 201);
+    if (route.protocol === "generate_content") geminiId = (await created.json()).id;
   }
   assert.equal((await f.send("POST", "connections", { draft: { ...f.draft, model: "not-in-catalog" } })).status, 400);
-  const r = await f.ok("POST", "presets", { draft: { name: "Reverse", connection_ids: [b.id, a.id] } });
+  assert.ok(geminiId);
+  const chosen = [b.id, geminiId, a.id];
+  const r = await f.ok("POST", "presets", { draft: { name: "My order", connection_ids: chosen } });
   await f.ok("PUT", "bindings/interactive", {
     changes: AI_STAGES.map((stage) => ({ stage, preset_id: r.id, expected_revision: 0 })),
   });
   let s = (await f.get()).settings;
   assert(s);
-  assert.deepEqual(s.presets[0]?.connection_ids, [b.id, a.id]);
+  assert.deepEqual(s.presets[0]?.connection_ids, chosen);
   assert.deepEqual(
     s.bindings.map((x) => x.context),
     Array(3).fill("interactive"),
   );
+  for (const table of ["ai_runtime_grants", "ai_runtime_approvals", "ai_runtime_attempts"])
+    assert.equal(f.sql.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n, 0);
   assert(!JSON.stringify(s).includes(f.draft.key));
   assert(s.connections.every((c) => c.key_set && !("key" in c) && !("ciphertext" in c)));
   assert.deepEqual((await f.get(f.bob)).settings?.connections, []);
