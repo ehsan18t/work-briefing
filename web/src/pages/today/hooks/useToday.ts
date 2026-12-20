@@ -4,7 +4,9 @@ import { useMemo } from "react";
 import { api } from "../../../api";
 import { useScopeMode } from "../../../app/hooks/presentation";
 import { useLatestRun } from "../../../features/refresh/hooks/useLatestRun";
+import { latestWithSyncReceipt } from "../syncOnlyFeedback";
 import { visibleTasks } from "../utils/tasks";
+import { useSyncOnly } from "./useSyncOnly";
 
 export function useToday() {
   const brief = useQuery({ queryKey: ["brief"], queryFn: api.brief });
@@ -12,6 +14,8 @@ export function useToday() {
   const scopeMode = useScopeMode();
   const workOnly = scopeMode === "work";
   const run = useLatestRun(!workOnly);
+  const sync = useSyncOnly(!workOnly);
+  const latestRun = latestWithSyncReceipt(run.latest, sync.request.data?.run);
   const { tab = "focus" } = useSearch({ from: "/" });
   const allTasks = useMemo(() => (b ? visibleTasks(b, workOnly) : []), [b, workOnly]);
   const personalOnly = scopeMode === "personal" && (tab === "focus" || tab === "later" || tab === "personal");
@@ -32,6 +36,8 @@ export function useToday() {
     brief: b,
     workOnly,
     run,
+    sync,
+    latestRun,
     tasks: allTasks,
     stats,
     loading: brief.isPending,

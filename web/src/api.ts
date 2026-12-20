@@ -85,10 +85,11 @@ function checkSession(status: number, error: unknown) {
   if (status === 409 && error === "account_changed") reloadAccount();
 }
 
-async function call<T>(method: string, path: string, data?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, data?: unknown, redirect?: RequestRedirect): Promise<T> {
   const headers: Record<string, string> = { "X-Requested-With": "briefing" };
   if (account) headers["X-Briefing-Account"] = account;
   const init: RequestInit = { method, headers, credentials: "same-origin" };
+  if (redirect) init.redirect = redirect;
   if (data !== undefined) {
     init.body = JSON.stringify(data);
     init.headers = { ...init.headers, "Content-Type": "application/json" };
@@ -100,6 +101,14 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
   const body: Record<string, unknown> = text ? JSON.parse(text) : {};
   if (path.startsWith("/api/")) checkSession(res.status, body.error);
   throw new ApiError(res.status, String(body.error ?? "error"), String(body.message ?? `HTTP ${res.status}`), body);
+}
+
+// The Worker uses UTC seconds with an explicit +00:00 offset. Round-trip to reject
+// permissive Date.parse inputs, including impossible dates it silently rolls over.
+function validRunReceiptTime(value: unknown) {
+  if (typeof value !== "string" || value.length !== 25 || !value.endsWith("+00:00")) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().replace(/\.000Z$/, "+00:00") === value;
 }
 
 export const api = {
@@ -177,6 +186,20 @@ export const api = {
   cancelRun: (id: string) => call<{ run: RunView }>("POST", `/api/runs/${id}/cancel`),
   refresh: (debug = false, backfill_days = 0) =>
     call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
+  // An older Worker must fail closed: no redirect, alternate endpoint, or legacy retry.
+  syncOnly: async () => {
+    const receipt = await call<{ run: RunView; created: boolean }>("POST", "/api/runs/sync-only", {}, "error");
+    if (
+      receipt?.run?.ai_mode !== "sources_only" ||
+      typeof receipt.run.id !== "string" ||
+      !receipt.run.id ||
+      ![...ACTIVE_RUN, ...TERMINAL_RUN].includes(receipt.run.state) ||
+      !validRunReceiptTime(receipt.run.created_at) ||
+      typeof receipt.created !== "boolean"
+    )
+      throw new Error("Sync only could not be confirmed.");
+    return receipt;
+  },
   dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
   reopenNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/reopen`, {}),
   personalNotes: (q = "") =>
@@ -349,3 +372,4 @@ export const api = {
 };
 
 export const ACTIVE_RUN = ["queued", "dispatched", "running"];
+export const TERMINAL_RUN = ["succeeded", "partial", "failed", "needs_update", "cancelled"];

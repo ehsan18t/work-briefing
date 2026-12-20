@@ -1,5 +1,4 @@
-import { Button, Group, Loader, Title } from "@mantine/core";
-import { IconRefresh } from "@tabler/icons-react";
+import { Group, Loader, Title } from "@mantine/core";
 import dayjs from "dayjs";
 import { LoadError } from "../design-system/composites/layout/LoadError";
 import { RunStatus } from "../features/refresh/RunStatus";
@@ -8,9 +7,10 @@ import { BriefQueue } from "./today/BriefQueue";
 import { BriefWarnings } from "./today/BriefWarnings";
 import { useToday } from "./today/hooks/useToday";
 import styles from "./today/Today.module.css";
+import { TodayRunActions } from "./today/TodayRunActions";
 
 export function Today() {
-  const { brief, run, workOnly, tasks, stats, loading, error, retry } = useToday();
+  const { brief, run, sync, latestRun, workOnly, tasks, stats, loading, error, retry } = useToday();
   return (
     <div className="tw:@container tw:grid tw:gap-4 tw:items-start tw:*:min-w-0">
       <header className={styles.header}>
@@ -36,14 +36,7 @@ export function Today() {
           </dl>
         )}
         {!workOnly && (
-          <Button
-            variant="default"
-            leftSection={<IconRefresh size={17} stroke={1.9} />}
-            loading={run.refresh.isPending || run.active}
-            onClick={run.start}
-          >
-            {run.active ? "Refreshing…" : "Refresh"}
-          </Button>
+          <TodayRunActions latest={latestRun} refreshing={run.refresh.isPending} onRefresh={run.start} sync={sync} />
         )}
       </header>
       {!workOnly && <BriefWarnings />}
@@ -64,7 +57,7 @@ export function Today() {
         {brief && <BriefQueue brief={brief} tasks={tasks} />}
         {!workOnly && (
           <Agenda brief={brief}>
-            <RunStatus tz={brief?.timezone} latest={run.latest} loading={run.loading} error={run.error} />
+            <RunStatus tz={brief?.timezone} latest={latestRun} loading={run.loading} error={run.error} />
           </Agenda>
         )}
       </div>
