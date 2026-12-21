@@ -216,6 +216,7 @@ export type TaskDetail = {
 export type SourceState = { state: string; detail: string };
 
 export type RunView = {
+  ai_mode: string;
   id: string;
   trigger: string;
   state: string;

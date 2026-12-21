@@ -1,0 +1,147 @@
+{
+  "format": "wb-ai-work/v1",
+  "part_bytes": 8192,
+  "source": {
+    "workspace_id": "w-é",
+    "source_kind": "transcript",
+    "source_id": "demo/বাংলা",
+    "source_revision": "rev-1"
+  },
+  "recipe_revision": "transcript.extract:v1",
+  "cases": [
+    {
+      "name": "empty",
+      "segments": [],
+      "plan_id": "9fcd4e92f2f088fc116f62085c6913dea2b1e0c5e5c5186123c28042714e1b53",
+      "units": []
+    },
+    {
+      "name": "unicode",
+      "segments": [
+        [
+          "é ব💬\r\n",
+          1
+        ]
+      ],
+      "plan_id": "52a8d1d8aeff4444c73f7141babd755eb389ce27e4407809ef6e78b6ee57359b",
+      "units": [
+        {
+          "unit_id": "cb2b21ec672d9b6cd617959e7396ddcf915f44bd4e48d3175dd20cdb9a97ab29",
+          "ordinal": 0,
+          "start_byte": 0,
+          "end_byte": 15
+        }
+      ]
+    },
+    {
+      "name": "exact-cap",
+      "segments": [
+        [
+          "é",
+          4096
+        ]
+      ],
+      "plan_id": "c197c5004fc153a9db40dc00d6c97a696e559b3874e0fbbd9699fbf7bd0e9f7a",
+      "units": [
+        {
+          "unit_id": "20a17f7b44f7090c6ad44861ed409535ab480715f39c6c3421d350483ad848c3",
+          "ordinal": 0,
+          "start_byte": 0,
+          "end_byte": 8192
+        }
+      ]
+    },
+    {
+      "name": "long-line-multibyte",
+      "segments": [
+        [
+          "a",
+          8191
+        ],
+        [
+          "💬",
+          2
+        ],
+        [
+          "\r\nZ",
+          1
+        ]
+      ],
+      "plan_id": "6c2cff7394cf4334f6bc2c633477329df793559ea5c475e5cee0ad98b99b0614",
+      "units": [
+        {
+          "unit_id": "0f5dc38d572defafe2b90ce8cf7d212497058cc90375b05786643414b4770645",
+          "ordinal": 0,
+          "start_byte": 0,
+          "end_byte": 8191
+        },
+        {
+          "unit_id": "7a1fb691c234663ee143986e3e4f4456c3cb16a8918e49c84b8cee931ac6f84b",
+          "ordinal": 1,
+          "start_byte": 8191,
+          "end_byte": 8202
+        }
+      ]
+    },
+    {
+      "name": "crlf-at-seam",
+      "segments": [
+        [
+          "x",
+          8191
+        ],
+        [
+          "\r\n",
+          1
+        ],
+        [
+          "Y",
+          11
+        ]
+      ],
+      "plan_id": "c3c58fdcdbab5637db7a4832ae0ae7df7875cd8c856fdbd4ee16242f54b015a1",
+      "units": [
+        {
+          "unit_id": "784fbada8c0607aefd5b925be56c27eda24cbc546ef46b5aa92e80f80280fde8",
+          "ordinal": 0,
+          "start_byte": 0,
+          "end_byte": 8191
+        },
+        {
+          "unit_id": "7623e2f04b641d66698a68f9a6da5db25a206f134f32e10d0def501cb70294f3",
+          "ordinal": 1,
+          "start_byte": 8191,
+          "end_byte": 8204
+        }
+      ]
+    },
+    {
+      "name": "speaker-lines",
+      "segments": [
+        [
+          "Ana: a\n",
+          1000
+        ],
+        [
+          "B",
+          4000
+        ]
+      ],
+      "plan_id": "ce6f363d6300967e833f8d0b1705d2be59504e2d2d75fa1852cea97b2dfb4313",
+      "units": [
+        {
+          "unit_id": "174f4a476c7ba864307f402658c123b382f51c7cd5f1a73cd20ff118d5bbe1a4",
+          "ordinal": 0,
+          "start_byte": 0,
+          "end_byte": 7000
+        },
+        {
+          "unit_id": "a7d6699816b12c1297b1d88be292234a0dedb99bec18b2b667a22bce522ca510",
+          "ordinal": 1,
+          "start_byte": 7000,
+          "end_byte": 11000
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,14 @@
 // Calls to the Worker. State changes carry X-Requested-With, which the Worker requires (CSRF).
 import type {
+  AiBinding,
+  AiBindingChange,
+  AiConnectionDraft,
+  AiContext,
+  AiPresetDraft,
+  AiWriteReceipt,
+} from "../../shared/ai";
+import type { AiSettingsResponse } from "../../shared/ai_settings_api";
+import type {
   AgendaNote,
   Brief,
   ContextBundle,
@@ -76,10 +85,11 @@ function checkSession(status: number, error: unknown) {
   if (status === 409 && error === "account_changed") reloadAccount();
 }
 
-async function call<T>(method: string, path: string, data?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, data?: unknown, redirect?: RequestRedirect): Promise<T> {
   const headers: Record<string, string> = { "X-Requested-With": "briefing" };
   if (account) headers["X-Briefing-Account"] = account;
   const init: RequestInit = { method, headers, credentials: "same-origin" };
+  if (redirect) init.redirect = redirect;
   if (data !== undefined) {
     init.body = JSON.stringify(data);
     init.headers = { ...init.headers, "Content-Type": "application/json" };
@@ -93,7 +103,39 @@ async function call<T>(method: string, path: string, data?: unknown): Promise<T>
   throw new ApiError(res.status, String(body.error ?? "error"), String(body.message ?? `HTTP ${res.status}`), body);
 }
 
+// The Worker uses UTC seconds with an explicit +00:00 offset. Round-trip to reject
+// permissive Date.parse inputs, including impossible dates it silently rolls over.
+function validRunReceiptTime(value: unknown) {
+  if (typeof value !== "string" || value.length !== 25 || !value.endsWith("+00:00")) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().replace(/\.000Z$/, "+00:00") === value;
+}
+
 export const api = {
+  aiSettings: () => call<AiSettingsResponse>("GET", "/api/ai/settings"),
+  createAiConnection: (draft: AiConnectionDraft) => call<AiWriteReceipt>("POST", "/api/ai/connections", { draft }),
+  editAiConnection: (id: string, expected_revision: number, draft: AiConnectionDraft) =>
+    call<AiWriteReceipt>("PATCH", `/api/ai/connections/${encodeURIComponent(id)}`, { expected_revision, draft }),
+  setAiConnectionEnabled: (id: string, expected_revision: number, enabled: boolean) =>
+    call<AiWriteReceipt>("POST", `/api/ai/connections/${encodeURIComponent(id)}/enabled`, {
+      expected_revision,
+      enabled,
+    }),
+  createAiPreset: (draft: AiPresetDraft) => call<AiWriteReceipt>("POST", "/api/ai/presets", { draft }),
+  editAiPreset: (id: string, expected_revision: number, draft: AiPresetDraft) =>
+    call<AiWriteReceipt>("PATCH", `/api/ai/presets/${encodeURIComponent(id)}`, { expected_revision, draft }),
+  deleteAiSetting: (
+    kind: "connections" | "presets",
+    id: string,
+    expected_revision: number,
+    settings_revision: number,
+  ) =>
+    call<AiWriteReceipt>("DELETE", `/api/ai/${kind}/${encodeURIComponent(id)}`, {
+      expected_revision,
+      settings_revision,
+    }),
+  setAiBindings: (context: AiContext, changes: AiBindingChange[]) =>
+    call<{ bindings: AiBinding[] }>("PUT", `/api/ai/bindings/${context}`, { changes }),
   me: () => call<Me>("GET", "/api/me"),
   brief: () => call<Brief>("GET", "/api/brief"),
   tasks: (q: string, status: string, limit = 200, opts?: { scope?: string; priority?: string; cursor?: string }) => {
@@ -144,6 +186,20 @@ export const api = {
   cancelRun: (id: string) => call<{ run: RunView }>("POST", `/api/runs/${id}/cancel`),
   refresh: (debug = false, backfill_days = 0) =>
     call<{ run: RunView; created: boolean }>("POST", "/api/runs", { debug, backfill_days }),
+  // An older Worker must fail closed: no redirect, alternate endpoint, or legacy retry.
+  syncOnly: async () => {
+    const receipt = await call<{ run: RunView; created: boolean }>("POST", "/api/runs/sync-only", {}, "error");
+    if (
+      receipt?.run?.ai_mode !== "sources_only" ||
+      typeof receipt.run.id !== "string" ||
+      !receipt.run.id ||
+      ![...ACTIVE_RUN, ...TERMINAL_RUN].includes(receipt.run.state) ||
+      !validRunReceiptTime(receipt.run.created_at) ||
+      typeof receipt.created !== "boolean"
+    )
+      throw new Error("Sync only could not be confirmed.");
+    return receipt;
+  },
   dismissNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/dismiss`, {}),
   reopenNote: (id: string) => call<{ ok: true }>("POST", `/api/notes/${id}/reopen`, {}),
   personalNotes: (q = "") =>
@@ -316,3 +372,4 @@ export const api = {
 };
 
 export const ACTIVE_RUN = ["queued", "dispatched", "running"];
+export const TERMINAL_RUN = ["succeeded", "partial", "failed", "needs_update", "cancelled"];
