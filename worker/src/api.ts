@@ -1,5 +1,7 @@
 // /api/*: the website's API. The user always comes from the session, a bot key or a job key.
 import { agendaNotes } from "./agenda_notes.ts";
+import { HOSTED_JOB, handleHostedJob, handleHostedOwner, hostedOwnerPath } from "./ai_run_api.ts";
+import { controlHostedRecovery, type HostedRuntime } from "./ai_runtime.ts";
 import { handleAiSettings } from "./ai_settings_api.ts";
 import { SESSION_COOKIE } from "./auth.ts";
 import { getContext, searchMeetings } from "./context.ts";
@@ -32,6 +34,7 @@ import {
   sendTestTelegram,
 } from "./telegram.ts";
 import {
+  control,
   disableBotKey,
   mintDatabaseToken,
   now,
@@ -89,10 +92,19 @@ export async function me(env: Env, user: User) {
   };
 }
 
-export async function handleApi(req: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
+export async function handleApi(
+  req: Request,
+  env: Env,
+  url: URL,
+  ctx?: ExecutionContext,
+  hosted: HostedRuntime | null = null,
+): Promise<Response> {
   const path = url.pathname;
   const method = req.method;
 
+  // Never resolve browser or legacy job credentials on the isolated job namespace.
+  const runtime = (env as Env & { AI_HOSTED_RUNTIME?: string }).AI_HOSTED_RUNTIME === "enabled" ? hosted : null;
+  if (path.startsWith(HOSTED_JOB)) return handleHostedJob(req, runtime);
   if (path === "/api/health") return json({ ok: true, service: "work-briefing" });
   if (path === "/api/telegram/webhook") return handleTelegramWebhook(req, env, ctx);
 
@@ -103,6 +115,8 @@ export async function handleApi(req: Request, env: Env, url: URL, ctx?: Executio
   }
 
   const user = await sessionUser(req, env);
+  if (hostedOwnerPath(path))
+    return handleHostedOwner(req, user, workspace(env, user), runtime, controlHostedRecovery(control(env)));
   if (path.startsWith("/api/ai/")) return handleAiSettings(req, env, user.id, path);
   const ws = workspace(env, user);
 

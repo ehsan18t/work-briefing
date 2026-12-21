@@ -7,6 +7,16 @@ import type {
   AiPresetDraft,
   AiWriteReceipt,
 } from "../../shared/ai";
+import type {
+  HostedPendingStartCancelResult,
+  HostedPendingStartLookupResult,
+  HostedRunLookupResult,
+  HostedRunnerStatus,
+  HostedRunView,
+  HostedStartReceipt,
+  HostedTranscriptCatalog,
+} from "../../shared/ai_hosted_run_api";
+import type { ConsentReceipt, Preview } from "../../shared/ai_preview";
 import type { AiSettingsResponse } from "../../shared/ai_settings_api";
 import type {
   AgendaNote,
@@ -38,6 +48,7 @@ import type {
   TaskView,
   TelegramConnection,
 } from "../../shared/types";
+import { assertCatalog, assertPreview, assertRun, assertStatus, hostedId } from "./features/ai/hosted/guards.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -111,7 +122,125 @@ function validRunReceiptTime(value: unknown) {
   return Number.isFinite(parsed) && new Date(parsed).toISOString().replace(/\.000Z$/, "+00:00") === value;
 }
 
+// Hosted actions are explicit, account-bound, and never redirected or retried by the client.
+function sameOwner(owner: string) {
+  if (!account || owner !== account) throw new Error("Account changed.");
+}
 export const api = {
+  hostedStatus: async (owner: string) => {
+    sameOwner(owner);
+    return assertStatus(await call<HostedRunnerStatus>("GET", "/api/ai/runner/status", undefined, "error"));
+  },
+  hostedCatalog: async (owner: string) => {
+    sameOwner(owner);
+    return assertCatalog(await call<HostedTranscriptCatalog>("GET", "/api/ai/transcripts", undefined, "error"));
+  },
+  hostedPreview: async (owner: string, source: string, preset: string) => {
+    sameOwner(owner);
+    return assertPreview(
+      await call<Preview>(
+        "POST",
+        "/api/ai/preview",
+        { stage: "transcript_extraction", source_id: source, ...(preset ? { preset_override_id: preset } : {}) },
+        "error",
+      ),
+      source,
+      preset,
+    );
+  },
+  hostedConsent: async (owner: string, p: Preview) => {
+    sameOwner(owner);
+    assertPreview(p, p.source_id, p.preset_id ?? "");
+    if (p.capability !== "ready_to_confirm" || !p.preview_id || !p.expires_ms || p.expires_ms <= Date.now())
+      throw new Error("Preview expired.");
+    const receipt = await call<ConsentReceipt>(
+      "POST",
+      "/api/ai/consents",
+      {
+        preview_id: p.preview_id,
+        confirm: true,
+        paid: false,
+        approved_connection_ids: p.candidates.filter((c) => c.status === "eligible").map((c) => c.connection_id),
+        approved_data_classes: p.required_data_classes,
+      },
+      "error",
+    );
+    if (
+      !hostedId(receipt?.consent_id) ||
+      !Number.isSafeInteger(receipt.expires_ms) ||
+      receipt.expires_ms <= Date.now() ||
+      receipt.expires_ms > p.expires_ms
+    )
+      throw new Error("Unknown consent receipt.");
+    return receipt;
+  },
+  hostedStart: async (owner: string, receipt: ConsentReceipt) => {
+    sameOwner(owner);
+    if (!hostedId(receipt.consent_id) || !Number.isSafeInteger(receipt.expires_ms) || receipt.expires_ms <= Date.now())
+      throw new Error("Consent expired.");
+    const result = await call<HostedStartReceipt>(
+      "POST",
+      "/api/runs/with-ai",
+      { consent_id: receipt.consent_id },
+      "error",
+    );
+    if (typeof result?.created !== "boolean") throw new Error("Unknown run receipt.");
+    return assertRun(result.run);
+  },
+  hostedCancel: async (owner: string, id: string) => {
+    sameOwner(owner);
+    if (!hostedId(id)) throw new Error("Invalid run.");
+    const result = await call<{ run: HostedRunView }>("POST", `/api/runs/with-ai/${id}/cancel`, {}, "error");
+    return assertRun(result.run, id);
+  },
+  hostedRun: async (owner: string, id: string) => {
+    sameOwner(owner);
+    if (!hostedId(id)) throw new Error("Invalid run.");
+    const result = await call<{ run: HostedRunView }>("GET", `/api/runs/with-ai/${id}`, undefined, "error");
+    return assertRun(result.run, id);
+  },
+  hostedCurrent: async (owner: string) => {
+    sameOwner(owner);
+    const result = await call<HostedRunLookupResult>("GET", "/api/runs/with-ai/current", undefined, "error");
+    return result?.run === null ? null : assertRun(result?.run);
+  },
+  hostedByConsent: async (owner: string, consentId: string) => {
+    sameOwner(owner);
+    if (!hostedId(consentId)) throw new Error("Invalid consent.");
+    const result = await call<HostedRunLookupResult>(
+      "GET",
+      `/api/runs/with-ai/by-consent/${consentId}`,
+      undefined,
+      "error",
+    );
+    return result?.run === null ? null : assertRun(result?.run);
+  },
+  hostedPendingStart: async (owner: string, consentId?: string) => {
+    sameOwner(owner);
+    if (consentId !== undefined && !hostedId(consentId)) throw new Error("Invalid consent.");
+    const path = "/api/runs/with-ai/pending-start";
+    const result = await call<HostedPendingStartLookupResult>(
+      "GET",
+      consentId === undefined ? path : `${path}/by-consent/${consentId}`,
+      undefined,
+      "error",
+    );
+    if (result?.pending_start_id === null || hostedId(result?.pending_start_id)) return result.pending_start_id;
+    throw new Error("Unknown unqueued start.");
+  },
+  hostedCancelPendingStart: async (owner: string, id: string): Promise<HostedPendingStartCancelResult> => {
+    sameOwner(owner);
+    if (!hostedId(id)) throw new Error("Invalid unqueued start.");
+    const result = await call<HostedPendingStartCancelResult>(
+      "POST",
+      `/api/runs/with-ai/pending-start/${id}/cancel`,
+      undefined,
+      "error",
+    );
+    if (result?.cleared === true && result.run === null) return { cleared: true, run: null };
+    if (result?.cleared === false && result.run) return { cleared: false, run: assertRun(result.run) };
+    throw new Error("Cancellation outcome unknown.");
+  },
   aiSettings: () => call<AiSettingsResponse>("GET", "/api/ai/settings"),
   createAiConnection: (draft: AiConnectionDraft) => call<AiWriteReceipt>("POST", "/api/ai/connections", { draft }),
   editAiConnection: (id: string, expected_revision: number, draft: AiConnectionDraft) =>

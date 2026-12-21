@@ -102,7 +102,7 @@ const one = async (t: TestContext, geminiProtocol = "generate_content") => {
     verified = {
       issuer: "https://token.actions.githubusercontent.com",
       repositoryId: "42",
-      workflowRef: "demo/repo/.github/workflows/refresh.yml@refs/tags/r-12",
+      workflowRef: "demo/repo/.github/workflows/hosted-ai.yml@refs/tags/r-12",
       workflowSha: "a".repeat(40),
       ref: "refs/tags/r-12",
       event: "workflow_dispatch" as const,

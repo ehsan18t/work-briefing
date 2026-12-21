@@ -21,6 +21,7 @@ export function useSyncOnly(enabled: boolean) {
     },
   });
   return {
+    owner,
     visible,
     request,
     start: (busy: boolean) => {
