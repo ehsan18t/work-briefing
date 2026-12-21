@@ -1,0 +1,32 @@
+[
+  {
+    "label": "integral float",
+    "data_json": "{\"user\":{\"morning_hour\":7.0}}",
+    "message_sha256": null
+  },
+  {
+    "label": "integral exponent",
+    "data_json": "{\"user\":{\"morning_hour\":7e0}}",
+    "message_sha256": null
+  },
+  {
+    "label": "historical alias mixed case",
+    "data_json": "{\"user\":{\"timezone\":\"Asia/DAcCa\"}}",
+    "message_sha256": null
+  },
+  {
+    "label": "second historical alias mixed case",
+    "data_json": "{\"user\":{\"timezone\":\"America/ShipROCK\"}}",
+    "message_sha256": null
+  },
+  {
+    "label": "fractional exponent outside prompt fields",
+    "data_json": "{\"llm\":{\"max_validation_retries\":2E+0}}",
+    "message_sha256": null
+  },
+  {
+    "label": "numeric-looking escaped strings with canonical integer and timezone",
+    "data_json": "{\"projects\": [{\"name\": \"3.14\", \"keywords\": [\"1e2\", \" quote: \\\"42.0\\\", escaped \\\\\", \"7E0\"]}], \"user\": {\"morning_hour\": 7, \"timezone\": \" Asia/Dhaka \", \"name\": \"Noa 8e2\"}}",
+    "message_sha256": "5e9d820a74b217b792f6c42a02070af896d23679fbd82dcc9065ed31a4cdb46f"
+  }
+]
