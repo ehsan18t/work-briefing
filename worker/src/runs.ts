@@ -1,6 +1,7 @@
 // Refresh runs: request, dispatch to the user's runner repository, status, and the cron schedule.
 
 import type { Runner, RunView } from "../../shared/types.ts";
+import { retireCompletedHostedSlot } from "./ai_hosted_apply.ts";
 import { budgetLeft, type SubrequestBudget, spendBudget } from "./calendar_sync.ts";
 import { open, seal } from "./crypto.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
@@ -196,6 +197,9 @@ export async function requestRun(
   const marks = ACTIVE.map(() => "?").join(", ");
   const id = crypto.randomUUID();
   const protectedRun = mode === "sources_only";
+  // Source-only queue remains fenced by Workspace triggers. Best-effort cleanup can only
+  // retire the exact already-proved terminal hosted writer; other slots still deny this run.
+  if (protectedRun) await retireCompletedHostedSlot(control(env), user.id, ws).catch(() => false);
   const days = Math.max(0, Math.min(Math.trunc(backfillDays), 90));
   // Test the hard claim fence in the insertion statement itself. A v15 workspace already has
   // ai_mode, but it cannot safely admit protected runs while an old runner may still claim them.

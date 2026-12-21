@@ -1,4 +1,6 @@
 // Google: sign-in, the source connection, the job's token broker, and live pickers.
+import { type SourcePublication, sameGoogleScopes, sourcePublication } from "./ai_source_publication.ts";
+import { type Reader, readBoundedGoogleResponse } from "./ai_transcript_source_google.ts";
 import { fromB64url, open, seal } from "./crypto.ts";
 import { type Db, num, str } from "./db.ts";
 import { HttpError } from "./http.ts";
@@ -47,15 +49,35 @@ type TokenResponse = {
   error?: string;
 };
 
-async function tokenCall(params: Record<string, string>): Promise<TokenResponse> {
-  const res = await fetch(TOKEN_URL, {
+async function tokenCall(
+  params: Record<string, string>,
+  reader: Reader = (url, init) => fetch(url, init),
+): Promise<TokenResponse> {
+  const res = await reader(TOKEN_URL, {
     method: "POST",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(params),
   });
-  const data = (await res.json()) as TokenResponse;
+  if (res.redirected || (res.url && res.url !== TOKEN_URL))
+    throw new HttpError(502, "google", "Google sign-in did not complete.");
+  const data = JSON.parse(await readBoundedGoogleResponse(res, 65536)) as TokenResponse;
   if (!res.ok) return { error: data.error ?? `http_${res.status}` };
   return data;
+}
+
+export function refreshGoogleGrant(env: Env, refresh: string, reader?: Reader) {
+  return tokenCall(
+    {
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: refresh,
+      grant_type: "refresh_token",
+    },
+    reader,
+  );
 }
 
 export type Identity = { sub: string; email: string; verified: boolean; name: string };
@@ -88,7 +110,7 @@ export async function exchange(
   req: Request,
   code: string,
   verifier: string,
-): Promise<{ who: Identity; refresh: string; scopes: string }> {
+): Promise<{ who: Identity; refresh: string; scopes: string; access: string }> {
   const t = await tokenCall({
     code,
     client_id: env.GOOGLE_CLIENT_ID,
@@ -98,7 +120,12 @@ export async function exchange(
     code_verifier: verifier,
   });
   if (t.error || !t.id_token) throw new HttpError(400, "google", "Google sign-in did not complete. Try again.");
-  return { who: identity(t.id_token, env.GOOGLE_CLIENT_ID), refresh: t.refresh_token ?? "", scopes: t.scope ?? "" };
+  return {
+    who: identity(t.id_token, env.GOOGLE_CLIENT_ID),
+    refresh: t.refresh_token ?? "",
+    scopes: t.scope ?? "",
+    access: t.access_token ?? "",
+  };
 }
 
 /** Google sources' read positions. A different account must not resume the old one's. */
@@ -129,9 +156,12 @@ export async function saveConnection(
   email: string,
   switching = false,
   observed?: { email: string; generation: number },
+  access = "",
+  publication: SourcePublication = sourcePublication(env),
 ) {
   const expected = observed ?? (await connection(ws));
   const sealed = await seal(env.APP_KEY, `google:${user.id}`, refresh);
+  const change = await publication.beginChange(ws, user);
   await ws.tx(
     [
       // Compare inside the transaction, before replacing the account. A same-account
@@ -170,10 +200,12 @@ export async function saveConnection(
       args: [expected.generation, expected.email],
     },
   );
+  await publication.bind(change, { access, scopes, sealed, generation: expected.generation + 1 });
 }
 
 export async function disconnect(env: Env, ws: Db, user: User): Promise<void> {
   const row = await ws.one("SELECT refresh_token_enc, generation FROM google_connection WHERE id = 1");
+  await sourcePublication(env).beginChange(ws, user);
   if (!row) return;
   const enc = str(row.refresh_token_enc);
   if (enc) {
@@ -215,12 +247,10 @@ export async function accessToken(
     throw new HttpError(409, "needs_reconnection", "Connect Google on the website.");
   const generation = num(row.generation);
   const refresh = await open(env.APP_KEY, `google:${user.id}`, str(row.refresh_token_enc));
-  const t = await tokenCall({
-    client_id: env.GOOGLE_CLIENT_ID,
-    client_secret: env.GOOGLE_CLIENT_SECRET,
-    refresh_token: refresh,
-    grant_type: "refresh_token",
-  });
+  const t = await refreshGoogleGrant(env, refresh);
+  if (t.error === "invalid_grant" || (t.scope !== undefined && !sameGoogleScopes(t.scope, str(row.scopes)))) {
+    await sourcePublication(env).beginChange(ws, user);
+  }
   if (t.error === "invalid_grant") {
     await ws.run("UPDATE google_connection SET status = 'needs_reconnection' WHERE id = 1 AND generation = ?", [
       generation,

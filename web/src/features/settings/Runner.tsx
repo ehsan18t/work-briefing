@@ -70,7 +70,6 @@ export function Runner({ m }: { m: Me }) {
           >
             {m.runner ? "Replace" : "Connect"}
           </Button>
-          <HostedAiRunner owner={m.user.email} />
           {m.runner && (
             <Button
               variant="light"

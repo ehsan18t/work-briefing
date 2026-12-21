@@ -1,6 +1,8 @@
 // The Worker: website assets, /api, /auth, /mcp, and the unified 1-minute schedule.
+import { readHostedInstallation, readHostedInstallationIdentity } from "./ai_hosted_installation.ts";
 import { HOSTED_JOB, hostedOwnerPath } from "./ai_run_api.ts";
 import { hostedForEnvironment } from "./ai_runtime_factory.ts";
+import { sourcePublication } from "./ai_source_publication.ts";
 import { handleApi } from "./api.ts";
 import { handleAuth } from "./auth.ts";
 import { budgetLeft, type SubrequestBudget, spendBudget, syncCalendarLive, type TokenCache } from "./calendar_sync.ts";
@@ -31,10 +33,13 @@ export default {
     try {
       if (url.pathname.startsWith("/api/")) {
         const wantsHosted = url.pathname.startsWith(HOSTED_JOB) || hostedOwnerPath(url.pathname);
-        const hosted = wantsHosted ? await hostedForEnvironment(env) : null;
-        return secure(await handleApi(req, env, url, ctx, hosted));
+        const hosted = wantsHosted ? await hostedForEnvironment(env, readHostedInstallation) : null;
+        return secure(
+          await handleApi(req, env, url, ctx, hosted, sourcePublication(env, readHostedInstallationIdentity)),
+        );
       }
-      if (url.pathname.startsWith("/auth/")) return secure(await handleAuth(req, env, url));
+      if (url.pathname.startsWith("/auth/"))
+        return secure(await handleAuth(req, env, url, sourcePublication(env, readHostedInstallationIdentity)));
       if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) return secure(await handleMcp(req, env));
       return secure(await env.ASSETS.fetch(req));
     } catch (err) {

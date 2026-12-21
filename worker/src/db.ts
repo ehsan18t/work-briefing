@@ -88,6 +88,7 @@ export class Db {
   private async post(requests: unknown[]): Promise<StreamResult[]> {
     const res = await fetch(this.endpoint, {
       method: "POST",
+      redirect: "error", // A database redirect must never forward a statement or bearer.
       headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ requests: [...requests, { type: "close" }] }),
     });

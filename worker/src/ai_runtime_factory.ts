@@ -5,7 +5,8 @@ import type { HostedRunnerStatus } from "../../shared/ai_hosted_run_api.ts";
 import { type JobCompleted, type JobWork, TRANSCRIPT_RECIPE } from "../../shared/ai_job_wire.ts";
 import { type DispatchRelease, dispatchHostedAi, validHostedRelease } from "./ai_dispatch.ts";
 import { HostedGrants } from "./ai_grant_store.ts";
-import { hostedApply, readAccepted } from "./ai_hosted_apply.ts";
+import { hostedApply, outstandingHostedSources, readAccepted } from "./ai_hosted_apply.ts";
+import type { GoogleSourceFence } from "./ai_hosted_google_fence.ts";
 import { dbNow, installSnapshot, queueHostedRun } from "./ai_hosted_runs.ts";
 import { hostedJobContext } from "./ai_job_context.ts";
 import { type GithubJobTrust, githubGrantVerifier } from "./ai_oidc.ts";
@@ -20,6 +21,7 @@ import {
   stage,
 } from "./ai_runtime.ts";
 import type { RpcActor } from "./ai_runtime_cursor.ts";
+import type { CurrentSourceMaterial } from "./ai_source_publication.ts";
 import { TranscriptAuthorityStore } from "./ai_transcript_authority.ts";
 import { executeHostedTranscript } from "./ai_transcript_gateway.ts";
 import {
@@ -27,7 +29,7 @@ import {
   type TranscriptReceiptPorts,
   transcriptReceiptStore,
 } from "./ai_transcript_receipts.ts";
-import { inspectHostedTranscript, renderHostedTranscript } from "./ai_transcript_render.ts";
+import { renderFrozenHostedTranscript, type TranscriptAuthority } from "./ai_transcript_render.ts";
 import { validateHostedTranscript } from "./ai_transcript_validate.ts";
 import { sha256 } from "./crypto.ts";
 import type { Db } from "./db.ts";
@@ -48,6 +50,7 @@ export type HostedInstallation = {
   // All capabilities come from ONE trusted installation. No public routes create or edit them.
   workspace(p: Owner): Promise<(Owner & { db: Db }) | null>;
   source: Omit<SourcePorts, "workspace">;
+  currentSource: (facts: Readonly<CurrentSourceMaterial>) => Promise<boolean>;
   // Local deployment-approved snapshot/readers (no additional I/O per key/label lookup).
   subrequestLimit: number;
   githubToken(p: Owner, release: DispatchRelease): Promise<string | null>;
@@ -144,6 +147,7 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
         c.credentialKey,
         c.signingKey,
         c.terms,
+        c.currentSource,
         c.source.google,
         c.source.classify,
         c.source.credentials,
@@ -187,14 +191,21 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
   const source = new TranscriptAuthorityStore(db, { ...c.source, workspace });
   const authority = source.resolve.bind(source);
   const apply = hostedApply(db, resolve);
-  const receipt = (actor: RpcActor | null) =>
+  type Current = { facts: Readonly<CurrentSourceMaterial>; fence: GoogleSourceFence };
+  const receipt = (actor: RpcActor | null, current?: Current) =>
     transcriptReceiptStore({
       accepted: (w, id) => (w === owner.workspaceId ? readAccepted(db, w, id) : Promise.resolve(null)),
       workspace: (ownerId, workspaceId) => resolve({ ownerId, workspaceId }),
       validate: validateHostedTranscript,
       signingVersion: c.signingVersion,
       key: c.signingKey,
-      withApplyPermit: (a, fn) => (actor ? apply.permit(a, actor, fn) : Promise.resolve(false)),
+      withApplyPermit: async (a, fn) =>
+        !!actor &&
+        !!current &&
+        a.sourceId === current.facts.sourceId &&
+        a.sourceRevision === current.facts.sourceRevision &&
+        (await c.currentSource(current.facts)) &&
+        (await apply.permit(a, actor, current.fence, fn)),
     });
   const read = receipt(null).readApplied;
   async function keys() {
@@ -308,12 +319,11 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
     if (!view) return null;
     const m = view.manifest;
     if (
-      await db.one(`SELECT 1 FROM (${completedPlans}) WHERE source_id=? AND plan_id=? LIMIT 1`, [
-        p.ownerId,
-        p.workspaceId,
-        m.sourceId,
-        m.work.primary.plan_id,
-      ])
+      await db.one(
+        `SELECT 1 FROM (${completedPlans}) WHERE source_id=? AND plan_id=?
+        UNION ALL SELECT 1 FROM (${outstandingHostedSources}) WHERE source_id=? LIMIT 1`,
+        [p.ownerId, p.workspaceId, m.sourceId, m.work.primary.plan_id, p.ownerId, p.workspaceId, m.sourceId],
+      )
     )
       return null;
     return {
@@ -370,7 +380,8 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
             ...c,
             guard: {
               sql: `(${c.guard.sql}) AND (${head})=? AND EXISTS(${approvedFuture})
-      AND NOT EXISTS(SELECT 1 FROM (${completedPlans}) WHERE source_id=? AND plan_id=?)`,
+      AND NOT EXISTS(SELECT 1 FROM (${completedPlans}) WHERE source_id=? AND plan_id=?)
+      AND NOT EXISTS(SELECT 1 FROM (${outstandingHostedSources}) WHERE source_id=?)`,
               args: [
                 ...(c.guard.args ?? []),
                 ...who,
@@ -380,6 +391,9 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
                 tenant.workspaceId,
                 c.target.source_id,
                 plan,
+                tenant.ownerId,
+                tenant.workspaceId,
+                c.target.source_id,
               ],
             },
           };
@@ -434,38 +448,111 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
         };
         return verified.last;
       };
-      let expected: Awaited<ReturnType<typeof inspectHostedTranscript>> = null;
+      let activeSource: Current | undefined;
       let turns = 0;
       async function manifest(work: JobWork) {
-        // Qualification already required the entire pinned grant cap to fit. Do not let deployment
-        // exhaustion become an ambiguous send or convert a blocked route into a background retry.
+        activeSource = undefined;
         if (++turns > perRequestAttempts) return null;
-        if (!expected) {
-          const i = await db.one(
-            "SELECT source_id,source_revision,recipe,render_digest,metadata_revision,required_classes FROM ai_hosted_intents WHERE (owner_id,workspace_id,run_id)=(?,?,?) AND state='active'",
-            [ctx.p.ownerId, ctx.p.workspaceId, ctx.run],
-          );
-          if (!i || typeof i.source_id !== "string" || i.recipe !== TRANSCRIPT_RECIPE) return null;
-          const m = await inspectHostedTranscript(authority, { ...ctx.p, sourceId: i.source_id });
-          if (
-            !m ||
-            m.messageSha256 !== i.render_digest ||
-            m.metadataRevision !== i.metadata_revision ||
-            m.work.primary.source_revision !== i.source_revision ||
-            typeof i.required_classes !== "string"
-          )
-            return null;
-          const classes: unknown = JSON.parse(i.required_classes);
-          if (
-            !Array.isArray(classes) ||
-            classes.length !== m.requiredClasses.length ||
-            !m.requiredClasses.every((k) => classes.includes(k))
-          )
-            return null;
-          expected = m;
-        }
-        // Fresh authoritative source read on EVERY candidate, checked against same frozen digest.
-        return renderHostedTranscript(authority, expected, work);
+        // One owner-scoped Control snapshot of the exact frozen intent + independently
+        // attested source and account-bound currentness material. Then re-read Workspace
+        // bytes and independently check Drive metadata for this candidate. The old two
+        // successive local inspect/render reads cannot substitute the new upstream check.
+        const i = await db.one(
+          `SELECT i.source_id,i.source_revision,i.render_digest,i.metadata_revision,i.required_classes,
+          v.body_sha,v.title_sha,v.class_json,v.drive_version,v.folder_id,v.policy_stamp,
+          o.settings_sha,o.settings_version,o.account_sha,
+          b.ticket,b.account_id,b.grant_enc,b.grant_scopes,b.grant_sha,b.scopes_sha
+         FROM ai_hosted_intents i
+         JOIN ai_runtime_workspaces w ON (w.owner_id,w.workspace_id,w.authorization_generation)=(i.owner_id,i.workspace_id,i.authorization_generation) AND w.enabled=1
+         JOIN ai_hosted_installations n ON n.workspace_id=i.workspace_id AND n.generation=?
+         JOIN ai_verified_transcripts v ON (v.owner_id,v.workspace_id,v.source_id,v.source_revision,v.head_generation,v.workspace_generation)=
+          (i.owner_id,i.workspace_id,i.source_id,i.source_revision,i.authority_generation,i.authorization_generation)
+         JOIN ai_transcript_owner_heads o USING(owner_id,workspace_id,epoch)
+         JOIN ai_preview_authority_heads h ON (h.owner_id,h.workspace_id,h.source_id,h.generation)=(i.owner_id,i.workspace_id,i.source_id,i.authority_generation)
+         JOIN ai_hosted_google_bindings b ON (b.owner_id,b.workspace_id,b.auth_generation,b.install_generation)=(i.owner_id,i.workspace_id,i.authorization_generation,n.generation)
+         WHERE (i.owner_id,i.workspace_id,i.run_id)=(?,?,?) AND i.state='active' AND i.expires_ms>${dbNow}
+         AND h.valid_until_ms>${dbNow} AND i.recipe='transcript.extract.legacy-yaml:v1' AND i.install_snapshot=(${installSnapshot("i.workspace_id")})`,
+          [c.installationGeneration, ctx.p.ownerId, ctx.p.workspaceId, ctx.run],
+        );
+        if (
+          !i ||
+          typeof i.source_id !== "string" ||
+          typeof i.source_revision !== "string" ||
+          typeof i.render_digest !== "string" ||
+          typeof i.metadata_revision !== "string" ||
+          typeof i.required_classes !== "string" ||
+          typeof i.body_sha !== "string" ||
+          typeof i.title_sha !== "string" ||
+          typeof i.class_json !== "string" ||
+          typeof i.drive_version !== "string" ||
+          typeof i.folder_id !== "string" ||
+          typeof i.policy_stamp !== "string" ||
+          typeof i.ticket !== "string" ||
+          typeof i.settings_sha !== "string" ||
+          !n(i.settings_version) ||
+          typeof i.account_id !== "string" ||
+          typeof i.grant_enc !== "string" ||
+          typeof i.grant_scopes !== "string" ||
+          typeof i.grant_sha !== "string" ||
+          typeof i.scopes_sha !== "string"
+        )
+          return null;
+        const [account, grant, scopes] = await Promise.all([
+          sha256(i.account_id),
+          sha256(i.grant_enc),
+          sha256(i.grant_scopes),
+        ]);
+        if (account !== i.account_sha || grant !== i.grant_sha || scopes !== i.scopes_sha) return null;
+        const ws = await resolve(ctx.p);
+        if (!ws) return null;
+        const who = { ...ctx.p, sourceId: i.source_id };
+        const inherited: unknown = JSON.parse(i.class_json),
+          required: unknown = JSON.parse(i.required_classes);
+        if (!Array.isArray(required) || !Array.isArray(inherited)) return null;
+        // Formatter independently bounds and verifies allowed class shape and every raw byte.
+        const att: Awaited<ReturnType<TranscriptAuthority>> = {
+          ...who,
+          sourceRevision: i.source_revision,
+          bodySha256: i.body_sha,
+          titleSha256: i.title_sha,
+          settingsSha256: i.settings_sha,
+          settingsVersion: i.settings_version,
+          inheritedClasses: inherited,
+          db: ws,
+        };
+        const r = await renderFrozenHostedTranscript(
+          async () => att,
+          who,
+          {
+            sourceRevision: i.source_revision,
+            metadataRevision: i.metadata_revision,
+            messageSha256: i.render_digest,
+            requiredClasses: required,
+          },
+          work,
+        );
+        if (!r) return null;
+        const facts = Object.freeze({
+          ...who,
+          sourceRevision: i.source_revision,
+          driveVersion: i.drive_version,
+          folderId: i.folder_id,
+          googleTicket: i.ticket,
+          googleGrantEnc: i.grant_enc,
+          googleScopes: i.grant_scopes,
+        });
+        const fence = Object.freeze({
+          ticket: i.ticket,
+          accountId: i.account_id,
+          driveVersion: i.drive_version,
+          folderId: i.folder_id,
+          grantHash: grant,
+          scopesHash: scopes,
+          policyStamp: i.policy_stamp,
+        });
+        if (!(await c.currentSource(facts))) return null;
+        activeSource = { facts, fence };
+        return { ...r, google: fence };
       }
       async function reconcile(id: string) {
         const proven = await apply.prove(
@@ -512,7 +599,7 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
           const v = verified.last;
           if (!v) return held();
           // Even an uncertain Workspace write might have committed; completion is ONLY by independent read.
-          await receipt(v).commitAccepted(ctx.p.workspaceId, a.attemptId, result.reply);
+          await receipt(v, activeSource).commitAccepted(ctx.p.workspaceId, a.attemptId, result.reply);
           return reconcile(a.attemptId);
         },
       };
@@ -535,8 +622,8 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
    JOIN ai_preview_authority_heads h ON (h.owner_id,h.workspace_id,h.source_id,h.generation)=(v.owner_id,v.workspace_id,v.source_id,v.head_generation)
    WHERE (v.owner_id,v.workspace_id)=(?,?) AND h.valid_until_ms>${dbNow} AND NOT EXISTS(
     SELECT 1 FROM (${completedPlans}) d WHERE (d.source_id,d.source_revision,d.source_body_sha)=(v.source_id,v.source_revision,v.body_sha)
-   ) ORDER BY v.source_id LIMIT 200`;
-      const args = [p.ownerId, p.workspaceId, p.ownerId, p.workspaceId],
+   ) AND NOT EXISTS(SELECT 1 FROM (${outstandingHostedSources}) h WHERE h.source_id=v.source_id) ORDER BY v.source_id LIMIT 200`;
+      const args = [p.ownerId, p.workspaceId, p.ownerId, p.workspaceId, p.ownerId, p.workspaceId],
         heads = await db.all(headSql, args);
       const titles = await ws.all(
         `SELECT file_id,title,modified_time FROM transcripts WHERE status='pending_extraction' AND extracted_yaml IS NULL

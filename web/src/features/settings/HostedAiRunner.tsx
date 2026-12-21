@@ -1,5 +1,6 @@
 import { Stack, Text } from "@mantine/core";
 import { useHostedRunner } from "../ai/hosted/hooks/useHostedRunner";
+import { HostedTranscriptVerification } from "./HostedTranscriptVerification";
 
 export function HostedAiRunner({ owner }: { owner: string }) {
   const { status, ready } = useHostedRunner(owner);
@@ -34,6 +35,13 @@ export function HostedAiRunner({ owner }: { owner: string }) {
       <Text size="xs" c="dimmed">
         A connected repository or saved preset alone does not authorize an AI run.
       </Text>
+      {s.enrolled && s.transcript_verification === true && (
+        <HostedTranscriptVerification
+          owner={owner}
+          key={owner}
+          enabled={status.isSuccess && status.fetchStatus === "idle"}
+        />
+      )}
     </Stack>
   );
 }

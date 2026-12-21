@@ -29,6 +29,8 @@ import {
   parseTelegramCommand,
   safeTruncateHtml,
 } from "../src/telegram.ts";
+import { userBySession } from "../src/users.ts";
+import { moneyWorker } from "./money_fixture.ts";
 
 function workspace(): { db: Db; sql: DatabaseSync } {
   const sql = new DatabaseSync(":memory:");
@@ -100,7 +102,7 @@ test("inQuietHours handles overnight and daytime quiet windows", () => {
   assert.equal(inQuietHours("14:00", "22:30", "08:00"), false);
 });
 
-test("notification settings validate meeting offsets and HH:MM times", async () => {
+test("notification settings validate meeting offsets and HH:MM times", async (t) => {
   const clean = validate({
     notifications: { meeting_minutes_before: [1, 10, 5, 10], evening_time: "19:30" },
   });
@@ -110,10 +112,20 @@ test("notification settings validate meeting offsets and HH:MM times", async () 
   assert.throws(() => validate({ notifications: { evening_time: "25:00" } }));
   assert.throws(() => validate({ notifications: { meeting_minutes_before: [0] } }));
 
-  const { db } = workspace();
-  const updated = await updateNotificationSettings(db, { meeting_minutes_before: [15, 5, 1], midday_nudge: false });
+  const { db, sql } = workspace();
+  t.after(() => sql.close());
+  const { session } = await moneyWorker(t, db, sql);
+  const env = { CONTROL_DB_URL: "https://control.invalid", TURSO_GROUP_TOKEN: "fixture" } as Env;
+  const user = await userBySession(env, session);
+  assert.ok(user);
+  const updated = await updateNotificationSettings(env, user, db, {
+    meeting_minutes_before: [15, 5, 1],
+    midday_nudge: false,
+  });
   assert.deepEqual(updated.meeting_minutes_before, [15, 5, 1]);
   assert.equal(updated.midday_nudge, false);
+  assert.equal(sql.prepare("SELECT version FROM settings WHERE id=1").get()?.version, 1);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM ai_transcript_owner_heads").get()?.n, 0);
 });
 
 test("reminders support add, snooze, recurring completion, and delete", async () => {

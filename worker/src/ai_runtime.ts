@@ -2,11 +2,11 @@
 // the only authorities for dispatch, execution and acknowledgment are the verified Control adapters.
 import type { HostedRunnerStatus, HostedRunView, HostedTranscriptCatalog } from "../../shared/ai_hosted_run_api.ts";
 import type { HostedGrants } from "./ai_grant_store.ts";
-import { closeCancelledHostedApply } from "./ai_hosted_apply.ts";
+import { canRetireCancelledHostedSlot, retireCompletedHostedSlot } from "./ai_hosted_apply.ts";
 import { cancelHostedRun, dbNow, queueHostedRun } from "./ai_hosted_runs.ts";
 import type { JobApiPorts } from "./ai_job_api.ts";
 import type { ConsentStore, PreviewPrincipal } from "./ai_preview.ts";
-import { type Db, str } from "./db.ts";
+import { type Db, type Row, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 
 export const stage = "transcript_extraction" as const;
@@ -25,9 +25,9 @@ export const disabled = () => new HttpError(409, "hosted_unavailable", "Hosted A
 export const notFound = () => new HttpError(404, "not_found", "Not found.");
 export type HostedRecovery = {
   owner(ownerId: string): Promise<Owner | null>;
-  current(p: Owner): Promise<HostedRunView | null>;
-  byConsent(p: Owner, id: string): Promise<HostedRunView | null>;
-  read(p: Owner, run: string): Promise<HostedRunView | null>;
+  current(p: Owner, workspace?: Db): Promise<HostedRunView | null>;
+  byConsent(p: Owner, id: string, workspace?: Db): Promise<HostedRunView | null>;
+  read(p: Owner, run: string, workspace?: Db): Promise<HostedRunView | null>;
   cancel(p: Owner, workspace: Db, run: string): Promise<HostedRunView | null>;
   pendingStart(p: Owner, workspace: Db, consentId?: string): Promise<string | null>;
   clearPendingStart(
@@ -52,6 +52,7 @@ type RecoveryOperations = {
   fenceStart(p: Owner, consentId: string): Promise<{ fenced: true } | { fenced: false; run: string }>;
   read(p: Owner, run: string): Promise<HostedRunView | null>;
   cancel(p: Owner, run: string): Promise<boolean>;
+  retireCompleted?(p: Owner, ws: Db, run: string, observed?: Readonly<Row>): Promise<boolean>;
   // Durable Control decision only: terminal plus no possible outstanding protected Workspace
   // apply. If evidence is missing, do not clear the Workspace slot even after cancellation.
   canRetire(p: Owner, run: string, ws: Db): Promise<boolean>;
@@ -112,6 +113,7 @@ function controlRecoveryOperations(control: Db, canRetire: RecoveryOperations["c
       return r ? { id, stage, state: r.state as HostedRunView["state"] } : null;
     },
     cancel: (p, id) => cancelHostedRun(control, p, id),
+    retireCompleted: (p, ws, id, observed) => retireCompletedHostedSlot(control, p.ownerId, ws, id, observed),
     canRetire,
   };
 }
@@ -192,23 +194,30 @@ export function coordinateHostedRuns(ops: HostedRunOperations) {
       const old = await ops.lookup(p, consentId);
       if (old) return { run: await view(p, old), created: false };
       if (!(await ops.consentValid(p, consentId))) throw disabled();
-      // Reclaim only a durable complete/cancelled predecessor with no outstanding apply.
+      // Inline reclamation is limited to a previously proved complete predecessor.
       // Retrying a start never dispatches an older job or clears an unknown/null run.
       const prev = await ws.one(
-        "SELECT run_id,consent_id,nonce FROM ai_hosted_workspace_slot WHERE (owner_id,workspace_id)=(?,?)",
+        `SELECT s.owner_id,s.workspace_id,s.run_id,s.consent_id,s.nonce,s.mode,s.cancelled,s.dispatch_generation,s.claim_generation
+        FROM ai_hosted_workspace_slot s JOIN ai_hosted_workspace_enrollment e USING(singleton,owner_id,workspace_id)
+        WHERE (s.owner_id,s.workspace_id)=(?,?)`,
         tenant(p),
       );
-      if (
-        typeof prev?.run_id === "string" &&
-        typeof prev.consent_id === "string" &&
-        typeof prev.nonce === "string" &&
-        (await ops.lookup(p, prev.consent_id)) === prev.run_id
-      ) {
-        const v = await view(p, prev.run_id);
-        if ((v.state === "complete" || v.state === "cancelled") && (await ops.canRetire(p, prev.run_id, ws))) {
-          await ws.run(
-            "DELETE FROM ai_hosted_workspace_slot WHERE (owner_id,workspace_id,run_id,consent_id,nonce)=(?,?,?,?,?)",
-            [...tenant(p), prev.run_id, prev.consent_id, prev.nonce],
+      if (prev) {
+        // Repairing lost apply acknowledgments or cancelling a retained slot may take
+        // several independent reads/writes. Never combine either with a new dispatch.
+        // An explicit owner status/cancel can do that no-send recovery separately.
+        if (
+          typeof prev.run_id !== "string" ||
+          !(await ops.retireCompleted?.(p, ws, prev.run_id, prev).catch(() => false))
+        ) {
+          // A concurrent delivery of this same consent can own a provisional slot while
+          // Control still has no run. Leave its exact-consent recovery intact. A different
+          // slot alone cannot rule out a run that appeared after the initial lookup.
+          if (!uuid(prev.consent_id) || prev.consent_id === consentId || (await ops.lookup(p, consentId))) throw held();
+          throw new HttpError(
+            409,
+            "hosted_predecessor_held",
+            "Check or cancel the previous hosted run, then start again. No new run was started.",
           );
         }
       }
@@ -267,6 +276,12 @@ export function coordinateHostedRuns(ops: HostedRunOperations) {
 }
 function coordinateHostedRecovery(ops: RecoveryOperations): Omit<HostedRecovery, "owner"> {
   const view = runView(ops);
+  async function clean(p: Owner, workspace: Db | undefined, r: HostedRunView | null) {
+    // A lost DELETE acknowledgment must not replace an independently proven complete status.
+    // Retrying reads/Sync only can safely check any exact slot still present.
+    if (r?.state === "complete" && workspace) await ops.retireCompleted?.(p, workspace, r.id).catch(() => false);
+    return r;
+  }
   return {
     async pendingStart(p, ws, consentId) {
       const r = await ws.one(
@@ -298,14 +313,16 @@ function coordinateHostedRecovery(ops: RecoveryOperations): Omit<HostedRecovery,
       if (removed?.nonce !== nonce) throw held();
       return { cleared: true, run: null };
     },
-    read: ops.read,
-    async byConsent(p: Owner, id: string) {
-      const run = await ops.lookup(p, id);
-      return run ? view(p, run) : null;
+    async read(p, id, workspace) {
+      return clean(p, workspace, await ops.read(p, id));
     },
-    async current(p: Owner) {
+    async byConsent(p: Owner, id: string, workspace?: Db) {
+      const run = await ops.lookup(p, id);
+      return run ? clean(p, workspace, await view(p, run)) : null;
+    },
+    async current(p: Owner, workspace?: Db) {
       const run = await ops.currentId(p);
-      return run ? view(p, run) : null;
+      return run ? clean(p, workspace, await view(p, run)) : null;
     },
     async cancel(p: Owner, ws: Db, id: string) {
       if (!(await ops.cancel(p, id))) return null;
@@ -337,9 +354,12 @@ function coordinateHostedRecovery(ops: RecoveryOperations): Omit<HostedRecovery,
 // Never construct keys, runners, dispatchers or source readers for recovery-only work.
 export function controlHostedRecovery(control: Db): HostedRecovery {
   const ops = controlRecoveryOperations(control, async (p, id, ws) => {
-    // Still owner-only/no-send. Closing the exact cancelled Workspace writer fence does not
-    // attest the outcome or release an uncertain work/source hold.
-    await closeCancelledHostedApply(control, p, ws, id);
+    // A successfully fenced terminal slot can be retired without touching uncertainty.
+    if (await control.one("SELECT 1 FROM sqlite_schema WHERE name='ai_hosted_apply_permits' AND type='table'")) {
+      if (await canRetireCancelledHostedSlot(control, p, ws, id)) return true;
+      // With an installed covenant, never guess around a failed writer barrier, even with no attempts.
+      return false;
+    }
     // No observed attempts is sufficient only once the Control intent is terminal. An
     // attempted run may still need its protected receipt/apply interlock; never guess.
     const row = await control.one(

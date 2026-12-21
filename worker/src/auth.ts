@@ -1,4 +1,5 @@
 // /auth/*: Google sign-in and the Google source connection, then sessions.
+import { type SourcePublication, sourcePublication } from "./ai_source_publication.ts";
 import { open, pkceChallenge, seal, secret } from "./crypto.ts";
 import { DbError } from "./db.ts";
 import { authUrl, connection, exchange, type Identity, SIGNIN_SCOPES, saveConnection } from "./google.ts";
@@ -88,7 +89,12 @@ async function switchPage(
   );
 }
 
-export async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
+export async function handleAuth(
+  req: Request,
+  env: Env,
+  url: URL,
+  publication: SourcePublication = sourcePublication(env),
+): Promise<Response> {
   const jar = cookies(req);
   if (url.pathname === "/auth/google/start" && req.method === "GET") {
     const mode = url.searchParams.get("mode") === "connect" ? "connect" : "signin";
@@ -148,7 +154,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
     if (flow.state !== url.searchParams.get("state") || Date.now() - flow.at > 600_000)
       return page("Sign-in expired", "Start the sign-in again from the website.");
     const code = url.searchParams.get("code") ?? "";
-    const { who, refresh, scopes } = await exchange(env, req, code, flow.verifier);
+    const { who, refresh, scopes, access } = await exchange(env, req, code, flow.verifier);
     if (!who.verified) return page("Email not verified", "Google says this account's email is not verified.", 403);
 
     if (flow.mode === "connect") {
@@ -177,7 +183,7 @@ export async function handleAuth(req: Request, env: Env, url: URL): Promise<Resp
             : page("Sign-in expired", "Start the sign-in again from the website.");
       }
       try {
-        await saveConnection(env, ws, user, refresh, scopes, who.email, switching, current);
+        await saveConnection(env, ws, user, refresh, scopes, who.email, switching, current, access, publication);
       } catch (err) {
         if (!(err instanceof DbError && err.guard)) throw err;
         const latest = await connection(ws);

@@ -3,6 +3,7 @@ import { agendaNotes } from "./agenda_notes.ts";
 import { HOSTED_JOB, handleHostedJob, handleHostedOwner, hostedOwnerPath } from "./ai_run_api.ts";
 import { controlHostedRecovery, type HostedRuntime } from "./ai_runtime.ts";
 import { handleAiSettings } from "./ai_settings_api.ts";
+import { type SourcePublication, sourcePublication } from "./ai_source_publication.ts";
 import { SESSION_COOKIE } from "./auth.ts";
 import { getContext, searchMeetings } from "./context.ts";
 import { num, str } from "./db.ts";
@@ -98,6 +99,7 @@ export async function handleApi(
   url: URL,
   ctx?: ExecutionContext,
   hosted: HostedRuntime | null = null,
+  publication: SourcePublication = sourcePublication(env),
 ): Promise<Response> {
   const path = url.pathname;
   const method = req.method;
@@ -115,8 +117,13 @@ export async function handleApi(
   }
 
   const user = await sessionUser(req, env);
-  if (hostedOwnerPath(path))
-    return handleHostedOwner(req, user, workspace(env, user), runtime, controlHostedRecovery(control(env)));
+  if (path === "/api/ai/transcripts/verify") return publication.verify(req, user, workspace(env, user));
+  if (hostedOwnerPath(path)) {
+    const ws = workspace(env, user);
+    return handleHostedOwner(req, user, ws, runtime, controlHostedRecovery(control(env)), () =>
+      publication.canVerify(ws, user),
+    );
+  }
   if (path.startsWith("/api/ai/")) return handleAiSettings(req, env, user.id, path);
   const ws = workspace(env, user);
 
@@ -287,23 +294,26 @@ export async function handleApi(
     }
     const version = typeof b.version === "number" ? b.version : -1;
     const at = now();
-    const res = await ws
-      .all(
-        `INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)
+    const saved = await publication.save(ws, user, clean, async (normalized) => {
+      const res = await ws
+        .all(
+          `INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?)
        ON CONFLICT(id) DO UPDATE SET version = version + 1, data_json = excluded.data_json, updated_at = excluded.updated_at
        WHERE settings.version = ?
        RETURNING version, money_unit`,
-        [JSON.stringify(clean), at, version],
-      )
-      .catch(currencyError);
-    if (!res.length) {
-      const s = await loadSettings(ws);
-      throw new HttpError(409, "conflict", "Settings changed in another tab. Here are the saved values.", {
-        settings: s.settings,
-        version: s.version,
-      });
-    }
-    return json({ settings: clean, version: num(res[0]?.version), updated_at: at });
+          [normalized, at, version],
+        )
+        .catch(currencyError);
+      if (!res.length) {
+        const s = await loadSettings(ws);
+        throw new HttpError(409, "conflict", "Settings changed in another tab. Here are the saved values.", {
+          settings: s.settings,
+          version: s.version,
+        });
+      }
+      return num(res[0]?.version);
+    });
+    return json({ settings: clean, version: saved, updated_at: at });
   }
 
   if (path === "/api/options" && method === "GET") {

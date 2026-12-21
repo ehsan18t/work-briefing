@@ -66,13 +66,29 @@ export async function migrate(db: Db, kind: "control" | "workspace"): Promise<st
   return applied;
 }
 
-async function platform(env: Env, method: string, path: string, body?: unknown): Promise<Record<string, unknown>> {
-  const res = await fetch(`https://api.turso.tech/v1/organizations/${env.TURSO_ORG}${path}`, {
+async function platform(
+  env: Env,
+  method: string,
+  path: string,
+  body?: unknown,
+  completedRotation = false,
+): Promise<Record<string, unknown>> {
+  const url = `https://api.turso.tech/v1/organizations/${env.TURSO_ORG}${path}`;
+  const res = await fetch(url, {
+    ...(completedRotation ? { redirect: "error" as const } : {}),
     method,
     headers: { Authorization: `Bearer ${env.TURSO_PLATFORM_TOKEN}`, "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  if (!res.ok) throw new HttpError(502, "turso", `Turso returned ${res.status}.`);
+  if (
+    !res.ok ||
+    (completedRotation &&
+      ((res.status !== 200 && res.status !== 204) ||
+        res.redirected ||
+        (!!res.url && res.url !== url) ||
+        res.headers.has("Location")))
+  )
+    throw new HttpError(502, "turso", `Turso returned ${res.status}.`);
   // Some calls, such as rotate, answer with an empty body.
   const text = await res.text();
   return (text ? JSON.parse(text) : {}) as Record<string, unknown>;
@@ -92,7 +108,43 @@ export async function mintDatabaseToken(
   revokeOthers = false,
 ): Promise<{ token: string; expires: string }> {
   const db = encodeURIComponent(user.db_name);
-  if (revokeOthers) await platform(env, "POST", `/databases/${db}/auth/rotate`);
+  if (revokeOthers) {
+    const c = control(env);
+    const blocked = () =>
+      new HttpError(
+        409,
+        "database_revoke_blocked",
+        "Revoke all is blocked while database credentials protect hosted transcript recovery or a previous rotation is unresolved. Use New token without revoking, or ask the deployment operator to reconcile first.",
+      );
+    // Claim in the same Control write domain as staged installation evidence, before any
+    // request to Turso. No migration/unique claim means no destructive platform request.
+    if (!(await c.one("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='ai_hosted_policy_rotation_fence'")))
+      throw blocked();
+    const nonce = crypto.randomUUID();
+    const claim = await c.one(
+      `INSERT INTO ai_hosted_database_rotation(owner_id,generation,nonce,pending)
+       SELECT u.id,1,?,1 FROM users u WHERE (u.id,u.db_name,u.db_url)=(?,?,?)
+       AND NOT EXISTS(SELECT 1 FROM users z WHERE z.id<>u.id AND lower(z.db_name)=lower(u.db_name))
+       AND NOT EXISTS(SELECT 1 FROM ai_hosted_installation_policy e JOIN users x ON x.id=e.owner_id
+         WHERE e.owner_id=u.id OR lower(x.db_name)=lower(u.db_name))
+       ON CONFLICT(owner_id) DO UPDATE SET generation=generation+1,nonce=excluded.nonce,pending=1
+       WHERE pending=0 RETURNING owner_id,nonce`,
+      [nonce, user.id, user.db_name, user.db_url],
+    );
+    if (claim?.owner_id !== user.id || claim.nonce !== nonce) throw blocked();
+    // A lost/rejected ACK may mean the token was revoked. Do not remove the rotation
+    // fence, repeat the external operation or give hosted installation a false success.
+    try {
+      await platform(env, "POST", `/databases/${db}/auth/rotate`, undefined, true);
+      const done = await c.one(
+        "UPDATE ai_hosted_database_rotation SET pending=0 WHERE (owner_id,nonce,pending)=(?,?,1) RETURNING owner_id",
+        [user.id, nonce],
+      );
+      if (done?.owner_id !== user.id) throw blocked();
+    } catch {
+      throw blocked();
+    }
+  }
   const out = await platform(
     env,
     "POST",

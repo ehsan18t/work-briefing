@@ -317,3 +317,30 @@ export async function renderHostedTranscript(
     return null;
   }
 }
+
+// One independent reread of exact committed bytes. The requested references are used only
+// for equality, not to construct a manifest/source. Frozen proof comes from consumed intent.
+export async function renderFrozenHostedTranscript(
+  authority: TranscriptAuthority,
+  id: Who,
+  expected: {
+    sourceRevision: string;
+    metadataRevision: string;
+    messageSha256: string;
+    requiredClasses: readonly unknown[];
+  },
+  requested: unknown,
+) {
+  const r = await resolve(authority, id);
+  if (
+    !r ||
+    r.manifest.work.primary.source_revision !== expected.sourceRevision ||
+    r.manifest.metadataRevision !== expected.metadataRevision ||
+    r.manifest.messageSha256 !== expected.messageSha256 ||
+    r.manifest.requiredClasses.length !== expected.requiredClasses.length ||
+    !r.manifest.requiredClasses.every((c) => expected.requiredClasses.includes(c)) ||
+    !sameWork(requested, r.manifest.work)
+  )
+    return null;
+  return r;
+}

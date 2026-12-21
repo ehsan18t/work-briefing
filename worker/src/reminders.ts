@@ -1,11 +1,12 @@
 // Timed reminders (R-001, R-002, ...) and notification settings mutations.
 
 import { REPEAT_RULES, type ReminderView, type RepeatRule, type Settings } from "../../shared/types.ts";
+import { sourcePublication } from "./ai_source_publication.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { HttpError } from "./http.ts";
 import { SettingsError, validate } from "./settings.ts";
 import { loadSettings } from "./tasks.ts";
-import { now } from "./users.ts";
+import { now, type User } from "./users.ts";
 
 const VALID_REPEATS = new Set<string>(REPEAT_RULES);
 const LOCAL_DT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/;
@@ -444,6 +445,8 @@ export async function deleteReminder(ws: Db, id: string): Promise<void> {
 
 /** Updates only the notifications block of settings and saves with validation and optimistic concurrency. */
 export async function updateNotificationSettings(
+  env: Env,
+  user: User,
   ws: Db,
   patch: Record<string, unknown>,
 ): Promise<Settings["notifications"]> {
@@ -470,6 +473,8 @@ export async function updateNotificationSettings(
   }
   const at = now();
   const payload = JSON.stringify(merged);
+  // A partial patch merged with Workspace bytes is never owner publication.
+  await sourcePublication(env).invalidateSettings(ws, user);
   try {
     if (loaded.version === 0) {
       await ws.tx(

@@ -112,7 +112,7 @@ function freshness(headers: Headers, start: number) {
   return lifetime > age ? { reuse, expiresAt: start + lifetime - age } : null;
 }
 
-export function hostedGithubGrantVerifier(trust: Trust, options: Options = {}) {
+export function fixedGithubKeySnapshot(options: Options = {}): GithubJobTrust["keySnapshot"] {
   const fetcher = options.fetcher ?? fetch;
   const clock = options.clock ?? Date.now;
   let cache: GithubKeySnapshot | null = null;
@@ -146,30 +146,27 @@ export function hostedGithubGrantVerifier(trust: Trust, options: Options = {}) {
     return snapshot;
   }
 
-  return githubGrantVerifier(
-    {
-      policy: trust.policy,
-      attestedRelease: (id) => trust.attestedRelease(id),
-      keySnapshot() {
-        const now = clock();
-        if (!stamp(now)) return null;
-        if (cache && now >= cache.validFrom && now < cache.expiresAt) return cache;
-        cache = null; // No stale key fallback, even when the issuer is down.
-        if (failedAt && now >= failedAt && now - failedAt < BACKOFF_MS) return null;
-        if (refreshing >= 4) return null;
-        refreshing++;
-        const ticket = ++generation;
-        return load(now, ticket)
-          .catch(() => null)
-          .then((keys) => {
-            if (ticket >= published) failedAt = keys ? 0 : clock();
-            return keys;
-          })
-          .finally(() => {
-            refreshing--;
-          });
-      },
-    },
-    clock,
-  );
+  return () => {
+    const now = clock();
+    if (!stamp(now)) return null;
+    if (cache && now >= cache.validFrom && now < cache.expiresAt) return cache;
+    cache = null; // No stale key fallback, even when the issuer is down.
+    if (failedAt && now >= failedAt && now - failedAt < BACKOFF_MS) return null;
+    if (refreshing >= 4) return null;
+    refreshing++;
+    const ticket = ++generation;
+    return load(now, ticket)
+      .catch(() => null)
+      .then((keys) => {
+        if (ticket >= published) failedAt = keys ? 0 : clock();
+        return keys;
+      })
+      .finally(() => {
+        refreshing--;
+      });
+  };
+}
+
+export function hostedGithubGrantVerifier(trust: Trust, options: Options = {}) {
+  return githubGrantVerifier({ ...trust, keySnapshot: fixedGithubKeySnapshot(options) }, options.clock ?? Date.now);
 }

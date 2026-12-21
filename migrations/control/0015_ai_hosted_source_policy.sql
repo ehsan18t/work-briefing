@@ -1,0 +1,38 @@
+-- Worker-only, empty by default. No discovery, Workspace backfill or provider entitlement.
+-- An approved OAuth callback rotates the ticket BEFORE touching the Workspace. Only the
+-- winning callback may bind the protected ciphertext digest and Google's stable Drive ID.
+CREATE TABLE ai_hosted_google_bindings (
+ workspace_id TEXT PRIMARY KEY REFERENCES ai_runtime_workspaces(workspace_id), owner_id TEXT NOT NULL REFERENCES users(id),
+ ticket TEXT NOT NULL, account_id TEXT, grant_sha TEXT, scopes_sha TEXT, google_generation INTEGER,
+ grant_enc TEXT, grant_scopes TEXT,
+ install_generation INTEGER, auth_generation INTEGER,
+ CHECK((account_id IS NULL AND grant_sha IS NULL AND scopes_sha IS NULL AND google_generation IS NULL AND install_generation IS NULL AND auth_generation IS NULL AND grant_enc IS NULL AND grant_scopes IS NULL)
+ OR (account_id IS NOT NULL AND length(account_id)>0 AND length(grant_sha)=64 AND grant_sha IS NOT NULL AND length(scopes_sha)=64 AND scopes_sha IS NOT NULL
+ AND grant_enc IS NOT NULL AND length(grant_enc) BETWEEN 1 AND 16384 AND grant_scopes IS NOT NULL AND length(grant_scopes) BETWEEN 1 AND 8192
+ AND google_generation IS NOT NULL AND google_generation>0 AND install_generation IS NOT NULL AND install_generation>0 AND auth_generation IS NOT NULL AND auth_generation>0))
+);
+-- Each operator-supplied row is an independent per-revision attestation, not an owner UI
+-- or runner claim. It covers account, folder/project, exact settings/content/classification
+-- and provider-independent use terms; it grants no provider, budget, pricing or job access.
+CREATE TABLE ai_hosted_source_policy (
+ workspace_id TEXT NOT NULL REFERENCES ai_runtime_workspaces(workspace_id), owner_id TEXT NOT NULL REFERENCES users(id), source_id TEXT NOT NULL,
+ install_generation INTEGER NOT NULL CHECK(install_generation>0), auth_generation INTEGER NOT NULL CHECK(auth_generation>0),
+ account_sha TEXT NOT NULL CHECK(length(account_sha)=64), folder_id TEXT NOT NULL, project_name TEXT NOT NULL CHECK(length(project_name) BETWEEN 1 AND 80),
+ settings_sha TEXT NOT NULL CHECK(length(settings_sha)=64), title_sha TEXT NOT NULL CHECK(length(title_sha)=64), body_sha TEXT NOT NULL CHECK(length(body_sha)=64),
+ drive_version TEXT NOT NULL, source_revision TEXT NOT NULL, classes_json TEXT NOT NULL CHECK(json_valid(classes_json)), stamp TEXT NOT NULL CHECK(length(stamp) BETWEEN 1 AND 256),
+ valid_until_ms INTEGER NOT NULL CHECK(valid_until_ms>0), PRIMARY KEY(workspace_id,owner_id,source_id)
+);
+CREATE TRIGGER ai_hosted_google_bindings_fixed_key BEFORE UPDATE OF workspace_id,owner_id ON ai_hosted_google_bindings BEGIN SELECT RAISE(ABORT,'source policy key immutable'); END;
+CREATE TRIGGER ai_hosted_google_bindings_insert_expire AFTER INSERT ON ai_hosted_google_bindings BEGIN UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=NEW.workspace_id AND owner_id=NEW.owner_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=NEW.workspace_id AND owner_id=NEW.owner_id; END;
+CREATE TRIGGER ai_hosted_google_bindings_update_expire AFTER UPDATE ON ai_hosted_google_bindings BEGIN UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=OLD.workspace_id AND owner_id=OLD.owner_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id AND owner_id=OLD.owner_id; END;
+CREATE TRIGGER ai_hosted_google_bindings_delete_expire AFTER DELETE ON ai_hosted_google_bindings BEGIN UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=OLD.workspace_id AND owner_id=OLD.owner_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id AND owner_id=OLD.owner_id; END;
+CREATE TRIGGER ai_hosted_source_policy_fixed_key BEFORE UPDATE OF workspace_id,owner_id,source_id ON ai_hosted_source_policy BEGIN SELECT RAISE(ABORT,'source policy key immutable'); END;
+CREATE TRIGGER ai_hosted_source_policy_insert_expire AFTER INSERT ON ai_hosted_source_policy BEGIN UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=NEW.workspace_id AND owner_id=NEW.owner_id AND source_id=NEW.source_id; END;
+CREATE TRIGGER ai_hosted_source_policy_update_expire AFTER UPDATE ON ai_hosted_source_policy BEGIN UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id AND owner_id=OLD.owner_id AND source_id=OLD.source_id; END;
+CREATE TRIGGER ai_hosted_source_policy_delete_expire AFTER DELETE ON ai_hosted_source_policy BEGIN UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id AND owner_id=OLD.owner_id AND source_id=OLD.source_id; END;
+CREATE TRIGGER ai_source_ai_hosted_installations_update AFTER UPDATE ON ai_hosted_installations BEGIN DELETE FROM ai_hosted_google_bindings WHERE workspace_id=OLD.workspace_id; UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=OLD.workspace_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id; END;
+CREATE TRIGGER ai_source_ai_hosted_installations_delete AFTER DELETE ON ai_hosted_installations BEGIN DELETE FROM ai_hosted_google_bindings WHERE workspace_id=OLD.workspace_id; UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=OLD.workspace_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id; END;
+CREATE TRIGGER ai_source_ai_runtime_workspaces_update AFTER UPDATE ON ai_runtime_workspaces BEGIN DELETE FROM ai_hosted_google_bindings WHERE workspace_id=OLD.workspace_id; UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=OLD.workspace_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id; END;
+CREATE TRIGGER ai_source_ai_runtime_workspaces_delete AFTER DELETE ON ai_runtime_workspaces BEGIN DELETE FROM ai_hosted_google_bindings WHERE workspace_id=OLD.workspace_id; UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=OLD.workspace_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=OLD.workspace_id; END;
+CREATE TRIGGER ai_source_ai_hosted_installations_insert AFTER INSERT ON ai_hosted_installations BEGIN DELETE FROM ai_hosted_google_bindings WHERE workspace_id=NEW.workspace_id; UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=NEW.workspace_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=NEW.workspace_id; END;
+CREATE TRIGGER ai_source_ai_runtime_workspaces_insert AFTER INSERT ON ai_runtime_workspaces BEGIN DELETE FROM ai_hosted_google_bindings WHERE workspace_id=NEW.workspace_id; UPDATE ai_transcript_owner_heads SET epoch=epoch+1,settings_version=NULL,settings_sha=NULL,account_sha=NULL WHERE workspace_id=NEW.workspace_id; UPDATE ai_preview_authority_heads SET generation=generation+1,valid_until_ms=1 WHERE workspace_id=NEW.workspace_id; END;

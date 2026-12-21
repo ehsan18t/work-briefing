@@ -49,6 +49,7 @@ import type {
   TelegramConnection,
 } from "../../shared/types";
 import { assertCatalog, assertPreview, assertRun, assertStatus, hostedId } from "./features/ai/hosted/guards.ts";
+import { isTranscriptSourceId } from "./features/ai/hosted/transcriptSource.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -134,6 +135,23 @@ export const api = {
   hostedCatalog: async (owner: string) => {
     sameOwner(owner);
     return assertCatalog(await call<HostedTranscriptCatalog>("GET", "/api/ai/transcripts", undefined, "error"));
+  },
+  hostedVerifyTranscript: async (owner: string, sourceId: string) => {
+    sameOwner(owner);
+    if (!isTranscriptSourceId(sourceId)) throw new Error("Invalid transcript source ID.");
+    const receipt = await call<{ status: "verified" | "not_verifiable" }>(
+      "POST",
+      "/api/ai/transcripts/verify",
+      { source_id: sourceId },
+      "error",
+    );
+    if (
+      !receipt ||
+      Object.keys(receipt).length !== 1 ||
+      (receipt.status !== "verified" && receipt.status !== "not_verifiable")
+    )
+      throw new Error("Unknown transcript verification receipt.");
+    return receipt.status;
   },
   hostedPreview: async (owner: string, source: string, preset: string) => {
     sameOwner(owner);
