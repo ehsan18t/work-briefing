@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
-import { type RuntimeProjection, type RuntimeUnitKey, reserveRuntimeHold } from "../src/ai_control_store.ts";
+import {
+  acknowledgeRuntimeReceipt,
+  type RuntimeOutcome,
+  recordRuntimeOutcome,
+  reserveLocalRuntimeHold,
+} from "../src/ai_attempt_settlement.ts";
+import {
+  type RuntimeAttemptFence,
+  type RuntimeProjection,
+  type RuntimeUnitKey,
+  reserveRuntimeHold,
+} from "../src/ai_control_store.ts";
 import type { Db } from "../src/db.ts";
 import { migrations } from "../src/migrations.gen.ts";
 import { workspace } from "./money_fixture.ts";
@@ -268,4 +280,194 @@ test("later statement failure rolls back attempt, holds and counters; dispatch i
   for (const tbl of ["ai_runtime_attempts", "ai_runtime_work_holds", "ai_runtime_source_holds"])
     assert.equal(count(tbl), 0);
   assert.equal(sql.prepare("SELECT used_attempts FROM ai_runtime_grants").get()?.used_attempts, 0);
+});
+
+test("only the fresh unsent holder can refund once, even on duplicate cancellation", async (t) => {
+  const { db, sql, count, grant, addUnit } = fixture(t);
+  const h = await reserveLocalRuntimeHold(db, unit, permitFixture);
+  assert.equal(h.state, "held");
+  if (h.state !== "held") return;
+  const denied = await reserveLocalRuntimeHold(db, unit, permitFixture);
+  assert.equal(denied.state, "denied");
+  assert.deepEqual(await Promise.all([h.abandonBeforeInvocation(), h.abandonBeforeInvocation()]), ["next", "next"]);
+  assert.equal(h.markInvoked(), null);
+  assert.equal(count("ai_runtime_source_holds"), 0);
+  assert.equal(sql.prepare("SELECT used_attempts+reserved_tokens n FROM ai_runtime_grants").get()?.n, 0);
+  assert.equal(
+    (await reserveLocalRuntimeHold(db, unit, permitFixture)).state,
+    "denied",
+    "cannot reuse consumed route position",
+  );
+  grant("g2");
+  const h2 = await reserveLocalRuntimeHold(db, addUnit("u", "g2"), () => ({ expiresAt: future }));
+  assert.equal(h2.state, "held");
+  if (h2.state !== "held") return;
+  const f = h2.markInvoked();
+  assert.ok(f);
+  assert.equal(h2.markInvoked(), null);
+  assert.equal(await h2.abandonBeforeInvocation(), "conflict");
+  assert.equal(await recordRuntimeOutcome(db, f, { kind: "not_sent" } as unknown as RuntimeOutcome), "held");
+  assert.equal(count("ai_runtime_source_holds"), 1);
+  assert.equal(
+    sql.prepare("SELECT status FROM ai_runtime_attempts WHERE attempt_id=?").get(f.attemptId)?.status,
+    "uncertain",
+  );
+});
+test("conflicting concurrent terminal outcomes: one immutable settlement; uncertainty and blocked never release", async (t) => {
+  for (const kind of ["blocked", "uncertain"] as const)
+    await t.test(kind, async (st) => {
+      const { db, count } = fixture(st);
+      const r = await reserveRuntimeHold(db, unit, permitFixture);
+      assert.equal(r.state, "held");
+      if (r.state !== "held") return;
+      const bad = { ...r.fence, manifestId: "different" };
+      assert.equal(await recordRuntimeOutcome(db, bad, { kind }), "conflict");
+      const outcomes = await Promise.all([
+        recordRuntimeOutcome(db, r.fence, { kind }),
+        recordRuntimeOutcome(db, r.fence, { kind: "quota", billing: "not_charged" }),
+      ]);
+      assert.deepEqual(outcomes, ["held", "conflict"]);
+      assert.equal(await recordRuntimeOutcome(db, r.fence, { kind }), "held");
+      assert.equal(count("ai_runtime_work_holds"), 1);
+      assert.equal(count("ai_runtime_route_blocks"), 0);
+    });
+});
+test("rejected attempts retain usage and use frozen identity even after revocation/rotation", async (t) => {
+  for (const example of [
+    { kind: "quota", billing: "not_charged", retryAfterMs: 5000 },
+    { kind: "invalid_key", billing: "not_charged" },
+    { kind: "unavailable", billing: "not_charged" },
+    { kind: "safe_failure", billing: "possibly_charged" },
+    { kind: "quota", billing: "charged" },
+    { kind: "quota", billing: "possibly_charged", retryAfterMs: NaN },
+    { kind: "safe_failure", billing: undefined },
+  ] as const)
+    await t.test(JSON.stringify(example), async (st) => {
+      const { db, sql, count } = fixture(st);
+      sql.exec("UPDATE ai_connections SET provider='gemini'");
+      const r = await reserveRuntimeHold(db, unit, permitFixture);
+      assert.equal(r.state, "held");
+      if (r.state !== "held") return;
+      sql.exec(
+        "UPDATE ai_runtime_approvals SET active=0,billing='paid'; UPDATE ai_connections SET provider='deepseek',credential_revision=2; UPDATE ai_runtime_grants SET revoked=1",
+      );
+      const released = example.billing === "not_charged";
+      const outcome = example as RuntimeOutcome;
+      assert.equal(await recordRuntimeOutcome(db, r.fence, outcome), released ? "next" : "held");
+      assert.equal(await recordRuntimeOutcome(db, r.fence, outcome), released ? "next" : "held");
+      assert.equal(count("ai_runtime_work_holds"), released ? 0 : 1);
+      assert.equal(sql.prepare("SELECT reserved_tokens FROM ai_runtime_grants").get()?.reserved_tokens, 10);
+      assert.equal(sql.prepare("SELECT used_attempts FROM ai_runtime_grants").get()?.used_attempts, 1);
+      if (example.kind === "quota") {
+        const until = Number(sql.prepare("SELECT quota_until_ms n FROM ai_runtime_route_blocks").get()?.n);
+        if (!("retryAfterMs" in example) || !Number.isFinite(example.retryAfterMs))
+          assert.equal(until, Number.MAX_SAFE_INTEGER);
+        else assert.ok(until > Date.now());
+      }
+      if (example.kind === "unavailable")
+        assert.ok(
+          Number(sql.prepare("SELECT cooldown_until_ms n FROM ai_runtime_route_blocks").get()?.n) > Date.now() + 890000,
+        );
+      if (example.kind === "invalid_key")
+        assert.equal(sql.prepare("SELECT credential_revision n FROM ai_runtime_invalid_credentials").get()?.n, 1);
+      assert.equal((await reserveRuntimeHold(db, unit, permitFixture)).state, "denied");
+    });
+});
+test("accepted stays held until an independently matching receipt is confirmed; completion is idempotent and survives new grants", async (t) => {
+  const { db, sql, addSource, grant, addUnit, count } = fixture(t);
+  addSource("u", "s2", 1);
+  const r = await reserveRuntimeHold(db, unit, permitFixture);
+  assert.equal(r.state, "held");
+  if (r.state !== "held") return;
+  // Use a separate database and fixture-owned facts. Only the Worker-generated attempt ID
+  // is carried into this independently written application receipt.
+  const receipts = new DatabaseSync(":memory:");
+  t.after(() => receipts.close());
+  receipts.exec(`CREATE TABLE applied(
+    workspaceId TEXT NOT NULL, attemptId TEXT NOT NULL, ownerId TEXT NOT NULL, runId TEXT NOT NULL,
+    stage TEXT NOT NULL, unitId TEXT NOT NULL, manifestId TEXT NOT NULL,
+    dispatchGeneration INTEGER NOT NULL, claimGeneration INTEGER NOT NULL,
+    PRIMARY KEY(workspaceId,attemptId))`);
+  const insert = receipts.prepare(`INSERT INTO applied VALUES
+    ('w',?,'alice','g','transcript_extraction','u','m',7,2)`);
+  const readApplied = async (workspaceId: string, attemptId: string) =>
+    (receipts.prepare("SELECT * FROM applied WHERE workspaceId=? AND attemptId=?").get(workspaceId, attemptId) as
+      | RuntimeAttemptFence
+      | undefined) ?? null;
+  insert.run(r.attemptId);
+  assert.equal(await acknowledgeRuntimeReceipt(db, r.fence, readApplied), "held", "reservation is not a result");
+  assert.equal(await recordRuntimeOutcome(db, r.fence, { kind: "accepted" }), "accepted");
+  receipts.exec("DELETE FROM applied");
+  assert.equal(await acknowledgeRuntimeReceipt(db, r.fence, readApplied), "held");
+  insert.run(r.attemptId);
+  await assert.rejects(
+    acknowledgeRuntimeReceipt(db, r.fence, async () => {
+      throw Error("receipt unavailable");
+    }),
+    /unavailable/,
+  );
+  for (const [k, v] of Object.entries(r.fence)) {
+    const receipt = { ...r.fence, [k]: typeof v === "number" ? v + 1 : `${v}-wrong` };
+    assert.equal(await acknowledgeRuntimeReceipt(db, r.fence, async () => receipt), "held", k);
+  }
+  receipts.exec("UPDATE applied SET claimGeneration=3");
+  assert.equal(await acknowledgeRuntimeReceipt(db, r.fence, readApplied), "held", "different recorded claim");
+  receipts.exec("UPDATE applied SET claimGeneration=2");
+  assert.equal(count("ai_runtime_source_holds"), 2);
+  // Changed planner rows are neither evidence of settlement nor the original primary set.
+  sql.exec("DELETE FROM ai_runtime_unit_sources WHERE source_id='s2'");
+  assert.deepEqual(await Promise.all([1, 2].map(() => acknowledgeRuntimeReceipt(db, r.fence, readApplied))), [
+    "complete",
+    "complete",
+  ]);
+  assert.equal(count("ai_runtime_source_holds"), 0);
+  receipts.exec("DELETE FROM applied");
+  assert.equal(
+    await acknowledgeRuntimeReceipt(db, r.fence, readApplied),
+    "held",
+    "a missing receipt cannot replay completion",
+  );
+  assert.equal(await recordRuntimeOutcome(db, r.fence, { kind: "accepted" }), "accepted");
+  grant("g2");
+  const u2 = addUnit("u", "g2");
+  assert.equal((await reserveRuntimeHold(db, u2, () => ({ expiresAt: future }))).state, "denied");
+});
+test("partial hold, missing older snapshot, rolled back settlement and lost success response fail closed", async (t) => {
+  const { db, sql, addSource, addUnit, count } = fixture(t);
+  addSource("u", "s2", 1);
+  const r = await reserveRuntimeHold(db, unit, permitFixture);
+  assert.equal(r.state, "held");
+  if (r.state !== "held") return;
+  const f = r.fence;
+  const rejected = { kind: "invalid_key", billing: "not_charged" } as const;
+  sql.exec("DELETE FROM ai_runtime_source_holds WHERE source_id='s2'");
+  assert.equal(await recordRuntimeOutcome(db, f, rejected), "conflict");
+  assert.equal(count("ai_runtime_invalid_credentials"), 0);
+  sql.prepare("INSERT INTO ai_runtime_source_holds VALUES('w','row','s2','v1',?)").run(f.attemptId);
+  sql.exec(
+    "CREATE TRIGGER fixture_fault BEFORE DELETE ON ai_runtime_work_holds BEGIN SELECT RAISE(ABORT,'fixture fault'); END;",
+  );
+  await assert.rejects(recordRuntimeOutcome(db, f, rejected), /fixture fault/);
+  assert.equal(count("ai_runtime_invalid_credentials"), 0);
+  assert.equal(count("ai_runtime_source_holds"), 2);
+  assert.equal(sql.prepare("SELECT status FROM ai_runtime_attempts").get()?.status, "reserved");
+  sql.exec("DROP TRIGGER fixture_fault");
+  const lost: Pick<Db, "tx"> = {
+    tx: async (...p) => {
+      const result = await db.tx(...p);
+      if (p[2] !== "read") throw Error("lost reply");
+      return result;
+    },
+  };
+  await assert.rejects(recordRuntimeOutcome(lost, f, rejected), /lost reply/);
+  assert.equal(await recordRuntimeOutcome(db, { ...f }, rejected), "next");
+  assert.equal(count("ai_runtime_invalid_credentials"), 1);
+  assert.equal(count("ai_runtime_work_holds"), 0);
+  sql.exec("DELETE FROM ai_runtime_invalid_credentials");
+  const h = await reserveRuntimeHold(db, addUnit("old", "g", "older"), permitFixture);
+  assert.equal(h.state, "held");
+  if (h.state !== "held") return;
+  sql.prepare("DELETE FROM ai_runtime_attempt_evidence WHERE attempt_id=?").run(h.attemptId);
+  assert.equal(await recordRuntimeOutcome(db, h.fence, rejected), "conflict");
+  assert.equal(count("ai_runtime_work_holds"), 1);
 });
