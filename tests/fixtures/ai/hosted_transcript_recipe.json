@@ -1,0 +1,34 @@
+{
+  "workspace": "fixture-space",
+  "recipe": "transcript.extract.legacy-yaml:v1",
+  "target": {
+    "file_id": "fixture-F",
+    "title": "Design sync",
+    "modified_time": "2026-12-08T20:30:00Z",
+    "raw_markdown": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬"
+  },
+  "settings": {
+    "user": {
+      "name": "Noa",
+      "email": "noa@example.invalid",
+      "aliases": [
+        "N"
+      ],
+      "timezone": "Asia/Dhaka"
+    },
+    "projects": [
+      {
+        "name": "Sample",
+        "shorthand": "SAM",
+        "keywords": [
+          "amber"
+        ]
+      }
+    ]
+  },
+  "expected_recipe_binding": {
+    "plan_id": "57b09e9bd170f8cba89a9b64ef8ea97a679f397ae230552f2f41e4706bdc2e8a",
+    "unit_id": "21c87ec1c45dbe0205d00d33cff110ef2604b2a15ba5d01dc6a0290246e62c39",
+    "message_sha256": "e7bfbe16b2ef12a9a3f6491dec87a5b0ab7897a50fa5e4107e4abffb01f8d9b3"
+  }
+}

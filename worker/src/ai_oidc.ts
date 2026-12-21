@@ -33,8 +33,8 @@ export type GithubReleaseAttestation = Dispatch &
 export type GithubJobTrust = {
   /** Dedicated audience = canonical deployment HTTPS origin + /ai/runner, never supplied by the request. */
   policy: Readonly<Policy>;
-  /** An already-validated local snapshot from the fixed GitHub issuer. No discovery, URL or kid-based fetch. */
-  keySnapshot(): GithubKeySnapshot | null;
+  /** Get trusted keys only from the fixed issuer. Never accept a token-provided URL or fetch by kid. */
+  keySnapshot(): GithubKeySnapshot | null | Promise<GithubKeySnapshot | null>;
   /** Read only trusted records for this immutable dispatch identity. Missing, ambiguous or revoked => null. */
   attestedRelease(dispatch: Readonly<Dispatch>): Promise<GithubReleaseAttestation | null>;
 };
@@ -88,8 +88,8 @@ function tokenWindow(c: Record<string, unknown>, now: number): number | null {
   return exp * 1000;
 }
 
-/** Offline verifier for a direct GitHub workflow_dispatch job. Only accepts the compact token itself.
- * No network or persisted tokens. Does not issue a grant or authenticate an API route on its own. */
+/** Verifier for a direct GitHub workflow_dispatch job. Only accepts the compact token itself.
+ * Does not persist tokens, issue a grant or authenticate an API route on its own. */
 export function githubGrantVerifier(trust: GithubJobTrust, clock: () => number): GrantJobVerifier {
   const p = Object.freeze({ ...trust.policy });
   return {
@@ -117,7 +117,7 @@ export function githubGrantVerifier(trust: GithubJobTrust, clock: () => number):
           Object.keys(h).some((k) => !["alg", "typ", "kid", "x5t", "x5t#S256"].includes(k))
         )
           return null;
-        const keys = trust.keySnapshot();
+        const keys = await trust.keySnapshot();
         const now = clock();
         if (
           !keys ||

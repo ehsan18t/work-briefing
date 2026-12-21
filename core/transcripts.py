@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import date, timedelta
+from datetime import date, timedelta, tzinfo
 from hashlib import sha256
 from typing import Any, Callable
 
@@ -66,10 +66,17 @@ def build_transcript_prompt(
     user: dict[str, Any],
     body: str,
     projects: list[dict[str, Any]] | None = None,
+    *,
+    zone: tzinfo | None = None,
 ) -> str:
     # The title carries the meeting's own time. A doc is often edited days later.
     stamp = re.search(r"(\d{4})/(\d{2})/(\d{2})", target["title"])
-    day = date(*map(int, stamp.groups())) if stamp else localtime.to_local(target["modified_time"]).date()
+    if stamp:
+        day = date(*map(int, stamp.groups()))
+    elif zone is not None:
+        day = localtime.parse_iso(target["modified_time"]).astimezone(zone).date()
+    else:
+        day = localtime.to_local(target["modified_time"]).date()
     header = TRANSCRIPT_EXTRACTION_PROMPT.format(
         user_name=user.get("name", ""),
         user_aliases=", ".join(user.get("aliases", [])),
@@ -100,11 +107,15 @@ def _check_date(value: Any, label: str) -> None:
     raise TranscriptError(f"'{label}' must be a valid YYYY-MM-DD date.")
 
 
-def parse_extraction(raw_text: str, expected_id: str | None = None) -> tuple[str, dict[str, Any]]:
+def extraction_body(raw_text: str) -> str:
     if not isinstance(raw_text, str):
         raise TranscriptError("Transcript extraction must be YAML text.")
     blocks = re.findall(r"```[^\n]*\n(.*?)```", raw_text.replace("\r\n", "\n"), flags=re.DOTALL)
-    body = next((b for b in reversed(blocks) if re.search(r"^file_id\s*:", b, re.M)), raw_text)
+    return next((b for b in reversed(blocks) if re.search(r"^file_id\s*:", b, re.M)), raw_text)
+
+
+def parse_extraction(raw_text: str, expected_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    body = extraction_body(raw_text)
     try:
         data = yaml.safe_load(body)
     except (yaml.YAMLError, ValueError) as exc:

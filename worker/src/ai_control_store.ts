@@ -1,10 +1,17 @@
 // Unwired control-DB persistence primitive, NOT a grant issuer, verifier, send API or RouteStore.
-// Settlements/reconciliation and paid budgets are intentionally not implemented here. No automatic rollbacks,
+// New holds support Worker-only settlement. No paid budgets or automatic rollbacks,
 // TTL releases, retries, remote reads, or new allowance if the response to a committed reservation is lost.
 import type { AiContext, AiModelOption, AiStage } from "../../shared/ai.ts";
 import { type Db, DbError } from "./db.ts";
 
 export type RuntimeUnitKey = { workspaceId: string; runId: string; stage: AiStage; unitId: string };
+export type RuntimeAttemptFence = RuntimeUnitKey & {
+  ownerId: string;
+  attemptId: string;
+  manifestId: string;
+  dispatchGeneration: number;
+  claimGeneration: number;
+};
 type Source = { kind: string; id: string; revision: string; primary: 0 | 1; classes: string[] };
 export type RuntimeProjection = RuntimeUnitKey &
   AiModelOption & {
@@ -99,6 +106,11 @@ WHERE (u.workspace_id,u.run_id,u.stage,u.unit_id)=(?,?,?,?) AND u.current=1 AND 
     AND (z.cooldown_until_ms>${nowMs} OR z.quota_until_ms>${nowMs}))
   AND NOT EXISTS(SELECT 1 FROM ai_runtime_invalid_credentials z WHERE
     (z.owner_id,z.connection_id,z.credential_revision)=(w.owner_id,c.id,c.credential_revision))
+  AND NOT EXISTS(SELECT 1 FROM ai_runtime_attempts done WHERE
+    (done.workspace_id,done.stage,done.unit_id)=(u.workspace_id,u.stage,u.unit_id) AND done.status='checkpointed')
+  AND NOT EXISTS(SELECT 1 FROM ai_runtime_attempts previous WHERE
+    (previous.workspace_id,previous.run_id,previous.stage,previous.unit_id)=(u.workspace_id,u.run_id,u.stage,u.unit_id)
+    AND previous.position>=u.position)
   AND NOT EXISTS(SELECT 1 FROM ai_runtime_work_holds wh WHERE (wh.workspace_id,wh.stage,wh.unit_id)=(u.workspace_id,u.stage,u.unit_id))
   AND (SELECT count(*) FROM (${sources})) BETWEEN 1 AND 128
   AND EXISTS(SELECT 1 FROM (${sources}) s WHERE s.is_primary=1)
@@ -118,12 +130,13 @@ export async function reserveRuntimeHold(
   control: Pick<Db, "tx">,
   unit: RuntimeUnitKey,
   verify: (facts: Readonly<RuntimeProjection>) => { expiresAt: number } | null,
-): Promise<{ state: "held"; attemptId: string } | { state: "denied" }> {
+): Promise<{ state: "held"; attemptId: string; fence: RuntimeAttemptFence } | { state: "denied" }> {
   const args = [unit.workspaceId, unit.runId, unit.stage, unit.unitId] as const;
   const [[row] = []] = await control.tx([{ sql: projection, args }], undefined, "read");
   const original = row?.snapshot;
   if (typeof original !== "string") return { state: "denied" };
-  const verified = verify(JSON.parse(original) as RuntimeProjection);
+  const facts = JSON.parse(original) as RuntimeProjection;
+  const verified = verify(structuredClone(facts));
   if (!verified || !Number.isSafeInteger(verified.expiresAt) || verified.expiresAt <= 0) return { state: "denied" };
   const attemptId = crypto.randomUUID();
   try {
@@ -138,6 +151,13 @@ export async function reserveRuntimeHold(
           FROM ai_runtime_units u JOIN ai_runtime_dispatches d ON d.run_id=u.run_id
           WHERE (u.workspace_id,u.run_id,u.stage,u.unit_id)=(?,?,?,?)`,
           args: [attemptId, ...args],
+        },
+        {
+          sql: `INSERT INTO ai_runtime_attempt_evidence(attempt_id,owner_id,provider,billing,primary_keys_json)
+            SELECT ?,?,?, 'known_nonbillable', json_group_array(json_array(kind,source_id,revision)) FROM
+              (SELECT kind,source_id,revision FROM ai_runtime_unit_sources
+               WHERE (workspace_id,run_id,stage,unit_id)=(?,?,?,?) AND is_primary=1 ORDER BY kind,source_id,revision)`,
+          args: [attemptId, facts.ownerId, facts.provider, ...args],
         },
         {
           sql: `INSERT INTO ai_runtime_work_holds SELECT workspace_id,stage,unit_id,attempt_id
@@ -163,5 +183,19 @@ export async function reserveRuntimeHold(
     // A lost commit response is indeterminate, not permission to clear holds or retry elsewhere.
     throw err;
   }
-  return { state: "held", attemptId };
+  return {
+    state: "held",
+    attemptId,
+    fence: {
+      ownerId: facts.ownerId,
+      workspaceId: facts.workspaceId,
+      runId: facts.runId,
+      stage: facts.stage,
+      unitId: facts.unitId,
+      attemptId,
+      manifestId: facts.manifestId,
+      dispatchGeneration: facts.dispatchGeneration,
+      claimGeneration: facts.claimGeneration,
+    },
+  };
 }
