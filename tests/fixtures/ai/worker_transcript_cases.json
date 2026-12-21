@@ -1,0 +1,70 @@
+[
+  {
+    "workspace": "fixture-space",
+    "row": {
+      "file_id": "fixture-F",
+      "title": "Design sync",
+      "modified_time": "2026-12-08T20:30:00Z",
+      "raw_markdown": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "data_json": "{\"user\": {\"name\": \"Noa\", \"email\": \"noa@example.invalid\", \"aliases\": [\"N\"], \"timezone\": \"Asia/Dhaka\"}, \"projects\": [{\"name\": \"Sample\", \"shorthand\": \"SAM\", \"keywords\": [\"amber\"]}]}",
+      "version": 9
+    },
+    "expected": {
+      "message_sha256": "e7bfbe16b2ef12a9a3f6491dec87a5b0ab7897a50fa5e4107e4abffb01f8d9b3",
+      "unit_id": "21c87ec1c45dbe0205d00d33cff110ef2604b2a15ba5d01dc6a0290246e62c39",
+      "plan_id": "57b09e9bd170f8cba89a9b64ef8ea97a679f397ae230552f2f41e4706bdc2e8a",
+      "end_byte": 57
+    }
+  },
+  {
+    "workspace": "fixture-space",
+    "row": {
+      "file_id": "chapter-B",
+      "title": "Review 2024/02/29: {title}",
+      "modified_time": "opaque-clock",
+      "raw_markdown": "Noa: A quote “alpha”.\r\nNext: {projects}\n",
+      "data_json": "{}",
+      "version": 9
+    },
+    "expected": {
+      "message_sha256": "4d4ce69bb02b8386b16d57e49caade0603de32d933c0fd874d7eabcd2514a426",
+      "unit_id": "031ae83aaf0389d5b5c021f73596e55a6c98b68a44e7e6a7480f301e31f4d3d0",
+      "plan_id": "257007ae56c99311bfaa677e93f59daca1bf1e857b415f95838bb4b919d407ca",
+      "end_byte": 44
+    }
+  },
+  {
+    "workspace": "fixture-space",
+    "row": {
+      "file_id": "chapter-C",
+      "title": "O’Connor and $&",
+      "modified_time": "2026-11-01T07:30:00.987654+00:00",
+      "raw_markdown": "Jo: Join Saturday 🍁\n",
+      "data_json": "{\"user\": {\"name\": \"$&\", \"aliases\": [\"J\", \"Jo 2\"], \"timezone\": \"America/Los_Angeles\"}, \"projects\": [{\"name\": \"One\"}, {\"name\": \"Two\", \"keywords\": [\"alpha\", \"βeta\"]}]}",
+      "version": 9
+    },
+    "expected": {
+      "message_sha256": "0c3a250bda3e26dfdc8cd6a907f44ecc1aa9196ebfaae26705abd728e07a2dbe",
+      "unit_id": "94659ad51452f988ef63d3c8ec92d721f7891ce7070a6a9c7d5907d7cca3f0b8",
+      "plan_id": "a07b6b3b6a0a11f6bb901dee6089b63b4b631de80974dd0f4e51f2684a4edca6",
+      "end_byte": 23
+    }
+  },
+  {
+    "workspace": "fixture-space",
+    "row": {
+      "file_id": "chapter-D",
+      "title": "A final check",
+      "modified_time": "2026-01-01T00:07:00+13:00",
+      "raw_markdown": "Noa: $& {file_id}.",
+      "data_json": "{\"user\": {\"timezone\": \"Pacific/Honolulu\"}}",
+      "version": 9
+    },
+    "expected": {
+      "message_sha256": "a04b7f78425a1c2ba0365323015f1ecbe78b34c7a574895fca939a5f71af65d4",
+      "unit_id": "44624e59a65c5fc170af0ed543a06d5ad80fb1728c6988b047e0832762d632fa",
+      "plan_id": "6c78f9857fe192ecb7b3e9f2ad50bb7258e4ec8501d8b70bad90d639d365ef50",
+      "end_byte": 18
+    }
+  }
+]
