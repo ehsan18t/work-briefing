@@ -5,6 +5,7 @@ export interface HostedRunnerStatus {
   runtime: "off" | "paused" | "ready";
   reason: "runtime_off" | "runner_update" | "unverified" | "ready";
   enrolled: boolean;
+  transcript_verification?: boolean;
   repository: string | null;
   release_tag: string | null;
   release_sha: string | null;

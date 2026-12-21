@@ -1346,6 +1346,35 @@ class AdminImport(unittest.TestCase):
         self.run_import(str(config))
         self.assertEqual(self.ws.execute("SELECT id FROM tasks"), [{"id": "T-001"}])
 
+    def test_enrolled_config_import_uses_web_settings_even_if_workspace_mirror_is_missing(self):
+        self.ctl.execute("INSERT INTO ai_runtime_workspaces VALUES('w','u1',1,1)")
+        self.ctl.execute("INSERT INTO ai_hosted_installations VALUES('w',1,'r','1','2','t','c','d','a',1,1,999)")
+        config = self.tmp / "import.yaml"
+        config.write_text("money:\n  currency: BDT\n", encoding="utf-8")
+        for mirror in (False, True):
+            if mirror:
+                self.ctl.execute("DELETE FROM ai_hosted_installations")
+                self.ws.execute("INSERT INTO ai_hosted_workspace_enrollment VALUES(1,'u1','w')")
+            with self.assertRaisesRegex(SystemExit, "use Settings in the web app"):
+                self.run_import(str(config))
+            self.assertEqual(self.ws.execute("SELECT * FROM tasks"), [])
+            self.assertEqual(self.ws.execute("SELECT * FROM settings"), [])
+
+    def test_enrollment_racing_admin_settings_write_refuses_config(self):
+        config = self.tmp / "import.yaml"
+        config.write_text("money:\n  currency: BDT\n", encoding="utf-8")
+        txn = self.ws.transaction
+
+        def enroll_at_config(stmts, *args, **kwargs):
+            if any("INSERT INTO settings(" in sql for sql, _ in stmts):
+                self.ws.execute("INSERT INTO ai_hosted_workspace_enrollment VALUES(1,'u1','w')")
+            return txn(stmts, *args, **kwargs)
+
+        with mock.patch.object(self.ws, "transaction", side_effect=enroll_at_config):
+            with self.assertRaisesRegex(SystemExit, "use Settings in the web app"):
+                self.run_import(str(config))
+        self.assertEqual(self.ws.execute("SELECT * FROM settings"), [])
+
     def test_import_stops_without_writing_when_unrelated_task_id_clashes(self):
         add_task(self.ws, "T-001", "Unrelated hosted task", planned_date="2026-12-12")
         with self.assertRaises(SystemExit) as ctx:

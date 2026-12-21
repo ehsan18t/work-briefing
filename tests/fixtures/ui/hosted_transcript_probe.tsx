@@ -17,7 +17,8 @@ async function check() {
   let currentRun=false, lossVisible=false, currentError=false;
   let pendingStart:string|null=null, exactPending=false, queuedBeforeCancel=false, cancelLoss=false;
   let promoteOnPendingRead=false, promoteOnExactRead=false;
-  let releaseStatus: ((res: Response)=>void)|undefined;
+  let releaseStatus: ((res: Response)=>void)|undefined, releaseStart: ((res: Response)=>void)|undefined;
+  const predecessor=()=>Response.json({error:"hosted_predecessor_held",message:"secret diagnostic detail"},{status:409});
   const writes:string[]=[], reads:string[]=[];
   const status={v:1,stage:"transcript_extraction",runtime:"ready",reason:"ready",enrolled:true,repository:"fixture/test",release_tag:"v1",release_sha:"a".repeat(40)};
   const legacy={...status,enrolled:false,runtime:"off",reason:"runtime_off",repository:null,release_tag:null,release_sha:null};
@@ -53,7 +54,7 @@ async function check() {
     if(url==="/api/ai/consents"){
       const body=JSON.parse(String(init?.body));ok(body.paid===false && body.approved_connection_ids.length===1 && body.approved_connection_ids[0]===uid(1),"destination consent");
       if(scenario==="stale")return Response.json({error:"stale",message:"secret upstream"},{status:409});
-      return Response.json({consent_id:uid(7),expires_ms:exp});
+      return Response.json({consent_id:scenario==="predecessor-after-done"?uid(10):uid(7),expires_ms:exp});
     }
     if(url==="/api/runs/with-ai/current"){
       if(currentError)return Response.json({error:"unknown"},{status:503});
@@ -81,6 +82,18 @@ async function check() {
     }
     if(url==="/api/runs/with-ai"){
       if(scenario==="loss")throw Error("test secret upstream");
+      if(scenario==="predecessor"||scenario==="predecessor-unavailable"){
+        currentRun=true;currentError=scenario==="predecessor-unavailable";
+        return predecessor();
+      }
+      if(scenario==="predecessor-late")return new Promise<Response>(resolve=>{releaseStart=resolve;});
+      if(scenario==="predecessor-after-done"){
+        ok(JSON.parse(String(init?.body)).consent_id===uid(10),"new start uses fresh consent, not the rejected one");
+        return Response.json({created:true,run:{...view(),id:uid(11),state:"pending"}});
+      }
+      if(scenario==="generic-409")return Response.json({error:"hosted_run_held"},{status:409});
+      if(scenario==="wrong-status")return Response.json({error:"hosted_predecessor_held"},{status:503});
+      if(scenario==="wrong-code-type")return Response.json({error:["hosted_predecessor_held"]},{status:409});
       currentRun=true;
       return Response.json({created:true,run:view()});
     }
@@ -119,7 +132,7 @@ async function check() {
     preset.dispatchEvent(new Event("change",{bubbles:true}));
     await click("Preview destinations");
   }
-  async function inspect(s:string){await choose(s);await until(()=>btn("Confirm destinations and data"));ok(writes.length===1,"preview does not consent/start");}
+  async function inspect(s:string){await choose(s);await until(()=>btn("Confirm destinations and data"));ok(writes.length===1,"preview does not consent/start");ok(document.body.textContent?.includes("at most two attempts per run")&&document.body.textContent?.includes("Your saved preset is unchanged"),"bounded fallback is disclosed before consent");}
   for(const s of ["old","failed","unauthorized"]){
     paint(s);await until(()=>document.querySelector('[data-scene]')?.getAttribute("data-scene")===s);
     await until(()=>document.body.textContent?.includes("AI availability could not be verified"));
@@ -219,6 +232,70 @@ async function check() {
   await click("Check status");await until(()=>document.body.textContent?.includes("Transcript run: held"));
   ok(reads.indexOf(`/api/runs/with-ai/pending-start/by-consent/${uid(7)}`)<reads.indexOf(`/api/runs/with-ai/by-consent/${uid(7)}`)
     && writes.length===3&&!btn("Cancel unqueued start"),"exact handoff recovered without replay");
+  const countReads=(path:string)=>reads.filter(r=>r===path).length;
+  const currentPath="/api/runs/with-ai/current";
+  const exactPath=`/api/runs/with-ai/by-consent/${uid(7)}`;
+  const noNewRun="No new transcript run was started.";
+  for(const s of ["predecessor","predecessor-unavailable"]){
+    held="held";
+    await inspect(s);await click("Confirm destinations and data");
+    const priorReads=countReads(currentPath);
+    const pendingPath="/api/runs/with-ai/pending-start";
+    const priorPending=countReads(pendingPath);
+    await click("Start transcript run");
+    await until(()=>document.body.textContent?.includes(noNewRun));
+    await tick();
+    ok(!btn("Start transcript run")&&!!btn("Check status")&&writes.length===3&&countReads(exactPath)===0
+      && countReads(currentPath)===priorReads&&countReads(pendingPath)===priorPending,
+      "definite rejection waits for Check status without performing potentially mutating recovery reads");
+    await click("Check status");
+    if(s==="predecessor-unavailable"){
+      await until(()=>document.body.textContent?.includes("The previous run’s status could not be verified."));
+      ok(!btn("Preview destinations")&&!btn("Cancel this run")&&countReads(currentPath)===priorReads+1,
+        "one failed explicit lookup; no preview/cancel while prior status unavailable");
+      currentError=false;await click("Check status");
+    }
+    await until(()=>document.body.textContent?.includes("Transcript run: held"));
+    await tick();
+    const checks=s==="predecessor-unavailable"?2:1;
+    ok(!!btn("Cancel this run")&&writes.length===3&&countReads(exactPath)===0
+      && countReads(currentPath)===priorReads+checks&&countReads(pendingPath)===priorPending+checks
+      && !document.body.textContent?.includes("secret diagnostic"),"one lookup pair per explicit check; no background reconcile, cancel or replay");
+    if(s==="predecessor"){
+      held="complete";await click("Check status");await until(()=>btn("Done"));await click("Done");
+      await until(()=>!btn("Done")&&btn("Run transcript with AI"));
+      scenario="predecessor-after-done";
+      await click("Run transcript with AI");await until(()=>document.querySelectorAll("select").length===2);
+      const source=select("Transcript"), preset=select("One-run preset");
+      ok(!source.value&&!preset.value&&writes.length===3,"finish frees new explicit choices, never starts another run");
+      source.value="file";source.dispatchEvent(new Event("change",{bubbles:true}));
+      preset.value=SAVED_TRANSCRIPT_BINDING;preset.dispatchEvent(new Event("change",{bubbles:true}));
+      await click("Preview destinations");await click("Confirm destinations and data");
+      await click("Start transcript run");
+      await until(()=>document.body.textContent?.includes(`Run ID: ${uid(11)}`));
+      ok(writes.length===6&&writes.filter(x=>x==="/api/runs/with-ai").length===2,
+        "fresh preview, fresh consent and one new explicit POST work on the same mounted page");
+    }
+  }
+  await inspect("predecessor-late");await click("Confirm destinations and data");await click("Start transcript run");await until(()=>releaseStart);
+  paint("paused",false);await until(()=>document.querySelector('[data-seq]')?.getAttribute("data-seq")===String(seq));
+  await click("Transcript run status");await until(()=>document.body.textContent?.includes("outcome unknown"));
+  currentRun=true;
+  const beforeLate=countReads(currentPath);
+  releaseStart!(predecessor());await tick();
+  ok(countReads(currentPath)===beforeLate,"late predecessor refusal still does not reconcile without explicit intent");
+  await click("Check status");
+  await until(()=>document.body.textContent?.includes("Transcript run: held")&&document.body.textContent?.includes(noNewRun));
+  ok(countReads(currentPath)===beforeLate+1,"one explicit predecessor lookup after remount");
+  ok(writes.length===3&&countReads(exactPath)===0,"late known pre-start rejection survives route remount and pause");
+  for(const s of ["generic-409","wrong-status","wrong-code-type"]){
+    lossVisible=false;await inspect(s);await click("Confirm destinations and data");
+    const priorReads=countReads(currentPath);await click("Start transcript run");
+    await until(()=>document.body.textContent?.includes("outcome unknown"));
+    await click("Check status");await until(()=>document.body.textContent?.includes("No run is confirmed"));
+    ok(writes.length===3&&countReads(currentPath)===priorReads&&countReads(exactPath)===1,"other responses are ambiguous exact-only, no replay");
+    lossVisible=true;await click("Check status");await until(()=>document.body.textContent?.includes("Transcript run: held"));
+  }
   root.unmount();
 }
 check().then(()=>{document.documentElement.dataset.result="pass";}).catch(e=>{document.documentElement.dataset.result="fail";document.documentElement.dataset.reason=String(e);});

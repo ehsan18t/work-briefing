@@ -154,7 +154,10 @@ export class TranscriptAuthorityStore {
     if (!positive(row?.generation) || !positive(row?.started)) return deny();
     return { generation: row.generation, started: row.started };
   }
-  async refreshSource(key: Who): Promise<boolean> {
+  async refreshSource(
+    key: Who,
+    scope?: { accountSha: string; settingsSha: string; folderId: string; project: string },
+  ): Promise<boolean> {
     if (!principal(key) || !driveId(key.sourceId)) return false;
     const k = { ownerId: key.ownerId, workspaceId: key.workspaceId, sourceId: key.sourceId };
     const p = { ownerId: k.ownerId, workspaceId: k.workspaceId };
@@ -172,7 +175,16 @@ export class TranscriptAuthorityStore {
         )
       )[0]?.data_json;
       if (typeof settings !== "string" || (await sha256(settings)) !== h.settings_sha) return false;
-      const cfg = validate(JSON.parse(settings)).drive_transcripts;
+      const normalized = validate(JSON.parse(settings)),
+        cfg = normalized.drive_transcripts;
+      if (
+        scope &&
+        (scope.accountSha !== h.account_sha ||
+          scope.settingsSha !== h.settings_sha ||
+          !normalized.projects.some((x) => x.name === scope.project) ||
+          !cfg.folder_ids.some((f) => f === scope.folderId))
+      )
+        return false;
       if (!cfg.enabled || !cfg.folder_ids.length || !cfg.folder_ids.every(driveId)) return false;
       const c = await this.ports.credentials({ ...p });
       if (
@@ -188,7 +200,7 @@ export class TranscriptAuthorityStore {
         c.token,
         c.accountId,
         k.sourceId,
-        cfg.folder_ids,
+        scope ? [scope.folderId] : cfg.folder_ids,
         cfg.exclude_title_keywords,
       );
       const [bodySha256, titleSha256] = await Promise.all([sha256(src.body), sha256(src.title)]);

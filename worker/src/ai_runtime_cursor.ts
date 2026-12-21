@@ -3,6 +3,7 @@
 // CAS operand; it contains encrypted credentials and MUST NOT be returned, persisted or logged.
 import type { AiModelOption } from "../../shared/ai.ts";
 import type { RuntimeAttemptFence } from "./ai_control_store.ts";
+import { type GoogleSourceFence, googleSourceGuard } from "./ai_hosted_google_fence.ts";
 import { dbNow, frozenRouteEligible } from "./ai_hosted_runs.ts";
 import { type Db, DbError, type Stmt } from "./db.ts";
 export type RpcActor = {
@@ -27,6 +28,7 @@ export type ScopedTranscript = {
   endByte: number;
   renderDigest: string;
   requiredClasses: readonly string[];
+  google?: GoogleSourceFence;
 };
 type Query = RpcActor & ScopedTranscript;
 export type Candidate = AiModelOption & {
@@ -54,7 +56,7 @@ export type Candidate = AiModelOption & {
 // absent: later editing orders cannot change the approved intent. Live revocation/terms/credentials,
 // individual policy and matching nonbillable authorization, auth clock and immutable installation still apply.
 const q = (field: string) => `json_extract(x.j,'$.${field}')`;
-const snapshot = `WITH x(j) AS (VALUES(?)), available AS (
+const snapshot = (google: boolean) => `WITH x(j) AS (VALUES(?)), available AS (
  SELECT json_object('ordinal',j.key,'position',rj.value->>'$.position','preset',i.preset_id,'presetRevision',i.preset_revision,
  'connection',c.id,'connectionRevision',c.revision,'credentialRevision',c.credential_revision,'connectionGeneration',c.authorization_generation,
  'approvalRevision',a.revision,'provider',c.provider,'protocol',c.protocol,'model',c.model,'account',c.account_id,
@@ -89,7 +91,7 @@ const snapshot = `WITH x(j) AS (VALUES(?)), available AS (
  c.authorization_generation,rj.value->>'$.poolPolicyId',rj.value->>'$.dataPolicyId',rj.value->>'$.budgetPolicyId') AND a.active=1 AND a.billing='known_nonbillable'
  JOIN ai_hosted_route_bounds bounds ON (bounds.owner_id,bounds.connection_id,bounds.approval_revision)=(a.owner_id,a.connection_id,a.revision)
  LEFT JOIN ai_hosted_route_cursor cur ON cur.run_id=i.run_id
- WHERE ${frozenRouteEligible("i", "j.key")} AND (i.source_id,i.source_revision,i.render_digest,i.metadata_revision,i.recipe)=(${q("sourceId")},${q("sourceRevision")},
+ WHERE ${frozenRouteEligible("i", "j.key")} ${google ? `AND ${googleSourceGuard("i", "json_extract(x.j,'$.google')")}` : ""} AND (i.source_id,i.source_revision,i.render_digest,i.metadata_revision,i.recipe)=(${q("sourceId")},${q("sourceRevision")},
  ${q("renderDigest")},${q("metadataRevision")},'transcript.extract.legacy-yaml:v1')
  AND i.selection_json->>'$.job.releaseDigest'=n.release_digest AND n.release_digest=${q("releaseDigest")}
  AND i.selection_json->>'$.job.repositoryId'=d.repository_id AND d.github_attempt=1 AND g.lease_generation>0
@@ -118,7 +120,8 @@ type Control = Pick<Db, "tx">;
 const pk = (a: Query) => [a.workspaceId, a.runId, "transcript_extraction", a.unitId] as const;
 export async function eligibleRoutes(db: Control, prepared: Query) {
   const param = JSON.stringify(prepared);
-  const [[r] = []] = await db.tx([{ sql: `SELECT (${snapshot}) AS routes`, args: [param] }], undefined, "read");
+  const sql = snapshot(prepared.google !== undefined);
+  const [[r] = []] = await db.tx([{ sql: `SELECT (${sql}) AS routes`, args: [param] }], undefined, "read");
   if (typeof r?.routes !== "string") return null;
   const original = r.routes;
   const rows = Object.freeze((JSON.parse(original) as Candidate[]).map((c) => Object.freeze(c)));
@@ -208,7 +211,7 @@ export async function eligibleRoutes(db: Control, prepared: Query) {
       },
     ];
     try {
-      await db.tx(stmts, { sql: `(${snapshot})=?`, args: [param, original] });
+      await db.tx(stmts, { sql: `(${sql})=?`, args: [param, original] });
     } catch (e) {
       if (e instanceof DbError && e.guard) return null;
       throw e;

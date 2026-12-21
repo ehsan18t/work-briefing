@@ -16,7 +16,11 @@ async function read(reader: Reader, url: string, token: string, cap: number): Pr
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });
-  if (res.status !== 200 || res.redirected || (res.url && res.url !== url) || !res.body) return deny();
+  if (res.status !== 200 || res.redirected || (res.url && res.url !== url)) return deny();
+  return readBoundedGoogleResponse(res, cap);
+}
+export async function readBoundedGoogleResponse(res: Response, cap: number): Promise<string> {
+  if (!res.body) return deny();
   const declared = res.headers.get("Content-Length");
   if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > cap)) {
     await res.body.cancel();
@@ -44,6 +48,54 @@ async function read(reader: Reader, url: string, token: string, cap: number): Pr
 function object(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
+// File visibility alone is insufficient; verify that the authenticated account can
+// still read/export the exact independently verified direct Drive document.
+export async function isCurrentDriveTranscript(
+  reader: Reader,
+  token: string,
+  expected: { sourceId: string; folderId: string; sourceRevision: string; driveVersion: string },
+): Promise<boolean> {
+  const { sourceId, folderId, sourceRevision, driveVersion } = expected;
+  if (
+    !driveId(sourceId) ||
+    !driveId(folderId) ||
+    !sourceRevision ||
+    sourceRevision.length > 128 ||
+    !/^\d{1,20}$/.test(driveVersion) ||
+    !token ||
+    token.length > 8192 ||
+    /[\s\p{Cc}]/u.test(token)
+  )
+    return false;
+  const row: unknown = JSON.parse(
+    await read(
+      reader,
+      `https://www.googleapis.com/drive/v3/files/${sourceId}?supportsAllDrives=true&fields=id,mimeType,parents,trashed,modifiedTime,version,capabilities(canDownload)`,
+      token,
+      65536,
+    ),
+  );
+  return (
+    object(row) &&
+    row.id === sourceId &&
+    row.mimeType === docMime &&
+    row.trashed === false &&
+    row.modifiedTime === sourceRevision &&
+    row.version === driveVersion &&
+    Array.isArray(row.parents) &&
+    row.parents.length === 1 &&
+    row.parents[0] === folderId &&
+    object(row.capabilities) &&
+    row.capabilities.canDownload === true
+  );
+}
+export async function readDrivePermissionId(reader: Reader, token: string) {
+  if (!token || token.length > 8192 || /[\s\p{Cc}]/u.test(token)) return deny();
+  const row: unknown = JSON.parse(
+    await read(reader, "https://www.googleapis.com/drive/v3/about?fields=user(permissionId)", token, 65536),
+  );
+  return object(row) && object(row.user) && driveId(row.user.permissionId) ? row.user.permissionId : deny();
+}
 export async function readDirectTranscript(
   reader: Reader,
   token: string,
@@ -64,8 +116,7 @@ export async function readDirectTranscript(
     return deny();
   const get = async (url: string) => JSON.parse(await read(reader, url, token, 65536)) as unknown;
   const base = "https://www.googleapis.com/drive/v3";
-  const about = await get(`${base}/about?fields=user(permissionId)`);
-  if (!object(about) || !object(about.user) || about.user.permissionId !== accountId) return deny();
+  if ((await readDrivePermissionId(reader, token)) !== accountId) return deny();
   const path = `${base}/files/${sourceId}`;
   const meta = async () => {
     const row = await get(

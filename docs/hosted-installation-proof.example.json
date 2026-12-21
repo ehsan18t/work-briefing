@@ -1,0 +1,49 @@
+{
+  "v": 1,
+  "ownerId": "FIXTURE-OWNER",
+  "workspaceId": "FIXTURE-WORKSPACE",
+  "generation": 0,
+  "authorizationGeneration": 0,
+  "workspaceTokenGeneration": 0,
+  "dbUrl": "https://fixture-workspace.invalid",
+  "controlUrl": "https://fixture-control.invalid",
+  "origin": "https://work-briefing.ahsan-khan.workers.dev",
+  "releaseProofSha256": "REPLACE-WITH-REVIEWED-RELEASE-PROOF-DIGEST",
+  "delegationProofSha256": "REPLACE-WITH-REVIEWED-SCOPES-EXPIRIES-PROOF-DIGEST",
+  "githubOwnerId": "REPLACE",
+  "subject": "repo:ORG@OWNER_ID/REPO@REPO_ID:ref:refs/tags/TAG",
+  "release": {
+    "repo": "ORG/REPO",
+    "repositoryId": "REPLACE",
+    "tag": "TAG",
+    "releaseId": "REPLACE",
+    "commitSha": "REPLACE",
+    "releaseDigest": "sha256:REPLACE"
+  },
+  "validUntilMs": 0,
+  "maxTokens": 0,
+  "maxAttempts": 0,
+  "delegationScope": "installation-one-repo-actions-write-contents-read-checks-read",
+  "dbScope": "single-workspace",
+  "subrequestLimit": 0,
+  "routes": [
+    {
+      "id": "NAMED-CONNECTION-ID",
+      "approvalRevision": 0,
+      "connectionRevision": 0,
+      "credentialRevision": 0,
+      "connectionGeneration": 0,
+      "allowedClasses": ["transcripts"],
+      "poolPolicy": "APPROVED-POOL-ID",
+      "dataPolicy": "APPROVED-DATA-POLICY",
+      "budgetPolicy": "APPROVED-BUDGET-ID",
+      "poolLabel": "VERIFIED-POOL",
+      "upstreamLabel": "VERIFIED-UPSTREAM",
+      "provider": "EXACT-PROVIDER",
+      "protocol": "EXACT-PROTOCOL",
+      "model": "EXACT-MODEL",
+      "accountId": null,
+      "termsEvidenceSha256": "REPLACE-WITH-REVIEWED-TERMS-DIGEST"
+    }
+  ]
+}

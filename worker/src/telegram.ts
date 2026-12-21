@@ -783,6 +783,8 @@ async function formatSearchHtml(ws: Db, settings: Settings, query: string): Prom
 }
 
 async function executeIntent(
+  env: Env,
+  user: User,
   ws: Db,
   settings: Settings,
   intent: ParsedIntent,
@@ -947,7 +949,7 @@ async function executeIntent(
       if (!patch || !Object.keys(patch).length) {
         return { html: "Tell me which notification setting you want to change." };
       }
-      const updated = await updateNotificationSettings(ws, patch);
+      const updated = await updateNotificationSettings(env, user, ws, patch);
       return {
         html:
           `Updated notification settings.\n` +
@@ -1235,7 +1237,7 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
       return json({ ok: true });
     }
 
-    const { ws } = found;
+    const { user, ws } = found;
     const firstDelivery = await claimUpdateDedup(ws, update.update_id);
     const deliveryKey = await captureKey(found.user.id, chatId, update.update_id, message.message_id);
     const oldMessage = typeof message.date === "number" && message.date * 1000 <= Date.now() - CAPTURE_TTL_MS;
@@ -1354,7 +1356,7 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
         await sendTelegram(env, chatId, "Usage: <code>/done T-064</code>");
         return json({ ok: true });
       }
-      const res = await executeIntent(ws, settings, { action: "complete_task", target_id: parsed.arg });
+      const res = await executeIntent(env, user, ws, settings, { action: "complete_task", target_id: parsed.arg });
       await sendTelegram(env, chatId, res.html);
       return json({ ok: true });
     }
@@ -1465,7 +1467,7 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
         }
         const out = MONEY_ACTIONS.has(intent.action)
           ? await executeMoneyIntent(ws, settings, intent, useSmart)
-          : await executeIntent(ws, settings, intent);
+          : await executeIntent(env, user, ws, settings, intent);
         await sendTelegram(env, chatId, out.html, out.buttons);
       } catch (err) {
         console.error("telegram ai work error", err instanceof Error ? err.message : "unknown");

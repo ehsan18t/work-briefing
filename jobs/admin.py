@@ -32,7 +32,7 @@ from typing import Any
 import yaml
 
 from jobs import migrate, snapshot
-from jobs.hrana import Hrana, utc_now
+from jobs.hrana import GuardFailed, Hrana, utc_now
 from jobs.settings import import_config, validate
 
 CONTROL = "wb-control"
@@ -171,6 +171,24 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
     ws = p.group_db(user["db_url"])
     settings = None
     if args.config:
+        deny_config = "Import stopped: use Settings in the web app to replace settings for an enrolled hosted workspace."
+        enrollment_schema = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ai_hosted_workspace_enrollment'"
+        has_enrollment = bool(ws.execute(enrollment_schema))
+        # Control can still hold authority if a Workspace mirror has been removed.
+        tracked = ctl.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
+            "('ai_hosted_installations','ai_transcript_owner_heads','ai_hosted_google_bindings')"
+        )
+        for table in ("ai_hosted_installations", "ai_transcript_owner_heads", "ai_hosted_google_bindings"):
+            if any(row["name"] == table for row in tracked) and ctl.execute(
+                f"SELECT 1 FROM {table} t JOIN ai_runtime_workspaces w USING(workspace_id) WHERE w.owner_id=? LIMIT 1",
+                (user["id"],),
+            ):
+                raise SystemExit(deny_config)
+        if has_enrollment and ws.execute("SELECT 1 FROM ai_hosted_workspace_enrollment LIMIT 1"):
+            raise SystemExit(deny_config)
+        config_guard = ("NOT EXISTS(SELECT 1 FROM ai_hosted_workspace_enrollment)" if has_enrollment
+                        else f"NOT EXISTS({enrollment_schema})")
         settings = import_config(yaml.safe_load(Path(args.config).read_text(encoding="utf-8")))
         # Known conflicts stop before unrelated engine import work. The DB trigger repeats
         # this at the actual settings write in case the first monetary write raced the import.
@@ -233,12 +251,17 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
             dst.commit()
         result = snapshot.write_back(ws, base, local, require_idle=True)
         if settings is not None:
-            ws.execute(
-                "INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET version = settings.version + 1, data_json = excluded.data_json, "
-                "updated_at = excluded.updated_at WHERE settings.data_json <> excluded.data_json",
-                (json.dumps(settings), utc_now()),
-            )
+            # Enrollment can race the preflight. The Workspace transaction must not
+            # import config over a hosted owner head even in that case.
+            try:
+                ws.transaction([(
+                    "INSERT INTO settings(id, version, data_json, updated_at) VALUES (1, 1, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET version = settings.version + 1, data_json = excluded.data_json, "
+                    "updated_at = excluded.updated_at WHERE settings.data_json <> excluded.data_json",
+                    (json.dumps(settings), utc_now()),
+                )], guard=config_guard)
+            except GuardFailed:
+                raise SystemExit(deny_config) from None
         remote = {t: ws.execute(f'SELECT count(*) AS n FROM "{t}"')[0]["n"] for t in snapshot.ENGINE_TABLES}
     print("local rows before the engine migration:", before)
     print("local rows after:", after)

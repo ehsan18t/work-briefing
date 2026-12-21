@@ -16,7 +16,7 @@ export function HostedTranscriptDialog({
   busy: boolean;
 }) {
   const h = useHostedTranscript(owner, status, enrolled, busy);
-  if (!enrolled && !h.uncertain && !h.run && !h.pendingStart && !h.working) return null;
+  if (!enrolled && !h.uncertain && !h.run && !h.pendingStart && !h.predecessorBlocked && !h.working) return null;
   return (
     <>
       <Button variant="default" onClick={h.show} disabled={h.checkingRun || (busy && h.canPreview)}>
@@ -90,7 +90,11 @@ export function HostedTranscriptDialog({
                     ? "Transcript run status could not be verified."
                     : "New transcript runs are unavailable."}
               </Text>
-              <Button disabled={h.checkingRun || !enrolled} variant="default" onClick={h.refresh}>
+              <Button
+                disabled={h.working || h.checkingRun || (!enrolled && !h.predecessorBlocked)}
+                variant="default"
+                onClick={h.refresh}
+              >
                 Check status
               </Button>
             </>

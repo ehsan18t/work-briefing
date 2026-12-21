@@ -21,6 +21,7 @@ export function assertStatus(s: HostedRunnerStatus) {
     s?.v !== 1 ||
     s.stage !== "transcript_extraction" ||
     typeof s.enrolled !== "boolean" ||
+    (s.transcript_verification !== undefined && typeof s.transcript_verification !== "boolean") ||
     !["off", "paused", "ready"].includes(s.runtime) ||
     !["runtime_off", "runner_update", "unverified", "ready"].includes(s.reason) ||
     ![s.repository, s.release_tag, s.release_sha].every((x) => x === null || label(x))

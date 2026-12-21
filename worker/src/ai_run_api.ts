@@ -177,6 +177,7 @@ export async function handleHostedOwner(
   ws: Db,
   runtime: HostedRuntime | null,
   fallback: HostedRecovery | null = null,
+  canVerifyTranscript?: () => Promise<boolean>,
 ) {
   const u = new URL(req.url),
     path = u.pathname;
@@ -193,10 +194,13 @@ export async function handleHostedOwner(
   // A mismatched or rotated factory must not claim an enrolled workspace is legacy.
   const enrolled = installed || (await isHostedEnrolled(ws, user.id));
   if (path === "/api/ai/runner/status" && req.method === "GET") {
-    if (!runtime || !p || !installed) return json(offStatus(enrolled));
+    // This capability can bootstrap an empty source catalog. It grants no claim,
+    // route, OAuth scope or execution, and is absent for uncertain/old deployments.
+    const source = enrolled && (await canVerifyTranscript?.()) ? { transcript_verification: true } : {};
+    if (!runtime || !p || !installed) return json({ ...offStatus(enrolled), ...source });
     const status = await runtime.status(p);
     if (!consistentStatus(status, enrolled))
-      return json({ ...offStatus(enrolled), runtime: "paused", reason: "unverified" });
+      return json({ ...offStatus(enrolled), runtime: "paused", reason: "unverified", ...source });
     return json({
       v: 1,
       stage,
@@ -206,6 +210,7 @@ export async function handleHostedOwner(
       repository: status.repository,
       release_tag: status.release_tag,
       release_sha: status.release_sha,
+      ...source,
     });
   }
   const consent = /^\/api\/runs\/with-ai\/by-consent\/([a-f0-9-]{36})$/.exec(path)?.[1];
@@ -229,7 +234,7 @@ export async function handleHostedOwner(
     )
       throw notFound();
     if (getCurrent) {
-      const r = consent ? await recovery.byConsent(owner, consent) : await recovery.current(owner);
+      const r = consent ? await recovery.byConsent(owner, consent, ws) : await recovery.current(owner, ws);
       return json({ run: r ? { id: r.id, stage: r.stage, state: r.state } : null });
     }
     if (getPending) return json({ pending_start_id: await recovery.pendingStart(owner, ws, pendingConsent) });
@@ -245,7 +250,7 @@ export async function handleHostedOwner(
       match?.[2] && req.method === "POST"
         ? await recovery.cancel(owner, ws, id)
         : !match?.[2] && req.method === "GET"
-          ? await recovery.read(owner, id)
+          ? await recovery.read(owner, id, ws)
           : null;
     if (!r || r.id !== id || r.stage !== stage) throw notFound();
     return json({ run: { id: r.id, state: r.state, stage } });

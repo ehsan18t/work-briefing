@@ -2,12 +2,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { HostedRunnerStatus, HostedRunView } from "../../../../../shared/ai_hosted_run_api";
 import type { ConsentReceipt, Preview } from "../../../../../shared/ai_preview";
-import { api } from "../../../api";
+import { ApiError, api } from "../../../api";
 import { runnerReady } from "../../../features/ai/hosted/guards";
 
 // This pointer is only for an exact read-only lookup. It never leaves tab memory
 // except in that owner's authenticated lookup, and is not used to authorize a POST.
 const unacknowledgedStarts = new Map<string, string>();
+// A route remounted during the POST may still hold its original uncertainty pointer.
+const predecessorRejections = new Map<string, string>();
+function isPreStartPredecessor(error: unknown) {
+  return error instanceof ApiError && error.status === 409 && error.body.error === "hosted_predecessor_held";
+}
 async function discoverCurrent(owner: string) {
   // A handoff may remove Workspace pending after it queues in Control. Read
   // Workspace first so the handoff cannot appear absent at both endpoints.
@@ -41,11 +46,15 @@ export function useHostedTranscript(
   const [dismissedRun, setDismissedRun] = useState<string | null>(null);
   const [uncertainConsent, setUncertainConsent] = useState(() => unacknowledgedStarts.get(owner) ?? null);
   const [exactPending, setExactPending] = useState<string | null>(null);
+  const [predecessorRecovery, setPredecessorRecovery] = useState<"awaiting" | "manual" | null>(() =>
+    predecessorRejections.has(owner) ? "awaiting" : null,
+  );
+  const predecessorBlocked = predecessorRecovery === "awaiting";
   const [pendingConfirmed, setPendingConfirmed] = useState<string | null>(null);
   const [pendingCancelUnknown, setPendingCancelUnknown] = useState<string | null>(null);
   const current = useQuery({
     queryKey: lookupKey,
-    enabled: enrolled && !uncertainConsent,
+    enabled: enrolled && !uncertainConsent && !predecessorRecovery,
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -54,11 +63,22 @@ export function useHostedTranscript(
   });
   const currentRun = current.isSuccess ? current.data.run : null;
   const recovered = currentRun && currentRun.id !== dismissedRun ? currentRun : null;
-  const pendingStart = uncertainConsent ? exactPending : (current.data?.pendingStart ?? null);
-  const run = observedRun ?? (uncertainConsent || (pendingStart && terminal(recovered)) ? null : recovered);
+  const pendingStart = predecessorBlocked
+    ? null
+    : uncertainConsent
+      ? exactPending
+      : (current.data?.pendingStart ?? null);
+  const run =
+    observedRun ?? (predecessorBlocked || uncertainConsent || (pendingStart && terminal(recovered)) ? null : recovered);
   const uncertain = uncertainConsent !== null;
   const canPreview =
-    runnerReady(status) && current.isSuccess && !current.isFetching && !run && !pendingStart && !uncertain;
+    runnerReady(status) &&
+    current.isSuccess &&
+    !current.isFetching &&
+    !predecessorBlocked &&
+    !run &&
+    !pendingStart &&
+    !uncertain;
   function publishRun(next: HostedRunView, clearPending = false) {
     setObservedRun(next);
     query.setQueryData<Awaited<ReturnType<typeof discoverCurrent>>>(lookupKey, (previous) => ({
@@ -146,8 +166,15 @@ export function useHostedTranscript(
     }, "Transcript sources are unavailable. No run was started.");
   };
   const show = () => {
-    if (pending.current || (!enrolled && !run && !uncertain && !pendingStart) || (canPreview && busy)) return;
+    if (
+      pending.current ||
+      (!enrolled && !run && !uncertain && !pendingStart && !predecessorBlocked) ||
+      (canPreview && busy)
+    )
+      return;
     setOpen(true);
+    if (predecessorBlocked)
+      setNotice("The previous transcript run needs attention. No new transcript run was started.");
     if (canPreview) loadOptions();
   };
   const close = () => {
@@ -185,14 +212,56 @@ export function useHostedTranscript(
       if (alive()) setConsent(c);
     }, "Could not confirm permission. Review a new preview before starting.");
   }
+  function markPredecessor() {
+    setPredecessorRecovery("awaiting");
+    clearAttempt();
+    setConsent(null);
+    setPreview(null);
+    setOptions(null);
+    setSource("");
+    setPreset("");
+    setNotice("The previous transcript run needs attention. No new transcript run was started.");
+  }
+  async function checkPredecessor(alive: () => boolean) {
+    const id = predecessorRejections.get(owner);
+    if (!id) return;
+    if (uncertainConsent) markPredecessor();
+    try {
+      const result = await current.refetch({ throwOnError: true });
+      if (!alive()) return;
+      if (predecessorRejections.get(owner) === id) predecessorRejections.delete(owner);
+      // Do not re-enable the background Current query here: this endpoint may reconcile a signed hold.
+      setPredecessorRecovery("manual");
+      setNotice(
+        result.data?.run || result.data?.pendingStart
+          ? "No new transcript run was started. Review the previous request’s status."
+          : "No new transcript run was started. No previous transcript request is currently visible.",
+      );
+    } catch {
+      if (alive()) setNotice("No new transcript run was started. The previous run’s status could not be verified.");
+    }
+  }
   function start() {
     if (!consent || expired || run || uncertain) return;
     void action(async (alive) => {
       // A lost receipt is not evidence of a failed dispatch. Never silently send again.
       const id = consent.consent_id;
+      predecessorRejections.delete(owner);
       unacknowledgedStarts.set(owner, id);
       setUncertainConsent(id);
-      const result = await api.hostedStart(owner, consent);
+      let result: HostedRunView;
+      try {
+        result = await api.hostedStart(owner, consent);
+      } catch (error) {
+        // Only the worker's audited pre-reservation conflict proves this consent did not queue.
+        if (!isPreStartPredecessor(error)) throw error;
+        if (unacknowledgedStarts.get(owner) === id) {
+          unacknowledgedStarts.delete(owner);
+          predecessorRejections.set(owner, id);
+        }
+        if (alive()) markPredecessor();
+        return;
+      }
       if (alive()) {
         clearAttempt();
         publishRun(result, true);
@@ -204,6 +273,10 @@ export function useHostedTranscript(
   function refresh() {
     if (pending.current) return;
     setPendingConfirmed(null);
+    if (predecessorBlocked || (uncertainConsent && predecessorRejections.get(owner) === uncertainConsent)) {
+      void action(checkPredecessor, "Could not verify the previous run.", true);
+      return;
+    }
     if (uncertainConsent) {
       void action(
         async (alive) => {
@@ -321,6 +394,7 @@ export function useHostedTranscript(
     pendingConfirmed: pendingStart !== null && pendingConfirmed === pendingStart,
     pendingCancelDisabled: pendingStart === pendingCancelUnknown || (!uncertain && !current.isSuccess),
     abandonPending,
+    predecessorBlocked,
     checkingRun: current.isFetching,
     currentUnavailable: current.isError,
     loadOptions,

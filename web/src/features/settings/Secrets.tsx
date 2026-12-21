@@ -24,7 +24,7 @@ export function Secrets({ m }: { m: Me }) {
           onConfirm={confirm}
         >
           {confirmation === "revoke"
-            ? "This revokes every database token, including the one in your runner repository, and creates a new one. Refreshes fail until you update TURSO_AUTH_TOKEN."
+            ? "This revokes earlier database tokens. Use New token to keep them working. Revoke all is blocked when hosted transcript recovery needs your database credentials. If it succeeds, update TURSO_AUTH_TOKEN before refreshing."
             : "The current key stops working now. Create a key to turn it on again."}
         </ConfirmDialog>
       )}

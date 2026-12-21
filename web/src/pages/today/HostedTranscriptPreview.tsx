@@ -38,7 +38,8 @@ export function HostedTranscriptPreview({ preview: p }: { preview: Preview }) {
         <Text role="status">Cannot start: {p.capability.replaceAll("_", " ")}.</Text>
       )}
       <Text size="sm">
-        Only eligible destinations above may receive this transcript, in the order shown. Paid routes are excluded.
+        Only eligible destinations above may receive this transcript, in the order shown. Paid routes are excluded. This
+        installation makes at most two attempts per run and may stop after the first. Your saved preset is unchanged.
       </Text>
     </Stack>
   );

@@ -644,7 +644,7 @@ async function call(env: Env, user: User, name: string, args: Record<string, unk
       return { timezone: settings.user.timezone, notifications: settings.notifications };
     }
     case "update_notification_settings": {
-      const updated = await updateNotificationSettings(ws, args);
+      const updated = await updateNotificationSettings(env, user, ws, args);
       return { notifications: updated };
     }
     case "request_refresh": {

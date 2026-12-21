@@ -4,6 +4,7 @@
 
 import type { AiModelOption } from "../../shared/ai.ts";
 import { type RuntimeOutcome, recordRuntimeOutcome } from "./ai_attempt_settlement.ts";
+import type { GoogleSourceFence } from "./ai_hosted_google_fence.ts";
 import type { PartRef } from "./ai_inputs.ts";
 import { buildTranscriptProviderRequest, type ProviderReply, parseProviderReply } from "./ai_providers.ts";
 import { eligibleRoutes, type RpcActor } from "./ai_runtime_cursor.ts";
@@ -14,6 +15,7 @@ import type { Db } from "./db.ts";
 const RECIPE = "transcript.extract.legacy-yaml:v1" as const;
 type Work = { stage: "transcript_extraction"; primary: PartRef; context: [] };
 type Render = {
+  google?: GoogleSourceFence;
   manifest: {
     ownerId: string;
     workspaceId: string;
@@ -209,6 +211,7 @@ export async function executeHostedTranscript(deps: Deps): Promise<Result> {
         endByte: p.end_byte,
         renderDigest: m.messageSha256,
         requiredClasses: m.requiredClasses,
+        ...(r.google ? { google: r.google } : {}),
       };
       const candidates = await eligibleRoutes(deps.db, query);
       if (!candidates?.rows.length) {
