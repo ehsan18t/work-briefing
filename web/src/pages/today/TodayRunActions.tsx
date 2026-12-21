@@ -3,6 +3,8 @@ import { IconRefresh } from "@tabler/icons-react";
 import { useId } from "react";
 import type { RunView } from "../../../../shared/types";
 import { ACTIVE_RUN } from "../../api";
+import { useHostedRunner } from "../../features/ai/hosted/hooks/useHostedRunner";
+import { HostedTranscriptDialog } from "./HostedTranscriptDialog";
 import type { useSyncOnly } from "./hooks/useSyncOnly";
 import { syncOnlyFeedback } from "./syncOnlyFeedback";
 
@@ -17,6 +19,7 @@ export function TodayRunActions({
   onRefresh: () => void;
   sync: ReturnType<typeof useSyncOnly>;
 }) {
+  const hosted = useHostedRunner(sync.owner);
   const hint = useId();
   const active = ACTIVE_RUN.includes(latest?.state ?? "");
   const sourceActive = active && latest?.ai_mode === "sources_only";
@@ -25,18 +28,39 @@ export function TodayRunActions({
   return (
     <Stack gap={4}>
       <Group gap="xs">
-        <Button
-          variant="default"
-          leftSection={<IconRefresh size={17} stroke={1.9} />}
-          disabled={busy}
-          loading={refreshing || (active && !sourceActive)}
-          onClick={() => {
-            sync.reset();
-            onRefresh();
-          }}
-        >
-          {active && !sourceActive ? "Refreshing…" : "Refresh"}
-        </Button>
+        {hosted.legacy && (
+          <Button
+            variant="default"
+            leftSection={<IconRefresh size={17} stroke={1.9} />}
+            disabled={busy}
+            loading={refreshing || (active && !sourceActive)}
+            onClick={() => {
+              sync.reset();
+              onRefresh();
+            }}
+          >
+            {active && !sourceActive ? "Refreshing…" : "Refresh"}
+          </Button>
+        )}
+        {!!sync.owner && (
+          <HostedTranscriptDialog
+            key={sync.owner}
+            owner={sync.owner}
+            status={hosted.ready ? hosted.status.data : undefined}
+            enrolled={hosted.enrolled}
+            busy={busy}
+          />
+        )}
+        {hosted.enrolled && !hosted.ready && (
+          <Text size="sm" role="status">
+            Transcript AI is unavailable. Sync only does not run AI.
+          </Text>
+        )}
+        {!hosted.legacy && !hosted.enrolled && (
+          <Text size="sm" role="status">
+            {hosted.status.isFetching ? "Checking AI availability…" : "AI availability could not be verified."}
+          </Text>
+        )}
         {sync.visible && (
           <Button
             variant="default"

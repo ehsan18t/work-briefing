@@ -1,0 +1,626 @@
+{
+  "sourceId": "fixture-F",
+  "cases": [
+    {
+      "name": "ordinary action and bare date",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "unlabeled plain YAML",
+      "reply": "file_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "wrong file",
+      "reply": "```yaml\nfile_id: fixture-other\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "headerless",
+      "reply": "```yaml\nfile_id: fixture-F\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "missing list",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\n\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "bad due",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: 2026-02-29\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "optional waiting fields",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others:\n  - item: Wait for Noa\n    owner: \"Noa\"\n    requester: \"Ana\"\n    quote: \"Noa: I'll bring samples.\"\n    due: '2028-02-29'\n  - item: Wait for Ana\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [
+          {
+            "item": "Wait for Noa",
+            "owner": "Noa",
+            "requester": "Ana",
+            "quote": "Noa: I'll bring samples.",
+            "due": "2028-02-29"
+          },
+          {
+            "item": "Wait for Ana"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "summary only",
+      "reply": "file_id: fixture-F\nsummary: \"This was informational.\"\ndecisions: []\nmy_action_items: []\nwaiting_on_others: []\nopen_questions: []",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "summary": "This was informational.",
+        "decisions": [],
+        "my_action_items": [],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "explicit fields cannot be promoted",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\n    status: completed\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "duplicate file",
+      "reply": "```yaml\nfile_id: wrong\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "duplicate entry",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "unknown quote",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll email it.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "wrong speaker",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Ana: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "within word",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: ample\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "correct excerpt",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: bring samples\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: bring samples",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "notes-only quote",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "# TAB: Notes\nAna: Use the amber option.\r\nNoa: I'll bring samples. 💬\n# TAB: Transcript\nAna: test.",
+      "expected": null
+    },
+    {
+      "name": "valid tab",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "# TAB: Transcript\nAna: Use the amber option.\r\nNoa: I'll bring samples. 💬\n# TAB: Notes\nAna: test.",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "ambiguous tab",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "# TAB: Transcript\nAna: Use the amber option.\r\nNoa: I'll bring samples. 💬\n# TAB: Transcript\nAna: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "presentation",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Noa’s Presentation: I'll bring samples.",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "quoted Yes",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: 'Yes'\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Yes",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "implicit boolean",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Yes\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "waiting bad quote",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: [{item: Wait, quote: 'Ana: bad quote'}]\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "casefolded duplicate Transcript tab",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "# TAB: Transcript\nAna: Use the amber option.\r\nNoa: I'll bring samples. 💬\n# TAB: Tranſcript\nAna: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "escaped whitespace is not a summary",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: \"\\x85\"\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "non-BMP neighboring letter",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: bring\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Noa: 𐐀bring?",
+      "expected": null
+    },
+    {
+      "name": "nongrounded wrong case",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"noa: bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "fenced no matching file block",
+      "reply": "```yaml\n'file_id': fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "implicit timestamp with empty fractional seconds",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: 2026-07-14 12:00:00.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "implicit timestamp with fractional dot and UTC",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: 2026-07-14T12:00:00.Z\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "implicit timestamp with shorthand offset",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: 2026-07-14T12:00:00+30\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "literal timestamp-looking text",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: \"2026-07-14 12:00:00.\"\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "2026-07-14 12:00:00.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "implicit YAML value tag",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: =\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "implicit YAML merge tag",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: <<\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "literal YAML tag-like text",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: \"=\"\ndecisions: ['<<']\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "=",
+        "decisions": [
+          "<<"
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "block text is not implicitly tagged",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: |-\n  <<\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "<<",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "implicit YAML v1.1 base-60 number",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: 42:59.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "plain text not coerced by legacy loader",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: y\ndecisions: [1e6]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "y",
+        "decisions": [
+          "1e6"
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "unknown implicitly tagged mapping key",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    =: \"literal\"\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": null
+    },
+    {
+      "name": "new Unicode speaker not grounded in Python 3.13",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Ᲊ: bring\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ᲊ: bring.",
+      "expected": null
+    },
+    {
+      "name": "new Unicode word not grounded in Python 3.13",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: 𑎁\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Noa: 𑎁.",
+      "expected": null
+    },
+    {
+      "name": "Bengali speaker and verbatim action",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"নোয়া: নমুনা আনব\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "নোয়া: নমুনা আনব।",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "নোয়া: নমুনা আনব",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "Unicode boundary from the legacy 15.1 dataset",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: Noa will bring amber samples.\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: bring\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Noa: Ᲊbring.",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: bring",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "escaped Unicode paragraph and line separators can round trip",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: \"A\\PB\\LC\"\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "A B C",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "literal block normalized from isolated CR",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: |-\n  first\r  second\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "first\nsecond",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "folded block normalized from isolated CR",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: >-\n  first\r  second\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "first second",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "quoted text normalized from isolated CR",
+      "reply": "```yaml\nfile_id: fixture-F\nmeeting_title: Design sync\nmeeting_date: 2026-12-09\nsummary: \"first\r   second\"\ndecisions: [Use amber.]\nmy_action_items:\n  - task: Bring samples\n    quote: \"Noa: I'll bring samples.\"\n    due: null\nwaiting_on_others: []\nopen_questions: []\n```\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "first second",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    },
+    {
+      "name": "whole reply physical CRLF",
+      "reply": "```yaml\r\nfile_id: fixture-F\r\nmeeting_title: Design sync\r\nmeeting_date: 2026-12-09\r\nsummary: Noa will bring amber samples.\r\ndecisions: [Use amber.]\r\nmy_action_items:\r\n  - task: Bring samples\r\n    quote: \"Noa: I'll bring samples.\"\r\n    due: null\r\nwaiting_on_others: []\r\nopen_questions: []\r\n```\r\n",
+      "body": "Ana: Use the amber option.\r\nNoa: I'll bring samples. 💬",
+      "expected": {
+        "file_id": "fixture-F",
+        "meeting_title": "Design sync",
+        "meeting_date": "2026-12-09",
+        "summary": "Noa will bring amber samples.",
+        "decisions": [
+          "Use amber."
+        ],
+        "my_action_items": [
+          {
+            "task": "Bring samples",
+            "quote": "Noa: I'll bring samples.",
+            "due": null
+          }
+        ],
+        "waiting_on_others": [],
+        "open_questions": []
+      }
+    }
+  ]
+}

@@ -51,6 +51,37 @@ function isValidRepo(repo: string): boolean {
   return /^[A-Za-z0-9_.-]+$/.test(owner) && /^[A-Za-z0-9_.-]+$/.test(name);
 }
 
+// Changing/removing the runner must revoke hosted authority even when the runtime flag is off.
+// The mutation and generation change share one Control transaction; never reconnect implicitly.
+export async function changeRunnerIdentity(db: Db, owner: string, mutation: Stmt) {
+  const migration = await db.one(
+    "SELECT 1 AS installed FROM sqlite_schema WHERE type='table' AND name='ai_hosted_intents'",
+  );
+  if (!migration) return db.run(mutation.sql, mutation.args);
+  await db.tx(
+    [
+      {
+        sql: "UPDATE ai_runtime_workspaces SET enabled=0,authorization_generation=authorization_generation+1 WHERE owner_id=?",
+        args: [owner],
+      },
+      {
+        sql: "UPDATE ai_hosted_intents SET state='cancelled',lease_hash=NULL WHERE owner_id=? AND state='active'",
+        args: [owner],
+      },
+      { sql: "UPDATE ai_runtime_grants SET revoked=1 WHERE owner_id=?", args: [owner] },
+      {
+        sql: "DELETE FROM ai_hosted_installations WHERE workspace_id IN (SELECT workspace_id FROM ai_runtime_workspaces WHERE owner_id=?)",
+        args: [owner],
+      },
+      mutation,
+    ],
+    {
+      sql: "NOT EXISTS(SELECT 1 FROM ai_runtime_workspaces WHERE owner_id=? AND authorization_generation>=9007199254740991)",
+      args: [owner],
+    },
+  );
+}
+
 /** Tests the dispatch token by reading the repository and its refresh workflow, then stores it sealed. */
 export async function connectRunner(env: Env, user: User, repo: string, token: string): Promise<Runner> {
   if (!isValidRepo(repo)) throw new HttpError(422, "invalid", "Use owner/repo.");
@@ -72,17 +103,17 @@ export async function connectRunner(env: Env, user: User, repo: string, token: s
     );
   const expires = repoRes.headers.get("github-authentication-token-expiration") ?? "";
   const sealed = await seal(env.APP_KEY, `dispatch:${user.id}`, token);
-  await control(env).run(
-    `INSERT INTO runners(user_id, repo, token_enc, token_expires, status, checked_at, default_branch) VALUES (?, ?, ?, ?, 'ok', ?, ?)
+  await changeRunnerIdentity(control(env), user.id, {
+    sql: `INSERT INTO runners(user_id, repo, token_enc, token_expires, status, checked_at, default_branch) VALUES (?, ?, ?, ?, 'ok', ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET repo = excluded.repo, token_enc = excluded.token_enc, token_expires = excluded.token_expires,
        status = 'ok', checked_at = excluded.checked_at, default_branch = excluded.default_branch`,
-    [user.id, repo, sealed, expires, now(), info.default_branch ?? "main"],
-  );
+    args: [user.id, repo, sealed, expires, now(), info.default_branch ?? "main"],
+  });
   return (await runner(env, user)) as Runner;
 }
 
 export async function removeRunner(env: Env, user: User): Promise<void> {
-  await control(env).run("DELETE FROM runners WHERE user_id = ?", [user.id]);
+  await changeRunnerIdentity(control(env), user.id, { sql: "DELETE FROM runners WHERE user_id = ?", args: [user.id] });
 }
 
 function runView(r: Row): RunView {
@@ -187,6 +218,12 @@ export async function requestRun(
       },
     ])
     .catch((err: unknown) => {
+      if (err instanceof DbError && err.message.includes("Hosted enrollment or active slot prevents refresh"))
+        throw new HttpError(
+          409,
+          "active_run_conflict",
+          "This workspace is using hosted AI. Use Sync only or finish the active run.",
+        );
       if (
         protectedRun &&
         err instanceof DbError &&

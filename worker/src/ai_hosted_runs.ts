@@ -161,7 +161,7 @@ export async function queueHostedRun(db: Db, consents: HostedConsentPort, p: Pri
       issuer: "https://token.actions.githubusercontent.com",
       audience: installed[7],
       repositoryId: installed[2],
-      workflowRef: `${installed[1]}/.github/workflows/refresh.yml@${ref}`,
+      workflowRef: `${installed[1]}/.github/workflows/hosted-ai.yml@${ref}`,
       workflowSha: installed[5],
       ref,
       event: "workflow_dispatch",

@@ -80,7 +80,7 @@ function setup(t: TestContext) {
     issuer: "https://token.actions.githubusercontent.com",
     repositoryId: "42",
     ref: "refs/tags/r-12",
-    workflowRef: "fixture/proj/.github/workflows/refresh.yml@refs/tags/r-12",
+    workflowRef: "fixture/proj/.github/workflows/hosted-ai.yml@refs/tags/r-12",
     workflowSha: "a".repeat(40),
     releaseDigest: `sha256:${"b".repeat(64)}`,
     audience: "https://worker.invalid/ai/runner",

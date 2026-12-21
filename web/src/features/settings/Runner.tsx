@@ -2,6 +2,7 @@ import { Anchor, Badge, Button, Group, PasswordInput, Text, TextInput } from "@m
 import { IconBrandGithub, IconTrash } from "@tabler/icons-react";
 import type { Me } from "../../../../shared/types";
 import { HelpField } from "../../design-system/composites/layout/HelpField";
+import { HostedAiRunner } from "./HostedAiRunner";
 import { useRunner } from "./hooks/useRunner";
 import { Section } from "./Section";
 
@@ -19,6 +20,7 @@ export function Runner({ m }: { m: Me }) {
         </Anchor>
       }
     >
+      <HostedAiRunner owner={m.user.email} />
       {m.runner && (
         <Group>
           <Badge color={m.runner.status === "ok" ? "success" : "warning"} variant="light">
@@ -68,6 +70,7 @@ export function Runner({ m }: { m: Me }) {
           >
             {m.runner ? "Replace" : "Connect"}
           </Button>
+          <HostedAiRunner owner={m.user.email} />
           {m.runner && (
             <Button
               variant="light"
