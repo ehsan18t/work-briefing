@@ -1,0 +1,53 @@
+# Dedicated, opt-in job. Never add provider, database, legacy job or PAT credentials here.
+name: hosted-ai
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+        description: Worker-issued app run UUID
+      hosted_ai_v1:
+        required: true
+        default: false
+        type: boolean
+        description: Hosted transcript v1 marker
+permissions: {}
+jobs:
+  transcript:
+    name: hosted-transcript-v1
+    if: ${{ inputs.hosted_ai_v1 && github.ref_type == 'tag' && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout frozen release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify release files
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sha256sum --check --strict release/hosted-ai.sha256
+      - name: Run isolated collector
+        shell: bash
+        env:
+          WB_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -eu
+          files="$(mktemp -d)"
+          chmod 755 "$files"
+          # An explicitly reviewed closure, not the checkout, home, Docker socket or GitHub workspace.
+          for path in core/__init__.py core/ai_work_units.py jobs/__init__.py jobs/ai_client.py jobs/ai_http_client.py jobs/hosted_release.py; do
+            install -D -m 0444 "$path" "$files/$path"
+          done
+          docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges --user 65534:65534 \
+            --platform linux/amd64 --mount "type=bind,src=$files,dst=/app,readonly" --workdir /app \
+            --env WB_RUN_ID --env ACTIONS_ID_TOKEN_REQUEST_URL --env ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            docker.io/library/python@sha256:2250ab58be81eeb3fc8bf1aed26c0cf3f3067a82646d2d769e032613e7432d7f \
+            python -I -S -B -c 'import sys; sys.path.insert(0,"/app"); from jobs.hosted_release import main; sys.exit(main())'

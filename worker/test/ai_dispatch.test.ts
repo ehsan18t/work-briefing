@@ -15,11 +15,11 @@ const release = Object.freeze({
   releaseDigest: `sha256:${"b".repeat(64)}`,
 });
 const base = "https://api.github.com/repos/fixture/repo",
-  workflow = ".github/workflows/refresh.yml";
+  workflow = ".github/workflows/hosted-ai.yml";
 const ref = `refs/tags/${release.tag}`,
   releaseUrl = `${base}/releases/tags/${release.tag}`,
   tagUrl = `${base}/git/ref/tags/${release.tag}`,
-  postUrl = `${base}/actions/workflows/refresh.yml/dispatches`;
+  postUrl = `${base}/actions/workflows/hosted-ai.yml/dispatches`;
 const repo = { id: 11, full_name: "fixture/repo" };
 const published = {
   id: 29,

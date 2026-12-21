@@ -3,7 +3,7 @@
 import type { Db } from "./db.ts";
 
 const API = "https://api.github.com/repos/";
-const WORKFLOW = ".github/workflows/refresh.yml";
+export const HOSTED_WORKFLOW = ".github/workflows/hosted-ai.yml";
 const MS = "(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -26,7 +26,7 @@ type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 const restId = (v: string) => typeof v === "string" && /^[1-9][0-9]{0,15}$/u.test(v) && safeId(Number(v));
 
-function valid(release: DispatchRelease) {
+export function validHostedRelease(release: DispatchRelease) {
   const { repo, repositoryId, tag, releaseId, commitSha, releaseDigest } = release;
   return (
     [repo, tag, commitSha, releaseDigest].every((x) => typeof x === "string") &&
@@ -44,7 +44,7 @@ function valid(release: DispatchRelease) {
 }
 
 // Decode only a small, successful response from exactly the requested endpoint. No remote error body is surfaced.
-async function json(
+export async function githubResponse(
   fetcher: Fetcher,
   url: string,
   headers: HeadersInit,
@@ -55,9 +55,13 @@ async function json(
     headers,
     redirect: "error",
     signal: AbortSignal.timeout(8_000),
-    ...(body === undefined ? {} : { body }),
+    ...(body === undefined ? { cache: "no-store" } : { body }),
   });
   if (res.status !== 200 || res.redirected || (res.url && res.url !== url) || !res.body) return null;
+  // No cached control evidence. An intermediary that reports serving an aged
+  // response cannot establish a current run, job or check.
+  const age = res.headers.get("Age");
+  if (body === undefined && age !== null && age !== "0") return null;
   const reader = res.body.getReader(),
     decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let size = 0,
@@ -123,13 +127,13 @@ export async function dispatchHostedAi(
     if (
       typeof run !== "string" ||
       !uuid.test(run) ||
-      !valid(r) ||
+      !validHostedRelease(r) ||
       typeof token !== "string" ||
       !/^[A-Za-z0-9._-]{1,1024}$/u.test(token)
     )
       return "not_confirmed";
     const ref = `refs/tags/${r.tag}`,
-      args = [run, r.repositoryId, ref, `${r.repo}/${WORKFLOW}@${ref}`, r.commitSha, r.releaseDigest];
+      args = [run, r.repositoryId, ref, `${r.repo}/${HOSTED_WORKFLOW}@${ref}`, r.commitSha, r.releaseDigest];
     const nonce = crypto.randomUUID();
     const [[intent] = [], [frozen] = []] = await control.tx([
       {
@@ -153,8 +157,8 @@ export async function dispatchHostedAi(
         "User-Agent": "work-briefing",
         "X-GitHub-Api-Version": "2026-03-10",
       };
-    if (!sameRepo(await json(fetcher, base, headers), r)) return "not_confirmed";
-    const release = await json(fetcher, `${base}/releases/tags/${encodeURIComponent(r.tag)}`, headers);
+    if (!sameRepo(await githubResponse(fetcher, base, headers), r)) return "not_confirmed";
+    const release = await githubResponse(fetcher, `${base}/releases/tags/${encodeURIComponent(r.tag)}`, headers);
     if (
       !release ||
       !safeId(release.id) ||
@@ -166,7 +170,7 @@ export async function dispatchHostedAi(
       !Number.isFinite(Date.parse(release.published_at))
     )
       return "not_confirmed";
-    const tag = await json(fetcher, `${base}/git/ref/tags/${encodeURIComponent(r.tag)}`, headers);
+    const tag = await githubResponse(fetcher, `${base}/git/ref/tags/${encodeURIComponent(r.tag)}`, headers);
     if (tag?.ref !== ref || !obj(tag.object) || tag.object.type !== "commit" || tag.object.sha !== r.commitSha)
       return "not_confirmed";
     const guard = {
@@ -175,9 +179,9 @@ export async function dispatchHostedAi(
       args: [...args, run, nonce, generation, selection],
     };
     await control.tx([], guard, "read");
-    const receipt = await json(
+    const receipt = await githubResponse(
       fetcher,
-      `${base}/actions/workflows/refresh.yml/dispatches`,
+      `${base}/actions/workflows/hosted-ai.yml/dispatches`,
       headers,
       JSON.stringify({ ref, inputs: { run_id: run, hosted_ai_v1: "true" } }),
     );
@@ -186,7 +190,7 @@ export async function dispatchHostedAi(
       runUrl = `${base}/actions/runs/${id}`,
       htmlUrl = `https://github.com/${r.repo}/actions/runs/${id}`;
     if (receipt.run_url !== runUrl || receipt.html_url !== htmlUrl) return "not_confirmed";
-    const detail = await json(fetcher, runUrl, headers);
+    const detail = await githubResponse(fetcher, runUrl, headers);
     if (
       !detail ||
       detail.id !== receipt.workflow_run_id ||
@@ -195,7 +199,7 @@ export async function dispatchHostedAi(
       detail.head_sha !== r.commitSha ||
       detail.head_branch !== r.tag ||
       typeof detail.path !== "string" ||
-      ![WORKFLOW, `${WORKFLOW}@${r.tag}`, `${WORKFLOW}@${ref}`].includes(detail.path) ||
+      ![HOSTED_WORKFLOW, `${HOSTED_WORKFLOW}@${r.tag}`, `${HOSTED_WORKFLOW}@${ref}`].includes(detail.path) ||
       !sameRepo(detail.repository, r) ||
       !sameRepo(detail.head_repository, r)
     )

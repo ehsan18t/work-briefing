@@ -53,6 +53,25 @@ export function buildProviderRequest(
   messages: RenderedMessages,
   maxOutputTokens: number,
 ): ProviderRequest | null {
+  return encode(connection, messages, maxOutputTokens, false);
+}
+
+/** Exact real-recipe input, not an implicit conversion from the synthetic system/user renderer. */
+export function buildTranscriptProviderRequest(
+  connection: Connection,
+  recipe: "transcript.extract.legacy-yaml:v1",
+  messages: RenderedMessages,
+  maxOutputTokens: number,
+): ProviderRequest | null {
+  return recipe === "transcript.extract.legacy-yaml:v1" ? encode(connection, messages, maxOutputTokens, true) : null;
+}
+
+function encode(
+  connection: Connection,
+  messages: RenderedMessages,
+  maxOutputTokens: number,
+  transcript: boolean,
+): ProviderRequest | null {
   if (!exactDto(connection, connectionFields)) return null;
   const entry = catalog.find(
     (e) => e.provider === connection.provider && e.protocol === connection.protocol && e.model === connection.model,
@@ -67,26 +86,25 @@ export function buildProviderRequest(
     return null;
   if (
     !Array.isArray(messages) ||
-    messages.length !== 2 ||
-    Reflect.ownKeys(messages).length !== 3 ||
+    messages.length !== (transcript ? 1 : 2) ||
+    Reflect.ownKeys(messages).length !== messages.length + 1 ||
     !ownDataField(messages, "0") ||
-    !ownDataField(messages, "1")
+    (!transcript && !ownDataField(messages, "1"))
   )
     return null;
-  const system = messages[0],
-    user = messages[1];
+  const system = transcript ? undefined : messages[0],
+    user = messages[transcript ? 0 : 1];
   if (
-    !exactDto(system, ["role", "content"]) ||
+    (!transcript &&
+      (!exactDto(system, ["role", "content"]) || system?.role !== "system" || !boundedText(system.content, 32768))) ||
     !exactDto(user, ["role", "content"]) ||
-    system?.role !== "system" ||
     user?.role !== "user" ||
-    !boundedText(system.content, 32768) ||
     !boundedText(user.content, 32768)
   )
     return null;
   // Produce exactly the provider fields; no user-supplied endpoints, tools, headers or options.
   const parts = [
-    { role: "system", content: system.content },
+    ...(system ? [{ role: "system", content: system.content }] : []),
     { role: "user", content: user.content },
   ];
   let url: string;
@@ -97,7 +115,7 @@ export function buildProviderRequest(
       if (entry.protocol === "generate_content") {
         url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent";
         body = {
-          systemInstruction: { parts: [{ text: system.content }] },
+          ...(system ? { systemInstruction: { parts: [{ text: system.content }] } } : {}),
           contents: [{ role: "user", parts: [{ text: user.content }] }],
           generationConfig: { maxOutputTokens },
         };

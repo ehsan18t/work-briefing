@@ -146,3 +146,65 @@ If a run fails and quiet logs do not show enough detail, open **Settings -> Conn
 | **The job never claimed this run** | Check your fork's **Actions** tab to confirm workflows are enabled, and verify `TURSO_AUTH_TOKEN` has not expired. |
 | **AI extraction: Quota used / Partial** | Your daily Gemini API quota was reached. All synced data is saved; remaining chunks will finish on the next run after midnight Pacific (or process them immediately with [docs/MANUAL_AI.md](MANUAL_AI.md)). |
 | **Switching Google accounts** | Connecting a different Google account prompts for confirmation. Read cursors reset for the new account while existing tasks remain until you close them. |
+
+### Isolated hosted-AI release (separate from legacy refresh)
+
+Do not put provider keys, Turso credentials, the legacy job key, or a personal
+access token in the hosted-AI job. Do not point an AI grant at `refresh.yml`.
+Normal manual, scheduled and Sync only refreshes keep their existing workflow.
+The hosted workflow is dispatch-only, has no matrix, uploads no artifacts and
+prints only a terminal category. Direct launches are **not** grants.
+
+* `.github/workflows/hosted-ai.yml` checks out the exact event commit. Its
+  Ubuntu-hosted job verifies `release/hosted-ai.sha256` before starting the
+  single Python collector in a read-only, unprivileged container. The digest
+  pins the [official Python Linux/amd64 image](https://github.com/docker-library/repo-info/blob/master/repos/python/remote/3.13-slim-bookworm.md);
+  Python runs in isolated no-site mode, with a reviewed standard-library-only
+  import closure. No package installation, cache restore, dependencies from
+  `requirements.txt`, mutable image tag, repository token or workspace mount.
+  If code, image or workflow changes, refresh the lock from the exact release
+  files, review the full diff, and approve a **new immutable release**. Do not
+  silently replace an old approval or disable verification to adopt a fork.
+* The reviewed launcher pins the Work Briefing installation origin. For a
+  different installation, change it in the collector, review and register a
+  different immutable release. Never put a destination in workflow inputs.
+  Only the app run UUID and protocol marker cross the dispatch boundary.
+  The collector requests a fresh [GitHub job identity token](https://docs.github.com/en/actions/reference/security/oidc)
+  for the installation's `/ai/runner` audience on each RPC. It never receives a
+  database credential or fetches the source text; the authenticated prepare
+  RPC supplies only the committed references and expected render identity.
+  A denied/missing prepare, expired claim, ambiguous execution or unverified
+  receipt stops the job. The Worker owns checkpoint apply and authoritative
+  reconciliation. The job can reconcile an Accepted reply once using its bound
+  attempt, never upload the reply or checkpoint. An Accepted-only response
+  remains held unless the Worker independently proves that the exact signed
+  checkpoint was committed.
+* The independently operator-approved Worker control record must bind the
+  reviewed numeric GitHub owner and repository IDs, exact OIDC subject,
+  immutable published release ID and exact fully qualified lightweight tag, checkout SHA,
+  and `sha256:` plus the SHA-256 of the **raw lock file bytes** (not of a JSON
+  wrapper or a runner-supplied string). The server independently checks the
+  confirmed workflow run, attempt, exact commit, repo identity, step status,
+  GitHub Actions check run/suite and release files against that record. The
+  exact registered subject can use GitHub's
+  [immutable ID-qualified subject format](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
+  or the legacy name-only format, but the token never chooses the format and
+  both require matching owner/repo IDs from GitHub's live REST evidence. The
+  verifier bypasses cache for those reads and rejects aged responses. It
+  rechecks that the approval did not change while fetching the proof.
+  The Worker-side GitHub credential needs Contents read and Actions read/write
+  for narrowly scoped dispatch and verification, and Checks read to verify the
+  running check. It does not enter the job. No matching proof means no AI.
+  Keep activation disabled until the durable Control admission exists:
+  rotation/revocation of the subject, owner or release must invalidate old
+  grants in the final reservations transaction, not just on the next attestation.
+* Before enabling this path, check qualifying GitHub API/tag and runtime
+  behavior in a separately approved **secret-free** installation with a dummy
+  Worker and zero provider credentials/data. Check real host/token URL shape,
+  job labels, job-step/check status and readiness lag, image startup, and the
+  REST head branch and dispatch receipt for the exact fully qualified immutable
+  tag. This repository's synthetic tests do not establish
+  live compatibility. Never retry a failed tag spelling on a branch, infer an
+  absent check run, dispatch automatically after ambiguous delivery, or use
+  legacy refresh to recover. Account/data/billing approvals, trusted receipts
+  and deployment are separate.
