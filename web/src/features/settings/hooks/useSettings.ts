@@ -3,7 +3,6 @@ import { getRouteApi } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../../api";
 import { useAiOverview } from "../../ai/hooks/useAiPanel";
-import { aiSettingsRoute } from "../../ai/settingsRoute";
 
 const route = getRouteApi("/settings");
 
@@ -11,14 +10,11 @@ const settingSections = [
   { value: "profile", label: "Profile" },
   { value: "projects", label: "Projects" },
   { value: "sources", label: "Sources" },
-  { value: "model", label: "Model" },
+  { value: "ai", label: "AI connections and presets" },
   { value: "brief", label: "Brief" },
   { value: "notifications", label: "Notifications" },
   { value: "connections", label: "Connections" },
 ];
-
-const aiSection = { value: "ai", label: "AI connections and presets" };
-const withAi = [...settingSections, aiSection];
 
 export function useSettings() {
   const { tab, ...search } = route.useSearch();
@@ -32,9 +28,7 @@ export function useSettings() {
   });
 
   const ai = useAiOverview(me.data?.user.email ?? "");
-  const aiRoute = aiSettingsRoute(tab === aiSection.value, ai);
-  const sections = aiRoute.showLink ? withAi : settingSections;
-  const selected = aiRoute.detail ? aiSection : settingSections.find((section) => section.value === tab);
+  const selected = settingSections.find((section) => section.value === tab);
   const previous = useRef(selected);
   const back = useRef<HTMLAnchorElement>(null);
   const index = useRef<HTMLElement>(null);
@@ -50,7 +44,7 @@ export function useSettings() {
   }, [selected]);
   return {
     ai,
-    sections,
+    sections: settingSections,
     selected,
     search,
     me,

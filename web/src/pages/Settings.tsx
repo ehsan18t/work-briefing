@@ -1,6 +1,7 @@
-import { Alert, Loader } from "@mantine/core";
+import { Alert, Anchor, Loader } from "@mantine/core";
 import { IconArrowLeft, IconChevronRight } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
+import { ApiError } from "../api";
 import { LoadError } from "../design-system/composites/layout/LoadError";
 import { PageHeader } from "../design-system/composites/layout/PageHeader";
 import { AiSettingsPanel } from "../features/ai/AiSettingsPanel";
@@ -46,14 +47,38 @@ export function Settings() {
             ) : ai.error ? (
               <LoadError
                 title="AI settings unavailable"
-                message="Could not load the current configuration."
+                message={
+                  ai.error instanceof ApiError && ai.error.status === 404
+                    ? "This Worker does not serve the AI settings endpoint. Check that the web app and Worker are on the same release."
+                    : "Could not read AI settings. Retry. If this persists, ask your instance owner to check the Worker connection and Control database migrations."
+                }
                 onRetry={() => ai.refetch()}
               />
             ) : ai.isPending ? (
               <Loader size="sm" role="status" aria-label="Loading AI settings" />
+            ) : ai.data?.capabilities?.configuration === false ? (
+              <Alert title="AI connections setup" color="accent">
+                Provider settings are turned off on this Worker. Once set up, you can save multiple named keys for the
+                same provider and order them in presets. The instance owner can enable configuration with
+                AI_SETTINGS_CONFIG=enabled and configure a separate AI_SETTINGS_KEY_V1 secret. This does not enable runs
+                or spending. See the{" "}
+                <Anchor
+                  href="https://github.com/ehsan18t/work-briefing/blob/main/docs/CREDENTIALS_SETUP.md#ai-connections-and-presets-configuration-only"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  AI connections setup guide
+                </Anchor>
+                .
+              </Alert>
+            ) : !ai.data?.settings ? (
+              <LoadError
+                title="AI settings unavailable"
+                message="Unexpected settings response. Check the Worker version."
+                onRetry={() => ai.refetch()}
+              />
             ) : (
-              me.data &&
-              ai.data?.settings && (
+              me.data && (
                 <AiSettingsPanel
                   key={me.data.user.email}
                   owner={me.data.user.email}
@@ -90,7 +115,6 @@ export function Settings() {
                 setGoogleBlocked={setGoogleBlocked}
                 tab={tab}
                 initial={settings.data.settings}
-                defaults={settings.data.defaults}
                 version={settings.data.version}
                 needsSave={me.data?.settings_saved === false || Boolean(settings.data.invalid)}
               />

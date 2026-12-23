@@ -27,6 +27,13 @@ jobs:
       - run: npm run typecheck:full
       - run: npm test
       - run: npx vite build --config web/vite.config.ts
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Verify AI settings in a mobile browser (offline fixture)
+        run: |
+          python -m pip install --only-binary=:all: playwright==1.62.0
+          CHROMIUM_BIN="$(command -v google-chrome)" python scripts/smoke/ai-settings.py
 
   python:
     runs-on: ubuntu-latest

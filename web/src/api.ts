@@ -107,6 +107,10 @@ async function call<T>(method: string, path: string, data?: unknown, redirect?: 
     init.headers = { ...init.headers, "Content-Type": "application/json" };
   }
   const res = await fetch(path, init);
+  // An unmatched API route on an older dev Worker/proxy may return an HTML or text 404.
+  // A request to read AI settings cannot indicate an expired session via a 404.
+  if (method === "GET" && path === "/api/ai/settings" && res.status === 404)
+    throw new ApiError(404, "not_found", "AI settings endpoint not found.", {});
   const text = await res.text();
   if (res.ok) return JSON.parse(text || "{}");
 
