@@ -10,7 +10,7 @@ export function showSyncOnlyShortcut(result: {
   const view = data?.settings;
   return !!(
     !isError &&
-    data?.capabilities.configuration &&
+    data &&
     view &&
     (data.capabilities.key_write || view.connections.some((c) => !c.deleted) || view.presets.some((p) => !p.deleted))
   );

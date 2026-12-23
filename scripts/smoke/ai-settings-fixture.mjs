@@ -20,8 +20,9 @@ console.log(JSON.stringify({ session }));
 for await (const line of createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
   if (m.state) {
-    env.AI_SETTINGS_CONFIG = m.state === "off" ? "" : "enabled";
-    env.AI_SETTINGS_KEY_V1 = m.state === "on" ? settingsKey : "";
+    if (m.state === "key-present") env.AI_SETTINGS_KEY_V1 = settingsKey;
+    else if (m.state === "key-missing") delete env.AI_SETTINGS_KEY_V1;
+    else throw new Error("Unexpected fixture state");
     console.log("{}");
     continue;
   }

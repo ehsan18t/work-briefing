@@ -1,4 +1,4 @@
-import { Alert, Anchor, Loader } from "@mantine/core";
+import { Alert, Loader } from "@mantine/core";
 import { IconArrowLeft, IconChevronRight } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { ApiError } from "../api";
@@ -56,21 +56,6 @@ export function Settings() {
               />
             ) : ai.isPending ? (
               <Loader size="sm" role="status" aria-label="Loading AI settings" />
-            ) : ai.data?.capabilities?.configuration === false ? (
-              <Alert title="AI connections setup" color="accent">
-                Provider settings are turned off on this Worker. Once set up, you can save multiple named keys for the
-                same provider and order them in presets. The instance owner can enable configuration with
-                AI_SETTINGS_CONFIG=enabled and configure a separate AI_SETTINGS_KEY_V1 secret. This does not enable runs
-                or spending. See the{" "}
-                <Anchor
-                  href="https://github.com/ehsan18t/work-briefing/blob/main/docs/CREDENTIALS_SETUP.md#ai-connections-and-presets-configuration-only"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  AI connections setup guide
-                </Anchor>
-                .
-              </Alert>
             ) : !ai.data?.settings ? (
               <LoadError
                 title="AI settings unavailable"

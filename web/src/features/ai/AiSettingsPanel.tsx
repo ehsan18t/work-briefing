@@ -1,4 +1,4 @@
-import { Button, Group, Stack, Text } from "@mantine/core";
+import { Alert, Anchor, Button, Group, Stack, Text } from "@mantine/core";
 import {
   AI_CONTEXTS,
   AI_STAGES,
@@ -32,6 +32,8 @@ export function AiSettingsPanel({
 }) {
   const p = useAiPanel(owner);
   const action = p.action;
+  const hasSavedConnections = view.connections.some((c) => !c.deleted);
+  const hasSelectablePreset = view.presets.some((preset) => preset.selectable);
   const impact = action?.type === "delete" ? aiDeletionImpact(action.view, action.kind, action.id) : null;
   const run = (send: () => Promise<unknown>) => {
     void p.write(send).catch(() => {});
@@ -49,15 +51,27 @@ export function AiSettingsPanel({
           use a preset today. Ordinary refreshes and scheduled jobs do not switch providers here.
         </Text>
         {!writable && (
-          <Text role="status">
-            Credential storage is unavailable. Ask the instance owner to check the AI_SETTINGS_KEY_V1 Worker secret and
-            provider catalog. Existing connections can still be disabled or deleted, and presets deleted.
-          </Text>
+          <Alert
+            title={hasSavedConnections ? "Credential storage is unavailable" : "Set up credential storage"}
+            color="accent"
+          >
+            {hasSavedConnections
+              ? "Restore the original AI_SETTINGS_KEY_V1 Worker secret to add, edit or enable connections. Existing connections can still be disabled or deleted."
+              : "The instance owner needs to configure the AI_SETTINGS_KEY_V1 Worker secret before you can save provider keys. It encrypts stored credentials and is not a provider key."}{" "}
+            You can manage presets without the key. See the{" "}
+            <Anchor
+              href="https://github.com/ehsan18t/work-briefing/blob/main/docs/CREDENTIALS_SETUP.md#ai-connections-and-presets-configuration-only"
+              target="_blank"
+              rel="noreferrer"
+            >
+              AI connections setup guide
+            </Anchor>
+          </Alert>
         )}
         <Text role="status">{p.notice}</Text>
       </Section>
       <Section title="Saved connections">
-        {!view.connections.some((c) => !c.deleted) && <Text>No connections saved.</Text>}
+        {!hasSavedConnections && <Text>No connections saved.</Text>}
         {view.connections
           .filter((c) => !c.deleted)
           .map((c) => (
@@ -118,16 +132,15 @@ export function AiSettingsPanel({
                 <Text size="sm">Empty order</Text>
               )}
               <Group gap="xs">
-                {writable && (
-                  <Button
-                    type="button"
-                    variant="default"
-                    disabled={p.busy}
-                    onClick={() => p.select({ type: "preset", preset: x })}
-                  >
-                    Edit preset order
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="default"
+                  disabled={p.busy}
+                  aria-label={`Edit preset order: ${presetName(x.id, view.presets)}`}
+                  onClick={() => p.select({ type: "preset", preset: x })}
+                >
+                  Edit preset order
+                </Button>
                 <Button
                   type="button"
                   variant="subtle"
@@ -141,9 +154,7 @@ export function AiSettingsPanel({
             </Stack>
           ))}
       </Section>
-      {writable && (
-        <PresetEditor connections={view.connections} onSave={(draft) => p.write(() => api.createAiPreset(draft))} />
-      )}
+      <PresetEditor connections={view.connections} onSave={(draft) => p.write(() => api.createAiPreset(draft))} />
       {AI_CONTEXTS.map((context) => (
         <Section key={context} title={contextLabels[context]}>
           {AI_STAGES.map((stage) => (
@@ -155,7 +166,8 @@ export function AiSettingsPanel({
                   view.presets,
                 )}
               </Text>
-              {writable && (
+              {(hasSelectablePreset ||
+                view.bindings.some((b) => b.context === context && b.stage === stage && b.preset_id !== null)) && (
                 <Button
                   type="button"
                   variant="default"
@@ -168,7 +180,7 @@ export function AiSettingsPanel({
               )}
             </Group>
           ))}
-          {writable && (
+          {(hasSelectablePreset || view.bindings.some((b) => b.context === context && b.preset_id !== null)) && (
             <Button
               type="button"
               variant="default"
@@ -190,7 +202,7 @@ export function AiSettingsPanel({
           />
         </ResponsiveDialog>
       )}
-      {writable && action?.type === "preset" && (
+      {action?.type === "preset" && (
         <ResponsiveDialog opened title="Edit preset" onClose={p.close}>
           <AiEditPreset
             preset={action.preset}
@@ -200,7 +212,7 @@ export function AiSettingsPanel({
           />
         </ResponsiveDialog>
       )}
-      {writable && action?.type === "binding" && (
+      {action?.type === "binding" && (
         <ResponsiveDialog opened title="Choose a preset" onClose={p.close}>
           <AiAssignment
             context={action.context}
