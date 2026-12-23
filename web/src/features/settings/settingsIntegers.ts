@@ -24,7 +24,6 @@ const fields = [
   ["drive_transcripts.min_substantive_chars", "Sources", "Minimum characters"],
   ["jira.lookback_days", "Sources: Jira", "Look back (days)"],
   ["github.lookback_days", "Sources: GitHub", "Look back (days)"],
-  ["llm.max_validation_retries", "Model", "Retries for invalid replies"],
   ["money.early_salary_day", "Notifications", "Early salary cutoff day"],
 ] as const;
 

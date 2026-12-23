@@ -44,12 +44,14 @@ export function AiSettingsPanel({
     <Stack gap="xl">
       <Section title="AI connections and presets">
         <Text>
-          These settings do not run AI, authorize spending or permit data to be sent to any provider. The existing Model
-          settings are separate.
+          Save named provider connections, then choose their order in reusable presets. Saving or assigning a preset
+          does not run AI, authorize spending, or send data. Only a separately set up and approved transcript run can
+          use a preset today. Ordinary refreshes and scheduled jobs do not switch providers here.
         </Text>
         {!writable && (
           <Text role="status">
-            Credential storage is unavailable. You can still disable or delete saved connections and delete presets.
+            Credential storage is unavailable. Ask the instance owner to check the AI_SETTINGS_KEY_V1 Worker secret and
+            provider catalog. Existing connections can still be disabled or deleted, and presets deleted.
           </Text>
         )}
         <Text role="status">{p.notice}</Text>

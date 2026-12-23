@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api } from "../../../api";
 import { useAiOverview } from "../../../features/ai/hooks/useAiPanel";
-import { aiSettingsRoute } from "../../../features/ai/settingsRoute";
+import { showSyncOnlyShortcut } from "../../../features/ai/syncOnlyAvailability";
 
 // Disabled in work presentation. Configuration visibility is not permission to invoke AI.
 export function useSyncOnly(enabled: boolean) {
@@ -10,7 +10,7 @@ export function useSyncOnly(enabled: boolean) {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled });
   const owner = enabled && me.isSuccess ? me.data.user.email : "";
   const overview = useAiOverview(owner);
-  const visible = !!owner && aiSettingsRoute(false, overview).showLink;
+  const visible = !!owner && showSyncOnlyShortcut(overview);
   const locked = useRef(false);
   const request = useMutation({
     mutationFn: api.syncOnly,

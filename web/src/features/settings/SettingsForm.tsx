@@ -7,7 +7,6 @@ import { useGoogleConnectGuard } from "./hooks/useGoogleConnectGuard";
 import { useGoogleOptions } from "./hooks/useGoogleOptions";
 import { useSettingsForm } from "./hooks/useSettingsForm";
 import { useSettingsLeaveGuard } from "./hooks/useSettingsLeaveGuard";
-import { ModelSettings } from "./ModelSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { Profile } from "./Profile";
 import { Projects } from "./Projects";
@@ -21,7 +20,7 @@ export function SettingsForm(props: SettingsFormProps & { setGoogleBlocked: (blo
   const { form, opts, dirty, pending, save, conflict, comparing, comparison } = settings;
   const leave = useSettingsLeaveGuard(dirty || pending);
   useGoogleConnectGuard(dirty || pending, props.setGoogleBlocked);
-  const { tab, defaults, needsSave } = props;
+  const { tab, needsSave } = props;
   const spaces = useGoogleOptions("spaces");
   const calendars = useGoogleOptions("calendars");
   const folders = useGoogleOptions("folders");
@@ -34,7 +33,6 @@ export function SettingsForm(props: SettingsFormProps & { setGoogleBlocked: (blo
           <Sources form={form} opts={opts} spaces={spaces} calendars={calendars} folders={folders} />
         </Stack>
       )}
-      {tab === "model" && <ModelSettings form={form} defaults={defaults} />}
       {tab === "brief" && (
         <Stack gap="xl">
           <BriefSettings form={form} />
