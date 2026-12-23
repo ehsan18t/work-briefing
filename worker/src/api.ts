@@ -1,5 +1,6 @@
 // /api/*: the website's API. The user always comes from the session, a bot key or a job key.
 import { agendaNotes } from "./agenda_notes.ts";
+import { handleJobAiRoutes } from "./ai_job_routes.ts";
 import { HOSTED_JOB, handleHostedJob, handleHostedOwner, hostedOwnerPath } from "./ai_run_api.ts";
 import { controlHostedRecovery, type HostedRuntime } from "./ai_runtime.ts";
 import { handleAiSettings } from "./ai_settings_api.ts";
@@ -114,6 +115,11 @@ export async function handleApi(
     const user = await userByKey(env, "job", bearer(req));
     if (!user) throw new HttpError(401, "bad_key", "Job key refused.");
     return json(await accessToken(env, workspace(env, user), user));
+  }
+  if (path === "/api/job/ai-routes" && method === "POST") {
+    const user = await userByKey(env, "job", bearer(req));
+    if (!user) throw new HttpError(401, "bad_key", "Job key refused.");
+    return handleJobAiRoutes(req, env, user);
   }
 
   const user = await sessionUser(req, env);

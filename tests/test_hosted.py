@@ -521,6 +521,38 @@ class Claims(unittest.TestCase):
         self.assertEqual(refresh.claim(self.remote, run_id, False), (run_id, 2))
 
 
+def preset_routes(
+    *,
+    transcript: list[dict[str, Any]] | None = None,
+    extraction: list[dict[str, Any]] | None = None,
+    review: list[dict[str, Any]] | None = None,
+    context: str = "interactive",
+    api_key: str = "fixture-provider-key",
+) -> dict[str, Any]:
+    default = [{
+        "id": "conn-1",
+        "name": "OpenCode",
+        "provider": "opencode_console",
+        "protocol": "chat_completions",
+        "model": "deepseek-v4.1-flash",
+        "account_id": None,
+        "api_key": api_key,
+    }]
+
+    def stage(routes: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+        chosen = default if routes is None else routes
+        return {"preset_id": "preset-1", "preset_name": "Daily Briefing", "routes": chosen} if chosen else None
+
+    return {
+        "context": context,
+        "stages": {
+            "transcript_extraction": stage(transcript),
+            "task_note_extraction": stage(extraction),
+            "evidence_review": stage(review),
+        },
+    }
+
+
 class JobRun(unittest.TestCase):
     """The whole job with the providers replaced, checking logs and final states."""
 
@@ -538,14 +570,25 @@ class JobRun(unittest.TestCase):
         self.remote.execute("INSERT INTO runs(id, trigger, state, created_at) VALUES (?, 'web', 'dispatched', 'x')", (self.run_id,))
         self.env = {
             "TURSO_DATABASE_URL": "https://example.turso.io", "TURSO_AUTH_TOKEN": "t",
-            "BRIEFING_RUN_ID": self.run_id, "GITHUB_TOKEN": "", "JIRA_API_TOKEN": "", "GEMINI_API_KEY": "",
+            "BRIEFING_RUN_ID": self.run_id, "GITHUB_TOKEN": "", "JIRA_API_TOKEN": "",
         }
+        self.ai_routes: dict[str, Any] | None = None
+
+    def enable_ai(self, routes: dict[str, Any] | None = None, *, api_key: str = "fixture-provider-key") -> None:
+        self.env["BRIEFING_API_URL"] = "https://briefing.example.com"
+        self.env["BRIEFING_JOB_KEY"] = "wbj_test"
+        self.ai_routes = preset_routes(api_key=api_key) if routes is None else routes
 
     def run_job(self, sync: Any, debug: bool = False) -> tuple[int, str]:
         out = io.StringIO()
         env = {**self.env, "BRIEFING_DEBUG": "true" if debug else "false", "GITHUB_TOKEN": "gh"}
+        empty_routes = {
+            "context": "interactive",
+            "stages": {"transcript_extraction": None, "task_note_extraction": None, "evidence_review": None},
+        }
         with mock.patch.dict("os.environ", env), \
                 mock.patch.object(refresh, "Hrana", lambda url, token: self.remote), \
+                mock.patch("jobs.broker.fetch_ai_routes", lambda api, key, context="interactive": self.ai_routes or empty_routes), \
                 mock.patch("app.run_all_syncs", sync), \
                 mock.patch("jobs.discover.discover", lambda config: {}), \
                 redirect_stdout(out), redirect_stderr(out):
@@ -744,7 +787,7 @@ class JobRun(unittest.TestCase):
         def outage(*_: Any, **__: Any) -> None:
             raise RuntimeError(f"flash-lite: 503 UNAVAILABLE {SENTINEL}")
 
-        self.env["GEMINI_API_KEY"] = "test-key"
+        self.enable_ai()
         with mock.patch("app.extract_pending_transcripts", outage):
             code, out = self.run_job(sync)
         self.assertEqual(code, 0)
@@ -763,7 +806,7 @@ class JobRun(unittest.TestCase):
         def outage(*_: Any, **__: Any) -> None:
             raise RuntimeError(f"hydrogen: 503 UNAVAILABLE high demand {SENTINEL}")
 
-        self.env["GEMINI_API_KEY"] = "gemini-secret-value"
+        self.enable_ai(api_key="provider-secret-value")
         with mock.patch("app.extract_pending_transcripts", outage):
             code, out = self.run_job(sync)
         self.assertEqual(code, 0)
@@ -772,6 +815,7 @@ class JobRun(unittest.TestCase):
         self.assertIn("hydrogen: 503 UNAVAILABLE high demand", log)
         self.assertIn("[github] HTTP 503, retrying", log)
         self.assertIn("token=***", log)
+        self.assertNotIn("provider-secret-value", log)
         self.assertNotIn("120 new message", log)  # progress, not trouble
         self.assertNotIn(f"ghp_{SENTINEL}", log)
         # The public output is unchanged: no details there.
@@ -812,14 +856,15 @@ class JobRun(unittest.TestCase):
         calls: list[str] = []
 
         class FailingClient:
-            def __init__(self, spec: Any, counter: Any):
+            def __init__(self, spec: Any, counter: Any, **_: Any):
                 self.spec = spec
+                self.counter = counter
 
             def generate(self, *_: Any, **__: Any) -> Any:
                 calls.append("gen")
                 raise RuntimeError("flash-lite: 503 UNAVAILABLE")
 
-        self.env["GEMINI_API_KEY"] = "test-key"
+        self.enable_ai()
         with mock.patch("core.llm.LLMClient", FailingClient):
             code, _ = self.run_job(lambda db, config, **_: set())
         self.assertEqual(code, 0)
@@ -834,8 +879,10 @@ class JobRun(unittest.TestCase):
                 conn.execute("INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('T-001', 'Synced', 'x', 'x')")
             return set()
 
-        self.env["GEMINI_API_KEY"] = "test-key"
-        with mock.patch("core.llm.LLMClient"), \
+        from types import SimpleNamespace
+
+        self.enable_ai()
+        with mock.patch("core.llm.LLMClient", lambda spec, counter, **_: SimpleNamespace(spec=spec, counter=counter)), \
                 mock.patch("app.chunk_budget", side_effect=ValueError("chunk.input_tokens is too small")):
             code, out = self.run_job(sync)
         self.assertEqual(code, 0)
@@ -862,24 +909,28 @@ class JobRun(unittest.TestCase):
         def preflight(*_: Any, **__: Any) -> None:
             raise AssertionError("the hosted job must not refuse a backlog up front")
 
-        self.env["GEMINI_API_KEY"] = "test-key"
+        from types import SimpleNamespace
+
+        self.enable_ai()
         batches = [("B-1", "prompt")] * len(outcomes)
-        with mock.patch("core.llm.LLMClient"), mock.patch("core.extract.next_batch", side_effect=[*batches, None]), \
+        with mock.patch(
+                "core.llm.LLMClient",
+                lambda spec, counter, **_: SimpleNamespace(spec=spec, counter=counter, count_tokens=lambda t: len(t) // 4),
+            ), \
+                mock.patch("core.extract.next_batch", side_effect=[*batches, None]), \
                 mock.patch("app.chunk_budget", return_value=1000), mock.patch("app.process_chunk", process), \
                 mock.patch("app.review_open"), mock.patch("app.preflight", preflight):
             self.run_job(lambda db, config, **_: set())
         return self.run_row(), calls
 
     def test_meeting_checkpoints_resume_on_a_new_runner_after_quota(self):
+        from dataclasses import replace
+
         from core import extract
         from core.groups import estimate_tokens
         from core.llm import LLMResult
         from core.models import DailyLimitReached
 
-        settings = json.loads(self.remote.execute("SELECT data_json FROM settings WHERE id=1")[0]["data_json"])
-        for spec in settings["llm"]["models"].values():
-            spec["chunk"]["output_tokens"] = 60
-        self.remote.execute("UPDATE settings SET data_json=? WHERE id=1", (json.dumps(settings),))
         self.remote.execute(
             "INSERT INTO transcripts(file_id,title,modified_time,raw_markdown,extracted_yaml,status,updated_at) "
             "VALUES ('F','Planning','2026-12-01T10:00:00Z','raw',?,'extracted','now')",
@@ -889,8 +940,9 @@ class JobRun(unittest.TestCase):
         first_run = True
 
         class Model:
-            def __init__(self, spec, counter):
-                self.spec = spec
+            def __init__(self, spec, counter, **_):
+                self.spec = replace(spec, chunk_output=60)
+                self.counter = counter
 
             count_tokens = staticmethod(estimate_tokens)
 
@@ -906,7 +958,7 @@ class JobRun(unittest.TestCase):
                          "ignored": {"handled": [m["a"] for m in ms]}}
                 return LLMResult(json.dumps(reply))
 
-        self.env["GEMINI_API_KEY"] = "offline-fixture"
+        self.enable_ai()
         with mock.patch("core.llm.LLMClient", Model):
             code, _ = self.run_job(lambda *a, **kw: set())
             self.assertEqual(code, 0)
@@ -928,7 +980,7 @@ class JobRun(unittest.TestCase):
         from core.models import DailyLimitReached
 
         add_task(self.remote, "T-001", "Share blueprint")
-        self.env["GEMINI_API_KEY"] = "offline-fixture"
+        self.enable_ai()
         calls = []
         replies = iter([DailyLimitReached("cap"), RuntimeError("busy"), "invalid", '{"verdicts":[]}',
                         '{"verdicts":[{"id":"T-001","verdict":"keep"}]}'])
@@ -937,8 +989,9 @@ class JobRun(unittest.TestCase):
             return self.remote.execute("SELECT value FROM sync_state WHERE key = ?", (refresh.REVIEW_PENDING,))
 
         class Model:
-            def __init__(self, spec, counter):
+            def __init__(self, spec, counter, **_):
                 self.spec = spec
+                self.counter = counter
 
             count_tokens = staticmethod(estimate_tokens)
 
@@ -1002,8 +1055,9 @@ class JobRun(unittest.TestCase):
         wait(self.remote, "W-002", "Await project plan")
         stages = []
         class Model:
-            def __init__(self, spec, counter):
+            def __init__(self, spec, counter, **_):
                 self.spec = spec
+                self.counter = counter
 
             count_tokens = staticmethod(estimate_tokens)
 
@@ -1037,7 +1091,7 @@ class JobRun(unittest.TestCase):
                 stages.append("edit")
             return send(stmts, guard, guard_args)
 
-        self.env["GEMINI_API_KEY"] = "offline-fixture"
+        self.enable_ai()
         with mock.patch("core.llm.LLMClient", Model), mock.patch.object(self.remote, "transaction", interleave):
             code, _ = self.run_job(sync)
         self.assertEqual((code, json.loads(self.run_row()["sources_json"])["ai"]["state"], stages), (0, "ok", ["extract", "review", "edit"]))
@@ -1073,8 +1127,9 @@ class JobRun(unittest.TestCase):
             )
 
         class SalvageClient:
-            def __init__(self, spec: Any, counter: Any):
+            def __init__(self, spec: Any, counter: Any, **_: Any):
                 self.spec = spec
+                self.counter = counter
 
             def count_tokens(self, text: str) -> int:
                 return len(text) // 4
@@ -1096,7 +1151,7 @@ class JobRun(unittest.TestCase):
                 }
                 return LLMResult(json.dumps(reply))
 
-        self.env["GEMINI_API_KEY"] = "test-key"
+        self.enable_ai()
         with mock.patch("core.llm.LLMClient", SalvageClient), \
                 mock.patch("app.review_open", return_value=True):
             code, _ = self.run_job(lambda db, config, **_: set())

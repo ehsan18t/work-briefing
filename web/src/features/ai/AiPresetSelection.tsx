@@ -28,7 +28,7 @@ export function AiPresetSelection({
   return (
     <Section
       title="Preset selection"
-      description="Choose which preset each workflow uses. Interactive transcript extraction uses its assigned preset when you run a transcript."
+      description="All AI tasks run strictly through the preset you assign here. Unassigned tasks are skipped."
     >
       {!canAssign ? (
         <Text size="sm" c="dimmed">
@@ -50,16 +50,16 @@ export function AiPresetSelection({
               };
             })}
           />
-          {s.context !== "interactive" && (
+          {s.context === "mcp" && (
             <Text size="xs" c="dimmed">
-              {contextLabels[s.context]} assignments are saved for upcoming automated runs and are not triggered yet.
+              {contextLabels[s.context]} assignments are saved for upcoming AI tool workflows.
             </Text>
           )}
           <div className={styles.taskList}>
             {AI_STAGES.map((stage) => {
               const currentId = s.currentPresetId(s.context, stage);
               const currentInSelectable = currentId !== null && selectable.some((p) => p.id === currentId);
-              const activeInHosted = s.context === "interactive" && stage === "transcript_extraction";
+              const activeWorkflow = s.context === "interactive" || s.context === "morning";
               return (
                 <div key={stage} className={styles.taskRow}>
                   <div className={styles.taskInfo}>
@@ -67,7 +67,7 @@ export function AiPresetSelection({
                       <Text fw={600} size="sm">
                         {stageLabels[stage]}
                       </Text>
-                      {activeInHosted && (
+                      {activeWorkflow && (
                         <Badge color="accent" variant="light">
                           Active
                         </Badge>

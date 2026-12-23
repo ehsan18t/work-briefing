@@ -214,6 +214,7 @@ class GoogleRecovery(unittest.TestCase):
                        (json.dumps(self.settings),))
         remote.execute("UPDATE google_connection SET status='connected', email='demo@example.com', generation=1")
         self.enterContext(patch.object(refresh, "Hrana", return_value=remote))
+        self.enterContext(patch("jobs.broker.fetch_ai_routes", return_value=None))
 
         def run(n):
             run_id = f"00000000-0000-4000-8000-{n:012d}"

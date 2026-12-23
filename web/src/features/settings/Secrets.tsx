@@ -94,9 +94,10 @@ export function Secrets({ m }: { m: Me }) {
           </div>
         </dl>
         <details className={styles.providers}>
-          <summary>GitHub, Jira and Gemini secrets</summary>
+          <summary>GitHub and Jira secrets</summary>
           <Text size="sm" c="dimmed">
-            Use your own credentials as described in the setup guide.
+            Use your own credentials as described in the setup guide. AI provider keys live in Settings → AI connections
+            and presets.
           </Text>
           <dl>
             <dt>GitHub</dt>
@@ -106,10 +107,6 @@ export function Secrets({ m }: { m: Me }) {
             <dt>Jira</dt>
             <dd>
               <Code>JIRA_API_TOKEN</Code> and <Code>JIRA_SITE</Code>, or <Code>JIRA_SITES_JSON</Code> for multiple sites
-            </dd>
-            <dt>Gemini</dt>
-            <dd>
-              <Code>GEMINI_API_KEY</Code>
             </dd>
           </dl>
         </details>
