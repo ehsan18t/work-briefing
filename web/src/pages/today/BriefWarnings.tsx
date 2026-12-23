@@ -1,4 +1,4 @@
-import { Alert, Anchor, Group, Stack, Text } from "@mantine/core";
+import { Alert, Anchor, Badge, Group, Stack, Text } from "@mantine/core";
 import { Link } from "@tanstack/react-router";
 import { SOURCE_LABEL, SOURCE_STATE } from "../../format";
 import { useBriefWarnings } from "./hooks/useBriefWarnings";
@@ -28,23 +28,34 @@ export function BriefWarnings() {
         </Alert>
       )}
       {run && problems.length > 0 && (
-        <Stack gap={4} role="status">
-          {problems.map(([key, source]) => (
-            <Group key={key} gap="xs" wrap="nowrap" align="flex-start">
-              <Text size="sm" fw={600} c="var(--wb-warning)">
-                {SOURCE_LABEL[key] ?? key} · {SOURCE_STATE[source.state]?.label ?? source.state}
-              </Text>
-              {source.detail && (
-                <Text size="xs" c="dimmed" lineClamp={2}>
-                  {source.detail}
-                </Text>
-              )}
-            </Group>
-          ))}
-          <Anchor size="sm" renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: run.id }} />}>
-            See refresh details and log
-          </Anchor>
-        </Stack>
+        <Alert color="warning" variant="light" role="status">
+          <Stack gap="xs">
+            {problems.map(([key, source]) => (
+              <Stack key={key} gap={2}>
+                <Group gap="xs" wrap="wrap" align="center">
+                  <Text size="sm" fw={600}>
+                    {SOURCE_LABEL[key] ?? key}
+                  </Text>
+                  <Badge size="sm" color={SOURCE_STATE[source.state]?.color ?? "warning"} variant="light">
+                    {SOURCE_STATE[source.state]?.label ?? source.state}
+                  </Badge>
+                </Group>
+                {source.detail && (
+                  <Text size="xs" c="dimmed" lineClamp={2} className="tw:wrap-anywhere">
+                    {source.detail}
+                  </Text>
+                )}
+              </Stack>
+            ))}
+            <Anchor
+              size="sm"
+              fw={500}
+              renderRoot={(props) => <Link {...props} to="/runs/$runId" params={{ runId: run.id }} />}
+            >
+              See refresh details and log
+            </Anchor>
+          </Stack>
+        </Alert>
       )}
     </>
   );
