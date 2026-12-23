@@ -63,53 +63,78 @@ def run(backend, browser):
     expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
     expect(page.get_by_role("alert")).to_contain_text("PROVIDER_CREDENTIALS_ENCRYPTION_KEY")
     expect(page.get_by_role("link", name="AI connections setup guide")).to_be_visible()
-    expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
-    expect(page.get_by_role("button", name="Save preset")).to_be_visible()
+    expect(page.get_by_role("button", name="Add connection")).to_have_count(0)
+    expect(page.get_by_role("button", name="New preset")).to_be_visible()
     assert not writes
     send({"state": "old-binding-only"})
     page.reload()
     expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
+    expect(page.get_by_role("button", name="Add connection")).to_have_count(0)
     for fault in (404, "network", 500):
         page.reload()
         expect(page.get_by_role("alert")).to_contain_text("release" if fault == 404 else "Could not read AI settings")
-        expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
+        expect(page.get_by_role("button", name="Add connection")).to_have_count(0)
     fault = None
     page.get_by_role("button", name="Retry").click()
     expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
-    preset = page.get_by_role("form", name="New AI preset")
-    preset.get_by_label("Preset name").fill("Draft without a vault")
-    preset.get_by_role("button", name="Save preset").click()
-    expect(page.get_by_text("Draft without a vault (draft)", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Set preset", exact=False)).to_have_count(0)
+    expect(page.get_by_role("button", name="Add connection")).to_have_count(0)
+
+    # Create a draft preset without the vault key.
+    page.get_by_role("button", name="New preset").click()
+    preset_form = page.get_by_role("form", name="New AI preset")
+    preset_form.get_by_label("Preset name").fill("Draft without a vault")
+    preset_form.get_by_role("button", name="Save preset").click()
+    saved = page.locator("section").filter(has=page.get_by_role("heading", name="Saved presets", exact=True))
+    expect(saved.get_by_text("Draft without a vault", exact=True)).to_be_visible()
+    expect(saved.get_by_text("Draft", exact=True)).to_be_visible()
+    expect(page.get_by_label("Preset for Interactive runs: Transcript extraction")).to_have_count(0)
+
+    # Provision the vault key and add two connections via dialog (verifying auto-selected model/protocol and default enabled).
     send({"state": "key-present"})
     page.reload()
-    form = page.get_by_role("form", name="Add AI connection")
+    connections_section = page.locator("section").filter(
+        has=page.get_by_role("heading", name="Saved connections", exact=True)
+    )
     for name in ("Alpha", "Beta"):
+        page.get_by_role("button", name="Add connection").click()
+        form = page.get_by_role("form", name="Add AI connection")
         form.get_by_label("Connection name").fill(name)
         form.get_by_label("Provider", exact=False).select_option("opencode_console")
-        form.get_by_role("combobox", name=re.compile("^Model")).select_option("deepseek-v4.1-flash")
-        form.get_by_label("Protocol", exact=False).select_option("chat_completions")
-        form.get_by_label("Models-only OpenCode").fill("synthetic-only-" + name)
-        form.get_by_text("Enable this connection for use in presets", exact=True).click()
-        expect(form.get_by_role("checkbox")).to_be_checked()
+        expect(form.get_by_role("combobox", name=re.compile("^Model"))).to_have_value("deepseek-v4.1-flash")
+        expect(form.get_by_label("Protocol", exact=False)).to_have_value("chat_completions")
+        form.get_by_label("OpenCode Console service-account key").fill("synthetic-only-" + name)
+        expect(form.get_by_role("checkbox", name="Enable this connection for use in presets")).to_be_checked()
         form.get_by_role("button", name="Save connection").click()
-        expect(page.get_by_text(re.compile("^" + name + " ·")).first).to_be_visible()
-    preset.get_by_label("Preset name").fill("Offline fallback")
+        expect(connections_section.get_by_text(name, exact=True)).to_be_visible()
+
+    # Build an ordered preset with 1-tap add.
+    page.get_by_role("button", name="New preset").click()
+    preset_form = page.get_by_role("form", name="New AI preset")
+    preset_form.get_by_label("Preset name").fill("Offline fallback")
     for name in ("Alpha", "Beta"):
-        select = preset.get_by_label("Saved connection")
-        opt = select.locator("option").filter(has_text=name)
-        select.select_option(opt.get_attribute("value"))
-        preset.get_by_role("button", name="Add to order").click()
-    preset.get_by_role("button", name="Save preset").click()
-    saved = page.locator("section").filter(has=page.get_by_role("heading", name="Saved presets", exact=True))
+        preset_form.get_by_role("button", name=re.compile(r"^Add " + name + r" .* to preset$")).click()
+    preset_form.get_by_role("button", name="Save preset").click()
     expect(saved.locator("li").nth(0)).to_contain_text("Alpha")
+    expect(saved.locator("li").nth(1)).to_contain_text("Beta")
+
+    # Assign the ready preset inline in Preset selection and verify persistence.
+    transcript_select = page.get_by_label("Preset for Interactive runs: Transcript extraction")
+    opt = transcript_select.locator("option").filter(has_text="Offline fallback")
+    preset_id = opt.get_attribute("value")
+    transcript_select.select_option(preset_id)
+    expect(page.get_by_text("Preset assigned.").first).to_be_visible()
+    expect(transcript_select).to_have_value(preset_id)
+
+    # Verify graceful degradation when the vault key is absent.
     send({"state": "key-missing"})
     page.reload()
     expect(page.get_by_text("Credential storage is unavailable", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Disable connection")).to_have_count(2)
-    expect(page.get_by_role("button", name="Edit connection")).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile("^Disable connection:"))).to_have_count(2)
+    expect(page.get_by_role("button", name=re.compile("^Edit connection:"))).to_have_count(0)
+    expect(page.get_by_role("button", name="Add connection")).to_have_count(0)
+    expect(page.get_by_label("Preset for Interactive runs: Transcript extraction")).to_have_value(preset_id)
+
+    # Reorder preset even while key is missing.
     saved.get_by_role("button", name="Edit preset order: Offline fallback").click()
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("button", name=re.compile("^Move Beta .* earlier$")).click()
@@ -123,11 +148,17 @@ def run(backend, browser):
     nav.get_by_role("link", name=MENU).click()
     expect(saved.locator("li").nth(0)).to_contain_text("Beta")
     page.get_by_role("button", name="Work only", exact=True).click()
-    expect(page.get_by_text("Beta ·", exact=False)).to_have_count(0)
+    expect(page.get_by_text("Offline fallback", exact=False)).to_have_count(0)
     assert not foreign, foreign
-    assert [m for m, _ in writes] == ["POST", "POST", "POST", "POST", "PATCH"], writes
-    assert [p for _, p in writes[:4]] == ["/api/ai/presets"] + ["/api/ai/connections"] * 2 + ["/api/ai/presets"], writes
-    assert re.fullmatch(r"/api/ai/presets/[a-f0-9-]{36}", writes[4][1]), writes
+    assert [m for m, _ in writes] == ["POST", "POST", "POST", "POST", "PUT", "PATCH"], writes
+    assert [p for _, p in writes[:5]] == [
+        "/api/ai/presets",
+        "/api/ai/connections",
+        "/api/ai/connections",
+        "/api/ai/presets",
+        "/api/ai/bindings/interactive",
+    ], writes
+    assert re.fullmatch(r"/api/ai/presets/[a-f0-9-]{36}", writes[5][1]), writes
     ctx.close()
 
 
@@ -142,4 +173,4 @@ if __name__ == "__main__":
             browser.close()
         finally:
             backend.stdin.close()
-    print("Mobile Settings index, setup/errors, duplicate provider keys, persistent reordered preset and work-only privacy passed.")
+    print("Mobile Settings index, setup/errors, duplicate provider keys, persistent reordered preset, inline selection and work-only privacy passed.")

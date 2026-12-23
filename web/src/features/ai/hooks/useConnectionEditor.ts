@@ -9,7 +9,7 @@ export function useConnectionEditor({ catalog, onSave }: ConnectionEditorProps) 
   const [model, setModel] = useState("");
   const [protocol, setProtocol] = useState("");
   const [account, setAccount] = useState("");
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState(true);
   const keyInput = useRef<HTMLInputElement>(null);
   const save = useSaveEditor();
   const options = supportedCatalog(catalog);
@@ -18,31 +18,48 @@ export function useConnectionEditor({ catalog, onSave }: ConnectionEditorProps) 
   const protocols = [
     ...new Set(options.filter((o) => o.provider === provider && o.model === model).map((o) => o.protocol)),
   ];
+
   function clearKey() {
     if (keyInput.current) keyInput.current.value = "";
   }
+
   function chooseProvider(value: string) {
     clearKey();
     setProvider(value);
-    setModel("");
-    setProtocol("");
     setAccount("");
+    const nextModels = [...new Set(options.filter((o) => o.provider === value).map((o) => o.model))];
+    const autoModel = nextModels.length === 1 ? (nextModels[0] ?? "") : "";
+    setModel(autoModel);
+    if (autoModel) {
+      const nextProtocols = [
+        ...new Set(options.filter((o) => o.provider === value && o.model === autoModel).map((o) => o.protocol)),
+      ];
+      setProtocol(nextProtocols.length === 1 ? (nextProtocols[0] ?? "") : "");
+    } else {
+      setProtocol("");
+    }
   }
+
   function chooseAccount(value: string) {
     clearKey();
     setAccount(value);
   }
+
   function chooseModel(value: string) {
     setModel(value);
-    setProtocol("");
+    const nextProtocols = [
+      ...new Set(options.filter((o) => o.provider === provider && o.model === value).map((o) => o.protocol)),
+    ];
+    setProtocol(nextProtocols.length === 1 ? (nextProtocols[0] ?? "") : "");
   }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (save.pending) return;
     save.clear();
     const route = options.find((o) => o.provider === provider && o.model === model && o.protocol === protocol);
     if (!route || !validLabel(name)) {
-      save.reject("Enter a name and choose a supported provider, model and protocol.");
+      save.reject("Enter a name and choose a supported provider, model, and protocol.");
       return;
     }
     if (provider === "cloudflare" && !/^[a-f0-9]{32}$/i.test(account.trim())) {
@@ -68,12 +85,13 @@ export function useConnectionEditor({ catalog, onSave }: ConnectionEditorProps) 
         });
         setName("");
         chooseProvider("");
-        setEnabled(false);
+        setEnabled(true);
       },
-      "Connection saved. No provider was contacted.",
-      "Couldn't confirm the save. Check your connections before retrying. Re-enter the key if needed.",
+      "Connection saved.",
+      "Couldn't save the connection. Check your details and re-enter the key to retry.",
     );
   }
+
   return {
     name,
     setName,

@@ -33,9 +33,25 @@ export function validLabel(value: string) {
   return !!value.trim() && value.trim().length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(value);
 }
 
+export function connectionMeta(connection: Pick<AiConnection, "provider" | "model" | "protocol">) {
+  return `${providerLabels[connection.provider]} · ${connection.model} · ${protocolLabels[connection.protocol]}`;
+}
+
+export function connectionDisplayName(connection: AiConnection, connections: readonly AiConnection[]) {
+  const duplicate = connections.some(
+    (c) =>
+      !c.deleted &&
+      c.id !== connection.id &&
+      c.name === connection.name &&
+      c.provider === connection.provider &&
+      c.model === connection.model &&
+      c.protocol === connection.protocol,
+  );
+  return duplicate ? `${connection.name} · ${connection.id.slice(0, 8)}` : connection.name;
+}
+
 export function connectionTitle(connection: AiConnection, connections: readonly AiConnection[]) {
-  const label = (item: AiConnection) =>
-    `${item.name} · ${providerLabels[item.provider]} · ${item.model} · ${protocolLabels[item.protocol]}`;
+  const label = (item: AiConnection) => `${item.name} · ${connectionMeta(item)}`;
   const title = label(connection);
   // Equally named, otherwise identical connections are still independent identities.
   const distinct = connections.some((c) => !c.deleted && c.id !== connection.id && label(c) === title)
