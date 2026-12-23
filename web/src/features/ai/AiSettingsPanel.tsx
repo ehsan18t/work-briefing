@@ -18,6 +18,7 @@ import { connectionTitle } from "./editorOptions";
 import { useAiPanel } from "./hooks/useAiPanel";
 import { PresetEditor } from "./PresetEditor";
 import { contextLabels, presetName, stageLabels } from "./settingLabels";
+import { TranscriptRunEntry } from "./TranscriptRunEntry";
 
 export function AiSettingsPanel({
   owner,
@@ -45,11 +46,7 @@ export function AiSettingsPanel({
   return (
     <Stack gap="xl">
       <Section title="AI connections and presets">
-        <Text>
-          Save named provider connections, then choose their order in reusable presets. Saving or assigning a preset
-          does not run AI, authorize spending, or send data. Only a separately set up and approved transcript run can
-          use a preset today. Ordinary refreshes and scheduled jobs do not switch providers here.
-        </Text>
+        <TranscriptRunEntry owner={owner} />
         {!writable && (
           <Alert
             title={hasSavedConnections ? "Credential storage is unavailable" : "Set up credential storage"}
@@ -166,6 +163,11 @@ export function AiSettingsPanel({
                   view.presets,
                 )}
               </Text>
+              {(context !== "interactive" || stage !== "transcript_extraction") && (
+                <Text size="xs" c="dimmed">
+                  Saved assignment only; not used for AI runs yet.
+                </Text>
+              )}
               {(hasSelectablePreset ||
                 view.bindings.some((b) => b.context === context && b.stage === stage && b.preset_id !== null)) && (
                 <Button

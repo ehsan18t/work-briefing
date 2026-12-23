@@ -18,6 +18,7 @@ import type {
 } from "../../shared/ai_hosted_run_api";
 import type { ConsentReceipt, Preview } from "../../shared/ai_preview";
 import type { AiSettingsResponse } from "../../shared/ai_settings_api";
+import { type HostedTranscriptResult, isHostedTranscriptResult } from "../../shared/ai_transcript_result.ts";
 import type {
   AgendaNote,
   Brief,
@@ -220,6 +221,20 @@ export const api = {
     if (!hostedId(id)) throw new Error("Invalid run.");
     const result = await call<{ run: HostedRunView }>("GET", `/api/runs/with-ai/${id}`, undefined, "error");
     return assertRun(result.run, id);
+  },
+  hostedResult: async (owner: string, id: string | null) => {
+    sameOwner(owner);
+    if (id !== null && !hostedId(id)) throw new Error("Invalid run.");
+    const result = await call<HostedTranscriptResult>(
+      "GET",
+      `/api/runs/with-ai/${id ?? "latest-completed"}/result`,
+      undefined,
+      "error",
+    );
+    sameOwner(owner);
+    if (!isHostedTranscriptResult(result) || (id !== null && result.run_id !== id))
+      throw new Error("Unknown transcript result.");
+    return result;
   },
   hostedCurrent: async (owner: string) => {
     sameOwner(owner);

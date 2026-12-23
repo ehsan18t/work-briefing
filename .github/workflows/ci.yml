@@ -34,6 +34,7 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: playwright==1.62.0
           CHROMIUM_BIN="$(command -v google-chrome)" python scripts/smoke/ai-settings.py
+          WB_TRANSCRIPT_BROWSER=1 CHROMIUM_BIN="$(command -v google-chrome)" node --test --test-name-pattern="mobile transcript preset" worker/test/ai_hosted_vertical.test.ts
 
   python:
     runs-on: ubuntu-latest
