@@ -60,18 +60,25 @@ def run(backend, browser):
     expect(nav.get_by_role("link", name=MENU)).to_be_visible()
     expect(nav.get_by_role("link", name="Model", exact=True)).to_have_count(0)
     nav.get_by_role("link", name=MENU).click()
-    expect(page.get_by_text("Provider settings are turned off", exact=False)).to_be_visible()
+    expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="AI connections setup guide")).to_be_visible()
+    expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
+    expect(page.get_by_role("button", name="Save preset")).to_be_visible()
     assert not writes
     for fault in (404, "network", 500):
         page.reload()
         expect(page.get_by_role("alert")).to_contain_text("release" if fault == 404 else "Could not read AI settings")
         expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
     fault = None
-    send({"state": "missing"})
     page.get_by_role("button", name="Retry").click()
-    expect(page.get_by_text("Credential storage is unavailable", exact=False)).to_be_visible()
+    expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
-    send({"state": "on"})
+    preset = page.get_by_role("form", name="New AI preset")
+    preset.get_by_label("Preset name").fill("Draft without a vault")
+    preset.get_by_role("button", name="Save preset").click()
+    expect(page.get_by_text("Draft without a vault (draft)", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Set preset", exact=False)).to_have_count(0)
+    send({"state": "key-present"})
     page.reload()
     form = page.get_by_role("form", name="Add AI connection")
     for name in ("Alpha", "Beta"):
@@ -84,7 +91,6 @@ def run(backend, browser):
         expect(form.get_by_role("checkbox")).to_be_checked()
         form.get_by_role("button", name="Save connection").click()
         expect(page.get_by_text(re.compile("^" + name + " ·")).first).to_be_visible()
-    preset = page.get_by_role("form", name="New AI preset")
     preset.get_by_label("Preset name").fill("Offline fallback")
     for name in ("Alpha", "Beta"):
         select = preset.get_by_label("Saved connection")
@@ -92,30 +98,31 @@ def run(backend, browser):
         select.select_option(opt.get_attribute("value"))
         preset.get_by_role("button", name="Add to order").click()
     preset.get_by_role("button", name="Save preset").click()
-    page.get_by_role("button", name="Edit preset order").click()
+    saved = page.locator("section").filter(has=page.get_by_role("heading", name="Saved presets", exact=True))
+    expect(saved.locator("li").nth(0)).to_contain_text("Alpha")
+    send({"state": "key-missing"})
+    page.reload()
+    expect(page.get_by_text("Credential storage is unavailable", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Disable connection")).to_have_count(2)
+    expect(page.get_by_role("button", name="Edit connection")).to_have_count(0)
+    saved.get_by_role("button", name="Edit preset order: Offline fallback").click()
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("button", name=re.compile("^Move Beta .* earlier$")).click()
     dialog.get_by_role("button", name="Save preset changes").click()
     expect(dialog).to_have_count(0)
     page.reload()
-    saved = page.locator("section").filter(has=page.get_by_role("heading", name="Saved presets", exact=True))
     expect(saved.locator("li").nth(0)).to_contain_text("Beta")
     expect(saved.locator("li").nth(1)).to_contain_text("Alpha")
     expect(page.locator("body")).not_to_contain_text("synthetic-only-")
-    send({"state": "missing"})
-    page.reload()
-    expect(page.get_by_role("button", name="Disable connection")).to_have_count(2)
-    expect(page.get_by_role("button", name="Edit preset order")).to_have_count(0)
-    expect(saved.locator("li").nth(0)).to_contain_text("Beta")
     page.get_by_role("link", name="All settings", exact=True).click()
     nav.get_by_role("link", name=MENU).click()
     expect(saved.locator("li").nth(0)).to_contain_text("Beta")
     page.get_by_role("button", name="Work only", exact=True).click()
     expect(page.get_by_text("Beta ·", exact=False)).to_have_count(0)
     assert not foreign, foreign
-    assert [m for m, _ in writes] == ["POST", "POST", "POST", "PATCH"], writes
-    assert [p for _, p in writes[:3]] == ["/api/ai/connections"] * 2 + ["/api/ai/presets"], writes
-    assert re.fullmatch(r"/api/ai/presets/[a-f0-9-]{36}", writes[3][1]), writes
+    assert [m for m, _ in writes] == ["POST", "POST", "POST", "POST", "PATCH"], writes
+    assert [p for _, p in writes[:4]] == ["/api/ai/presets"] + ["/api/ai/connections"] * 2 + ["/api/ai/presets"], writes
+    assert re.fullmatch(r"/api/ai/presets/[a-f0-9-]{36}", writes[4][1]), writes
     ctx.close()
 
 

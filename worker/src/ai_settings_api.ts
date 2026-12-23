@@ -39,22 +39,18 @@ function revision(v: unknown): number {
   return v;
 }
 export async function handleAiSettings(req: Request, env: Env, userId: string, path: string): Promise<Response> {
-  const configuration = env.AI_SETTINGS_CONFIG === "enabled";
   // Catalog entries are configuration choices, not grants, default routes or a fallback order.
-  const catalog = configuration ? providerCatalog() : [];
-  const key = configuration ? keyV1(env) : undefined;
+  const catalog = providerCatalog();
+  const key = keyV1(env);
   const capabilities: AiSettingsResponse["capabilities"] = {
-    configuration,
     key_write: Boolean(key && catalog.length),
     runtime: false,
   };
   const reading = req.method === "GET" && path === "/api/ai/settings";
-  if (!configuration)
-    return reading ? json({ capabilities, catalog: [], settings: null } satisfies AiSettingsResponse) : notFound();
   const store = new AiSettingsStore(control(env), userId, { catalog, ...(key ? { key } : {}) });
   if (reading) return json({ capabilities, catalog, settings: await store.read() } satisfies AiSettingsResponse);
-  // Key loss pauses configuration, never revocation; runtime is always off in this slice.
-  const writable = () => {
+  // Presets store preferences only. The vault key gates connection writes, never revocation.
+  const connectionWritable = () => {
     if (!capabilities.key_write) unavailable();
   };
   const { method } = req;
@@ -65,7 +61,7 @@ export async function handleAiSettings(req: Request, env: Env, userId: string, p
     if (entity[3]) {
       if (!connection || method !== "POST") return notFound();
       const p = await payload(req, ["expected_revision", "enabled"]);
-      if (p.enabled !== false) writable();
+      if (p.enabled !== false) connectionWritable();
       return json(await store.setConnectionEnabled(id, revision(p.expected_revision), p.enabled));
     }
     if (method === "DELETE") {
@@ -76,7 +72,7 @@ export async function handleAiSettings(req: Request, env: Env, userId: string, p
       );
     }
     if (method === "PATCH") {
-      writable();
+      if (connection) connectionWritable();
       const p = await payload(req, ["expected_revision", "draft"]);
       return json(
         connection
@@ -87,7 +83,7 @@ export async function handleAiSettings(req: Request, env: Env, userId: string, p
     return notFound();
   }
   if (method === "POST" && (path === "/api/ai/connections" || path === "/api/ai/presets")) {
-    writable();
+    if (path.endsWith("/connections")) connectionWritable();
     const p = await payload(req, ["draft"]);
     return json(
       path.endsWith("/connections") ? await store.createConnection(p.draft) : await store.createPreset(p.draft),
@@ -96,7 +92,6 @@ export async function handleAiSettings(req: Request, env: Env, userId: string, p
   }
   const context = /^\/api\/ai\/bindings\/(interactive|morning|mcp)$/.exec(path)?.[1];
   if (context && method === "PUT") {
-    writable();
     const p = await payload(req, ["changes"]);
     return json({ bindings: await store.setBindings(context, p.changes) });
   }

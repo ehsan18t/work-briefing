@@ -58,21 +58,18 @@ async function fixture(t: TestContext) {
     enabled: true,
     account_id: null,
   };
-  function enable() {
-    env.AI_SETTINGS_CONFIG = "enabled";
+  function provisionKey() {
     env.AI_SETTINGS_KEY_V1 = aiKey;
   }
-  return { env, get, send, ok, enable, sql, draft, bob: { Cookie: `wb_session=${bob}` } };
+  return { env, get, send, ok, provisionKey, sql, draft, bob: { Cookie: `wb_session=${bob}` } };
 }
-test("the public entry point ships off and admits only authenticated owner sessions and existing CSRF/account checks", async (t) => {
+test("default AI settings are private, with credential writes guarded by the vault secret and session, account and CSRF checks", async (t) => {
   const f = await fixture(t);
-  assert.deepEqual(await f.get(), {
-    capabilities: { configuration: false, key_write: false, runtime: false },
-    catalog: [],
-    settings: null,
-  });
-  assert.equal((await f.send("POST", "connections", { draft: f.draft })).status, 404);
-  f.enable();
+  assert.deepEqual((await f.get()).capabilities, { key_write: false, runtime: false });
+  assert.deepEqual((await f.get()).settings.connections, []);
+  assert.equal((await f.send("GET", "settings", undefined, { Cookie: "" })).status, 401);
+  assert.equal((await f.send("POST", "connections", { draft: f.draft })).status, 503);
+  f.provisionKey();
   const p = { draft: f.draft };
   for (const [headers, status] of [
     [{ Cookie: "", Authorization: "Bearer fixture-only" }, 401],
@@ -83,15 +80,14 @@ test("the public entry point ships off and admits only authenticated owner sessi
   for (const path of ["settings/export", "run", "connections/test", "grants", "usage"])
     assert.equal((await f.send("POST", path, p)).status, 404);
   assert.equal((await f.send("POST", "connections", { ...p, user_id: "bob" })).status, 400);
-  assert.deepEqual((await f.get()).settings?.connections, []);
+  assert.deepEqual((await f.get()).settings.connections, []);
 });
 test("configuration lists six editor choices across five providers without a key, grant or fallback order", async (t) => {
   const f = await fixture(t);
-  f.env.AI_SETTINGS_CONFIG = "enabled";
   const { capabilities, catalog, settings } = await f.get();
-  assert.deepEqual(capabilities, { configuration: true, key_write: false, runtime: false });
-  assert.deepEqual(settings?.presets, []);
-  assert.deepEqual(settings?.bindings, []);
+  assert.deepEqual(capabilities, { key_write: false, runtime: false });
+  assert.deepEqual(settings.presets, []);
+  assert.deepEqual(settings.bindings, []);
   assert.deepEqual(supportedCatalog(catalog), catalog);
   // Compare membership, not display order: only a saved preset defines fallback priority.
   assert.deepEqual(catalog.map(({ provider, protocol, model }) => `${provider}/${protocol}/${model}`).sort(), [
@@ -106,7 +102,9 @@ test("configuration lists six editor choices across five providers without a key
 });
 test("synthetic settings-only HTTP round trip: explicit ordered presets, independent credentials, guarded writes and distinct task contexts", async (t) => {
   const f = await fixture(t);
-  f.enable();
+  f.provisionKey();
+  // A leftover text binding has no effect on this Worker.
+  Object.assign(f.env, { AI_SETTINGS_CONFIG: "disabled" });
   const a = await f.ok("POST", "connections", { draft: f.draft }),
     b = await f.ok("POST", "connections", { draft: f.draft });
   assert.notEqual(a.id, b.id);
@@ -173,20 +171,37 @@ test("synthetic settings-only HTTP round trip: explicit ordered presets, indepen
   await f.ok("DELETE", `connections/${a.id}`, { expected_revision: 2, settings_revision: s.settings_revision });
   assert.equal((await f.get()).settings?.connections.find((c) => c.id === a.id)?.key_set, false);
 });
-test("separate valid versioned secret required for writes; key loss still allows disable and delete without contacting a provider", async (t) => {
+test("preset-only preferences and revocation do not require the vault secret, write a credential, or activate a provider", async (t) => {
   const f = await fixture(t);
-  f.enable();
+  const p = await f.ok("POST", "presets", { draft: { name: "Draft", connection_ids: [] } });
+  const binding = (preset_id: string | null, expected_revision: number) => ({
+    changes: [{ stage: AI_STAGES[0], preset_id, expected_revision }],
+  });
+  assert.equal((await f.send("PUT", "bindings/interactive", binding(p.id, 0))).status, 400);
+  assert.equal(
+    (await f.send("POST", "presets", { draft: { name: "Draft", connection_ids: [] } }, { "X-Requested-With": "" }))
+      .status,
+    403,
+  );
+  f.provisionKey();
   const a = await f.ok("POST", "connections", { draft: f.draft });
-  const p = await f.ok("POST", "presets", { draft: { name: "One", connection_ids: [a.id] } });
   for (const bad of ["", "bad", f.env.APP_KEY]) {
     f.env.AI_SETTINGS_KEY_V1 = bad;
-    assert.deepEqual((await f.get()).capabilities, { configuration: true, key_write: false, runtime: false });
+    assert.deepEqual((await f.get()).capabilities, { key_write: false, runtime: false });
     assert.equal((await f.send("POST", "connections", { draft: f.draft })).status, 503);
+    assert.equal((await f.send("PATCH", `connections/${a.id}`, { expected_revision: 1, draft: f.draft })).status, 503);
     assert.equal(
       (await f.send("POST", `connections/${a.id}/enabled`, { expected_revision: 1, enabled: true })).status,
       503,
     );
   }
+  const credential = f.sql.prepare("SELECT * FROM ai_credentials").get();
+  await f.ok("PATCH", `presets/${p.id}`, { expected_revision: 1, draft: { name: "One", connection_ids: [a.id] } });
+  await f.ok("PUT", "bindings/interactive", binding(p.id, 0));
+  await f.ok("PUT", "bindings/interactive", binding(null, 1));
+  assert.deepEqual(f.sql.prepare("SELECT * FROM ai_credentials").get(), credential);
+  for (const table of ["ai_runtime_grants", "ai_runtime_approvals", "ai_runtime_attempts"])
+    assert.equal(f.sql.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n, 0);
   await f.ok("POST", `connections/${a.id}/enabled`, { expected_revision: 1, enabled: false });
   const before = (await f.get()).settings;
   assert(before);
@@ -194,6 +209,6 @@ test("separate valid versioned secret required for writes; key loss still allows
   const after = (await f.get()).settings;
   assert(after);
   assert.equal(after.presets[0]?.selectable, false);
-  await f.ok("DELETE", `presets/${p.id}`, { expected_revision: 1, settings_revision: after.settings_revision });
+  await f.ok("DELETE", `presets/${p.id}`, { expected_revision: 2, settings_revision: after.settings_revision });
   assert.equal(f.sql.prepare("SELECT count(*) AS n FROM ai_credentials").get()?.n, 0);
 });
