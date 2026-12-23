@@ -99,9 +99,12 @@ def run(backend, browser):
         page.get_by_role("button", name="Add connection").click()
         form = page.get_by_role("form", name="Add AI connection")
         form.get_by_label("Connection name").fill(name)
+        if name == "Alpha":
+            form.get_by_label("Provider", exact=False).select_option("gemini")
+            expect(form.get_by_label("API format", exact=False)).to_have_value("generate_content")
         form.get_by_label("Provider", exact=False).select_option("opencode_console")
         expect(form.get_by_role("combobox", name=re.compile("^Model"))).to_have_value("deepseek-v4.1-flash")
-        expect(form.get_by_label("Protocol", exact=False)).to_have_value("chat_completions")
+        expect(form.get_by_label("API format", exact=False)).to_have_count(0)
         form.get_by_label("OpenCode Console service-account key").fill("synthetic-only-" + name)
         expect(form.get_by_role("checkbox", name="Enable this connection for use in presets")).to_be_checked()
         form.get_by_role("button", name="Save connection").click()
