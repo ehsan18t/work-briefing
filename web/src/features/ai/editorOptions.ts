@@ -34,7 +34,8 @@ export function validLabel(value: string) {
 }
 
 export function connectionMeta(connection: Pick<AiConnection, "provider" | "model" | "protocol">) {
-  return `${providerLabels[connection.provider]} · ${connection.model} · ${protocolLabels[connection.protocol]}`;
+  const base = `${providerLabels[connection.provider]} · ${connection.model}`;
+  return AI_PROTOCOLS[connection.provider].length > 1 ? `${base} · ${protocolLabels[connection.protocol]}` : base;
 }
 
 export function connectionDisplayName(connection: AiConnection, connections: readonly AiConnection[]) {

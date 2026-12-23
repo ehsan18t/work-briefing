@@ -39,6 +39,10 @@ test("equal names, providers, models and protocols still identify distinct conne
   assert.notEqual(connectionDisplayName(first, [first, second]), connectionDisplayName(second, [first, second]));
   assert.equal(connectionDisplayName(first, [first]), "Team");
   assert.equal(connectionMeta(first), "Google Gemini · fixture-m · Generate Content");
+  assert.equal(
+    connectionMeta({ provider: "opencode_console", model: "deepseek-v4.1-flash", protocol: "chat_completions" }),
+    "OpenCode Console (metered, not Go) · deepseek-v4.1-flash",
+  );
   assert.match(connectionTitle({ ...first, enabled: false }, [first]), /disabled/);
   assert.match(connectionTitle({ ...first, key_set: false }, [first]), /no key set/);
 });

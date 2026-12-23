@@ -59,20 +59,21 @@ export function ConnectionEditor(props: ConnectionEditorProps) {
               </option>
             ))}
           </NativeSelect>
-          <NativeSelect
-            required
-            label="Protocol"
-            value={e.protocol}
-            disabled={e.save.pending || !e.protocols.length}
-            onChange={(event) => e.setProtocol(event.currentTarget.value)}
-          >
-            <option value="">Choose a protocol</option>
-            {e.protocols.map((p) => (
-              <option key={p} value={p}>
-                {protocolLabels[p]}
-              </option>
-            ))}
-          </NativeSelect>
+          {e.protocols.length > 1 && (
+            <NativeSelect
+              required
+              label="API format"
+              value={e.protocol}
+              disabled={e.save.pending}
+              onChange={(event) => e.setProtocol(event.currentTarget.value)}
+            >
+              {e.protocols.map((p) => (
+                <option key={p} value={p}>
+                  {protocolLabels[p]}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
         </FieldGroup>
         {e.provider === "cloudflare" && (
           <TextInput

@@ -34,7 +34,7 @@ export function useConnectionEditor({ catalog, onSave }: ConnectionEditorProps) 
       const nextProtocols = [
         ...new Set(options.filter((o) => o.provider === value && o.model === autoModel).map((o) => o.protocol)),
       ];
-      setProtocol(nextProtocols.length === 1 ? (nextProtocols[0] ?? "") : "");
+      setProtocol(nextProtocols[0] ?? "");
     } else {
       setProtocol("");
     }
@@ -50,7 +50,7 @@ export function useConnectionEditor({ catalog, onSave }: ConnectionEditorProps) 
     const nextProtocols = [
       ...new Set(options.filter((o) => o.provider === provider && o.model === value).map((o) => o.protocol)),
     ];
-    setProtocol(nextProtocols.length === 1 ? (nextProtocols[0] ?? "") : "");
+    setProtocol(nextProtocols[0] ?? "");
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
