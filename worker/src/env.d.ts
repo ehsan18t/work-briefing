@@ -5,7 +5,7 @@ interface Env {
   GEMINI_API_KEY?: string;
 }
 
-// Opt-in for configuring hosted AI only. Neither binding grants inference or spending.
+// Encrypts saved provider credentials. Does not grant inference or spending.
 interface Env {
-  AI_SETTINGS_KEY_V1?: string;
+  PROVIDER_CREDENTIALS_ENCRYPTION_KEY?: string;
 }

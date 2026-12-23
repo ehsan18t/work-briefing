@@ -61,10 +61,15 @@ def run(backend, browser):
     expect(nav.get_by_role("link", name="Model", exact=True)).to_have_count(0)
     nav.get_by_role("link", name=MENU).click()
     expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
+    expect(page.get_by_role("alert")).to_contain_text("PROVIDER_CREDENTIALS_ENCRYPTION_KEY")
     expect(page.get_by_role("link", name="AI connections setup guide")).to_be_visible()
     expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
     expect(page.get_by_role("button", name="Save preset")).to_be_visible()
     assert not writes
+    send({"state": "old-binding-only"})
+    page.reload()
+    expect(page.get_by_text("Set up credential storage", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Save connection")).to_have_count(0)
     for fault in (404, "network", 500):
         page.reload()
         expect(page.get_by_role("alert")).to_contain_text("release" if fault == 404 else "Could not read AI settings")

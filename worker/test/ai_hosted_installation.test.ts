@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
   delegationPurpose,
@@ -52,12 +56,12 @@ async function fx(t: TestContext, mutate?: (e: Record<string, unknown>) => void,
     AI_HOSTED_RUNTIME: "disabled",
     AI_HOSTED_CONTROL_TOKEN: "fixture_narrow_control",
     AI_HOSTED_RECEIPT_KEY_V1: rand(),
-    AI_SETTINGS_KEY_V1: rand(),
+    PROVIDER_CREDENTIALS_ENCRYPTION_KEY: rand(),
     AI_HOSTED_DELEGATION_KEY_V1: rand(),
     AI_HOSTED_INSTALLATION_SHA256: "",
   } as Env & {
     AI_HOSTED_CONTROL_TOKEN: string;
-    AI_SETTINGS_KEY_V1: string;
+    PROVIDER_CREDENTIALS_ENCRYPTION_KEY: string;
     AI_HOSTED_RECEIPT_KEY_V1: string;
     AI_HOSTED_DELEGATION_KEY_V1: string;
   };
@@ -78,7 +82,7 @@ async function fx(t: TestContext, mutate?: (e: Record<string, unknown>) => void,
     releaseProofSha256: "a".repeat(64),
     delegationProofSha256: "b".repeat(64),
     controlTokenSha256: await sha256(env.AI_HOSTED_CONTROL_TOKEN),
-    settingsKeySha256: await sha256(env.AI_SETTINGS_KEY_V1),
+    settingsKeySha256: await sha256(env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY),
     receiptKeySha256: await sha256(env.AI_HOSTED_RECEIPT_KEY_V1),
     githubDelegation: await seal(
       env.AI_HOSTED_DELEGATION_KEY_V1,
@@ -157,6 +161,49 @@ async function fx(t: TestContext, mutate?: (e: Record<string, unknown>) => void,
   };
   return { c, ws, e, env, ports, calls, pin };
 }
+
+test("offline hosted preparation accepts only the new binding and preserves the existing evidence key digest", async (t) => {
+  const f = await fx(t);
+  const dir = mkdtempSync(join(tmpdir(), "wb-hosted-prepare-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const input = join(dir, "proof.json"),
+    output = join(dir, "sealed.json");
+  const draft: Record<string, unknown> = { ...f.e };
+  for (const field of [
+    "githubDelegation",
+    "workspaceDelegation",
+    "controlTokenSha256",
+    "settingsKeySha256",
+    "receiptKeySha256",
+  ])
+    delete draft[field];
+  writeFileSync(input, JSON.stringify(draft), { mode: 0o600 });
+  const vault = f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY;
+  const prepare = (binding: string) =>
+    spawnSync(process.execPath, ["scripts/hosted-installation.mjs", "prepare", input, output], {
+      env: {
+        AI_HOSTED_CONTROL_TOKEN: f.env.AI_HOSTED_CONTROL_TOKEN,
+        AI_HOSTED_DELEGATION_KEY_V1: f.env.AI_HOSTED_DELEGATION_KEY_V1,
+        AI_HOSTED_RECEIPT_KEY_V1: f.env.AI_HOSTED_RECEIPT_KEY_V1,
+        AI_HOSTED_PREPARE_GITHUB_TOKEN: "ghs_fixture_narrow",
+        AI_HOSTED_PREPARE_WORKSPACE_TOKEN: "fixture_scoped_workspace",
+        [binding]: vault,
+      },
+      encoding: "utf8",
+      timeout: 10000,
+    });
+  const oldBinding = prepare("AI_SETTINGS_KEY_V1");
+  assert.equal(oldBinding.status, 1);
+  assert.ok(!existsSync(output));
+  const newBinding = prepare("PROVIDER_CREDENTIALS_ENCRYPTION_KEY");
+  assert.equal(newBinding.status, 0);
+  const raw = readFileSync(output, "utf8");
+  assert.equal(JSON.parse(JSON.parse(raw).evidence_json).settingsKeySha256, f.e.settingsKeySha256);
+  assert.ok(
+    ![raw, oldBinding.stdout, oldBinding.stderr, newBinding.stdout, newBinding.stderr].some((s) => s.includes(vault)),
+  );
+});
+
 test("no public runtime opt-in, broader token or unactivated Control receipt can open enrollment", async (t) => {
   const f = await fx(t);
   assert.equal(await readHostedInstallation(f.env, f.ports), null);
@@ -194,7 +241,7 @@ test("no public runtime opt-in, broader token or unactivated Control receipt can
   f.env.AI_HOSTED_INSTALLATION_SHA256 = "0".repeat(64);
   assert.equal(await readHostedInstallation(f.env, f.ports), null);
   f.env.AI_HOSTED_INSTALLATION_SHA256 = pin;
-  f.env.AI_HOSTED_RECEIPT_KEY_V1 = f.env.AI_SETTINGS_KEY_V1;
+  f.env.AI_HOSTED_RECEIPT_KEY_V1 = f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY;
   assert.equal(await readHostedInstallation(f.env, f.ports), null);
 });
 for (const [description, edit] of [
@@ -360,7 +407,7 @@ test("source publication identity does not need execution secrets or network iss
   const f = await fx(t);
   await operatorInstallation(f.env, "apply", f.ports);
   f.env.AI_HOSTED_RUNTIME = "enabled";
-  f.env.AI_SETTINGS_KEY_V1 = "unavailable";
+  f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = "unavailable";
   f.env.AI_HOSTED_RECEIPT_KEY_V1 = "unavailable";
   f.calls.length = 0;
   const id = await readHostedInstallationIdentity(f.env, f.ports);
