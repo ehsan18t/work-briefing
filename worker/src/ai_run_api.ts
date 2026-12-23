@@ -213,6 +213,21 @@ export async function handleHostedOwner(
       ...source,
     });
   }
+  const resultId = /^\/api\/runs\/with-ai\/(latest-completed|[a-f0-9-]{36})\/result$/.exec(path)?.[1];
+  if (resultId) {
+    if (
+      req.method !== "GET" ||
+      !installed ||
+      !p ||
+      !runtime?.result ||
+      !(resultId === "latest-completed" || uuid(resultId))
+    )
+      throw notFound();
+    const result = await runtime.result(p, resultId === "latest-completed" ? null : resultId);
+    if (!result || !uuid(result.run_id) || (resultId !== "latest-completed" && result.run_id !== resultId))
+      throw notFound();
+    return json(result);
+  }
   const consent = /^\/api\/runs\/with-ai\/by-consent\/([a-f0-9-]{36})$/.exec(path)?.[1];
   const pendingConsent = /^\/api\/runs\/with-ai\/pending-start\/by-consent\/([a-f0-9-]{36})$/.exec(path)?.[1];
   const abandon = /^\/api\/runs\/with-ai\/pending-start\/([a-f0-9-]{36})\/cancel$/.exec(path)?.[1];

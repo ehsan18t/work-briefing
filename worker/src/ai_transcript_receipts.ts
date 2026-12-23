@@ -121,7 +121,7 @@ const sourceWhere = `t.file_id=? AND t.status='pending_extraction' AND t.extract
   AND length(CAST(t.modified_time AS BLOB)) BETWEEN 1 AND 128
   AND typeof(s.data_json)='text' AND length(CAST(s.data_json AS BLOB)) BETWEEN 1 AND 524288`;
 const sourceTables = "FROM transcripts t JOIN settings s ON s.id=1 WHERE ";
-async function sourceMatches(a: AcceptedTranscriptAttempt, r: Row | undefined) {
+export async function sourceMatches(a: AcceptedTranscriptAttempt, r: Row | undefined) {
   if (
     !r ||
     r.version !== a.settingsVersion ||
@@ -158,6 +158,14 @@ function allowed(k: CryptoKey | null, usage: "sign" | "verify"): k is CryptoKey 
 const signedBytes = (a: AcceptedTranscriptAttempt, h: string, v: number) =>
   enc.encode(JSON.stringify([domain, v, ...fields.map((p) => a[p]), h]));
 
+// Private input to a downstream reviewed stage; no receipt MAC, raw reply, or runner input.
+export type VerifiedTranscriptEffect = Readonly<{
+  accepted: Readonly<AcceptedTranscriptAttempt>;
+  normalized: string;
+  outputDigest: string;
+  receiptDigest: string;
+}>;
+
 export function transcriptReceiptStore(ports: TranscriptReceiptPorts) {
   async function lookup(w: string, id: string) {
     if (!label(w) || !label(id, 2048)) return null;
@@ -167,7 +175,7 @@ export function transcriptReceiptStore(ports: TranscriptReceiptPorts) {
     return db && { db, a: Object.freeze(a) };
   }
 
-  async function readApplied(w: string, id: string): Promise<AcceptedTranscriptAttempt | null> {
+  async function readAppliedEffect(w: string, id: string): Promise<VerifiedTranscriptEffect | null> {
     const ctx = await lookup(w, id);
     if (!ctx) return null;
     const rows = await ctx.db.all(
@@ -213,7 +221,16 @@ export function transcriptReceiptStore(ports: TranscriptReceiptPorts) {
       !(await crypto.subtle.verify("HMAC", key, sig, signedBytes(actual, r.effect_sha256, r.key_version)))
     )
       return null;
-    return actual;
+    return Object.freeze({
+      accepted: Object.freeze(actual),
+      normalized: r.normalized_yaml,
+      outputDigest: r.effect_sha256,
+      receiptDigest: await tupleHash([domain, r.identity_json, r.effect_sha256, r.key_version, r.mac]),
+    });
+  }
+
+  async function readApplied(w: string, id: string): Promise<AcceptedTranscriptAttempt | null> {
+    return (await readAppliedEffect(w, id))?.accepted ?? null;
   }
 
   async function commitAccepted(w: string, id: string, reply: string): Promise<"applied" | "held"> {
@@ -297,5 +314,6 @@ export function transcriptReceiptStore(ports: TranscriptReceiptPorts) {
   return {
     commitAccepted: (w: string, id: string, reply: string) => commitAccepted(w, id, reply).catch(() => "held" as const),
     readApplied: (w: string, id: string) => readApplied(w, id).catch(() => null),
+    readAppliedEffect: (w: string, id: string) => readAppliedEffect(w, id).catch(() => null),
   };
 }

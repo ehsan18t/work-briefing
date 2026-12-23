@@ -1,6 +1,7 @@
 // Orchestrates two *separate* stores. Workspace state excludes competing local writers;
 // the only authorities for dispatch, execution and acknowledgment are the verified Control adapters.
 import type { HostedRunnerStatus, HostedRunView, HostedTranscriptCatalog } from "../../shared/ai_hosted_run_api.ts";
+import type { HostedTranscriptResult } from "../../shared/ai_transcript_result.ts";
 import type { HostedGrants } from "./ai_grant_store.ts";
 import { canRetireCancelledHostedSlot, retireCompletedHostedSlot } from "./ai_hosted_apply.ts";
 import { cancelHostedRun, dbNow, queueHostedRun } from "./ai_hosted_runs.ts";
@@ -41,6 +42,7 @@ export type HostedRuntime = HostedRecovery & {
   // Must authenticate independently (fresh job OIDC + exact dispatch/release/current claimable
   // intent), return references only, and never create a grant, claim, or send.
   prepare(job: import("./ai_grants.ts").VerifiedGrantJob, runId: string): Promise<Prepared | null>;
+  result?(p: Owner, run: string | null): Promise<HostedTranscriptResult | null>;
   status(p: Owner): Promise<HostedRunnerStatus>;
   catalog(p: Owner): Promise<HostedTranscriptCatalog>;
   consent: ConsentStore;

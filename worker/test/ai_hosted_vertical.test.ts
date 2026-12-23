@@ -36,8 +36,8 @@ const classes = ["transcripts", "identity", "project_vocabulary"],
 const reply = JSON.stringify({
   file_id: row.file_id,
   summary: "Fixture meeting",
-  decisions: [],
-  my_action_items: [],
+  decisions: ["Use the amber option"],
+  my_action_items: [{ task: "Bring samples", owner: "Noa", quote: "Noa: I'll bring samples." }],
   waiting_on_others: [],
   open_questions: [],
 });
@@ -60,7 +60,7 @@ type Case =
   | "tampered-receipt"
   | "wrong-claim";
 type Frame = { path: string; headers: Record<string, string>; body: Record<string, unknown>; result?: string };
-async function setup(t: TestContext, scenario: Case = "normal") {
+async function setup(t: TestContext, scenario: Case = "normal", otherDb?: Db) {
   const useBootstrap = scenario === "full-bootstrap" || scenario === "full-bootstrap-after-apply";
   const control = workspace(),
     ws = workspace();
@@ -199,9 +199,10 @@ async function setup(t: TestContext, scenario: Case = "normal") {
         return control.db;
       case "https://fixture-ws.turso.io/v2/pipeline":
         return ws.db;
-      default:
-        throw Error("unknown DB");
+      case "https://other-ws.turso.io/v2/pipeline":
+        if (otherDb) return otherDb;
     }
+    throw Error("unknown DB");
   };
   t.mock.method(Db.prototype, "many", async function (this: Db, s: Stmt[]) {
     try {
@@ -594,6 +595,9 @@ async function setup(t: TestContext, scenario: Case = "normal") {
     return id as string;
   }
   return {
+    session,
+    preset,
+    connections,
     start,
     confirmCurrent,
     ownerReq,
@@ -1212,4 +1216,151 @@ test("expired and paused installation repairs only a committed receipt after an 
   f.env.AI_HOSTED_INSTALLATION_SHA256 = oldPin;
   f.env.AI_SETTINGS_KEY_V1 = undefined;
   assert.equal((await operatorRecoverHostedReceipt(f.env, id)).generation, 1);
+});
+
+test("mobile transcript preset through signed runner", { skip: !process.env.WB_TRANSCRIPT_BROWSER }, async (t) => {
+  const f = await setup(t, "full-bootstrap");
+  // Start in the opposite order. Only the browser's persisted edit can select the 503-first sequence.
+  f.cs.prepare("DELETE FROM ai_preset_routes WHERE user_id='fixture' AND preset_id=?").run(f.preset);
+  for (const [i, id] of [...f.connections].reverse().entries())
+    f.cs.prepare("INSERT INTO ai_preset_routes VALUES('fixture',?,?,?)").run(f.preset, i, id);
+  const browser = spawn("python3", ["scripts/smoke/transcript-browser.py"], {
+    stdio: ["pipe", "pipe", "inherit"],
+    timeout: 120000,
+  });
+  const exit = new Promise<number | null>((resolve, reject) => {
+    browser.once("error", reject);
+    browser.once("exit", resolve);
+  });
+  let started = "",
+    consumed = false;
+  const replyToBrowser = (value: unknown) => browser.stdin.write(`${JSON.stringify(value)}\n`);
+  const lines = createInterface({ input: browser.stdout });
+  replyToBrowser({ session: f.session, origin });
+  try {
+    for await (const line of lines) {
+      const m = JSON.parse(line);
+      if (m.changed === true) {
+        assert.ok(consumed);
+        f.ws.sql.exec("UPDATE transcripts SET raw_markdown=replace(raw_markdown,'amber','green')");
+        replyToBrowser({ changed: true });
+        continue;
+      }
+      if (m.job === true) {
+        assert.ok(started && !consumed);
+        assert.deepEqual(f.sends, []);
+        const result = await runPeer(f, started, "full-bootstrap");
+        assert.deepEqual(f.sends, ["generativelanguage.googleapis.com", "api.deepseek.com"]);
+        consumed = true;
+        replyToBrowser({ result: result.result });
+        continue;
+      }
+      const url = new URL(m.url);
+      assert.ok(url.origin === origin && url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/job/"));
+      const res = await f.api(
+        new Request(url, {
+          method: m.method,
+          headers: m.headers,
+          ...(m.body ? { body: m.body } : {}),
+        }),
+      );
+      const body = await res.text();
+      if (url.pathname === "/api/runs/with-ai" && m.method === "POST") {
+        assert.equal(res.status, 201, body);
+        started = JSON.parse(body).run.id;
+      }
+      replyToBrowser({ status: res.status, body });
+    }
+    assert.equal(await exit, 0);
+    assert.ok(consumed);
+    assert.equal(f.ws.sql.prepare("SELECT count(*) AS n FROM ai_hosted_transcript_effects").get()?.n, 1);
+  } finally {
+    lines.close();
+    browser.kill();
+  }
+});
+
+test("owner sees only the proved completed transcript result; reading is local, private and never mutates", async (t) => {
+  const otherWs = workspace();
+  t.after(() => otherWs.sql.close());
+  otherWs.sql.exec("INSERT INTO ai_hosted_workspace_enrollment VALUES(1,'other','other-space')");
+  const f = await setup(t, "full-bootstrap", otherWs.db);
+  const id = await f.start();
+  const exact = `/api/runs/with-ai/${id}/result`;
+  const latest = "/api/runs/with-ai/latest-completed/result";
+  const generic = async (res: Response, status = 404) => {
+    assert.equal(res.status, status);
+    assert.doesNotMatch(await res.text(), /Fixture meeting|Bring samples|Noa:|Design sync/);
+  };
+  await generic(await f.ownerReq(exact));
+  assert.equal((await runPeer(f, id, "full-bootstrap")).result, "complete");
+  const changes = () => [f.ws.sql, f.cs].map((db) => db.prepare("select total_changes() as n").get()?.n);
+  const before = changes(),
+    google = { ...f.googleIO },
+    sends = [...f.sends];
+  for (const url of [exact, latest]) {
+    const res = await f.ownerReq(url);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("Cache-Control"), "private, no-store");
+    assert.deepEqual(await res.json(), {
+      run_id: id,
+      source_title: row.title,
+      source_revision: row.modified_time,
+      summary: "Fixture meeting",
+      decisions: ["Use the amber option"],
+      my_action_items: [{ task: "Bring samples", owner: "Noa", quote: "Noa: I'll bring samples." }],
+      waiting_on_others: [],
+      open_questions: [],
+    });
+  }
+  assert.deepEqual(changes(), before, "reading the result must not even retire a completed slot");
+  assert.equal(
+    f.ws.sql.prepare("SELECT extracted_yaml FROM transcripts WHERE file_id=?").get(row.file_id)?.extracted_yaml,
+    null,
+  );
+  await generic(await f.api(new Request(origin + exact)), 401);
+  await generic(
+    await f.api(
+      new Request(origin + exact, {
+        headers: { Cookie: `wb_session=${f.session}`, Authorization: "Bearer synthetic" },
+      }),
+    ),
+    403,
+  );
+  f.cs.exec(
+    "INSERT INTO users(id,email,db_name,db_url,created_at) VALUES('other','other@example.invalid','other-space','https://other-ws.turso.io','today')",
+  );
+  const other = crypto.randomUUID();
+  f.cs
+    .prepare("INSERT INTO sessions(hash,user_id,created_at,expires_at) VALUES(?,'other','today','9999-01-01')")
+    .run(await sha256(other));
+  for (const url of [exact, latest])
+    await generic(await f.api(new Request(origin + url, { headers: { Cookie: `wb_session=${other}` } })));
+  // Each isolated fixture mutation invalidates exactly one piece of the proof. No resubmission or stale display.
+  const denied = async (db: typeof f.cs, sql: string) => {
+    db.exec("SAVEPOINT probe");
+    try {
+      db.exec(sql);
+      await generic(await f.ownerReq(exact));
+      await generic(await f.ownerReq(latest));
+    } finally {
+      db.exec("ROLLBACK TO probe;RELEASE probe");
+    }
+  };
+  await denied(f.ws.sql, "UPDATE transcripts SET raw_markdown=replace(raw_markdown,'amber','green')");
+  await denied(f.ws.sql, "UPDATE settings SET version=version+1 WHERE id=1");
+  await denied(f.ws.sql, "UPDATE transcripts SET title='Other meeting'");
+  await denied(f.ws.sql, "DELETE FROM ai_hosted_transcript_receipts;DELETE FROM ai_hosted_transcript_effects");
+  await denied(f.ws.sql, "UPDATE ai_hosted_transcript_effects SET normalized_yaml='{}'");
+  await denied(f.cs, "UPDATE ai_hosted_apply_permits SET state='barrier'");
+  await denied(f.cs, "UPDATE ai_preview_authority_heads SET generation=generation+1");
+  const mode = f.env.AI_HOSTED_RUNTIME;
+  try {
+    f.env.AI_HOSTED_RUNTIME = "disabled";
+    await generic(await f.ownerReq(exact));
+  } finally {
+    f.env.AI_HOSTED_RUNTIME = mode;
+  }
+  assert.deepEqual(f.sends, sends);
+  assert.deepEqual(f.googleIO, google);
 });

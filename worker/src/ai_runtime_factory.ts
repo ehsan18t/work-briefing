@@ -30,6 +30,7 @@ import {
   transcriptReceiptStore,
 } from "./ai_transcript_receipts.ts";
 import { renderFrozenHostedTranscript, type TranscriptAuthority } from "./ai_transcript_render.ts";
+import { readTranscriptResult } from "./ai_transcript_result.ts";
 import { validateHostedTranscript } from "./ai_transcript_validate.ts";
 import { sha256 } from "./crypto.ts";
 import type { Db } from "./db.ts";
@@ -611,6 +612,21 @@ export function createHostedRuntime(input: HostedInstallation | null | undefined
     consent,
     owner: async (id) => (id === owner.ownerId ? { ...owner } : null),
     status,
+    async result(p, id) {
+      if (!same(p, owner) || !(await approved())) return null;
+      const ws = await resolve(p);
+      return ws
+        ? readTranscriptResult(
+            db,
+            ws,
+            p,
+            id,
+            r.releaseDigest,
+            c.installationGeneration,
+            receipt(null).readAppliedEffect,
+          ).catch(() => null)
+        : null;
+    },
     async catalog(p) {
       const empty = { sources: [], presets: [], bound_preset_id: null };
       if (!same(p, owner)) return empty;

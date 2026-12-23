@@ -2,6 +2,7 @@ import { Button, Group, NativeSelect, Stack, Text } from "@mantine/core";
 import type { HostedRunnerStatus } from "../../../../shared/ai_hosted_run_api";
 import { ResponsiveDialog } from "../../design-system/composites/dialogs/ResponsiveDialog";
 import { HostedTranscriptPreview } from "./HostedTranscriptPreview";
+import { HostedTranscriptResultPanel } from "./HostedTranscriptResultPanel";
 import { SAVED_TRANSCRIPT_BINDING, useHostedTranscript } from "./hooks/useHostedTranscript";
 
 export function HostedTranscriptDialog({
@@ -19,7 +20,12 @@ export function HostedTranscriptDialog({
   if (!enrolled && !h.uncertain && !h.run && !h.pendingStart && !h.predecessorBlocked && !h.working) return null;
   return (
     <>
-      <Button variant="default" onClick={h.show} disabled={h.checkingRun || (busy && h.canPreview)}>
+      <Button
+        id="transcript-actions"
+        variant="default"
+        onClick={h.show}
+        disabled={h.checkingRun || (busy && h.canPreview)}
+      >
         {h.canPreview ? "Run transcript with AI" : "Transcript run status"}
       </Button>
       <ResponsiveDialog
@@ -193,6 +199,13 @@ export function HostedTranscriptDialog({
                 </>
               )}
             </>
+          )}
+          {h.open && enrolled && (
+            <HostedTranscriptResultPanel
+              key={JSON.stringify([owner, h.run?.id, h.run?.state])}
+              owner={owner}
+              run={h.run?.state === "complete" ? h.run.id : null}
+            />
           )}
           {h.working && <Text role="status">Checking…</Text>}
           {h.notice && (
