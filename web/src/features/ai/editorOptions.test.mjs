@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connectionTitle, moveConnection, supportedCatalog, validLabel } from "./editorOptions.ts";
+import {
+  connectionDisplayName,
+  connectionMeta,
+  connectionTitle,
+  moveConnection,
+  supportedCatalog,
+  validLabel,
+} from "./editorOptions.ts";
 
 test("only exact catalog provider/protocol combinations are offered", () => {
   const eligible = { provider: "opencode_console", model: "fixture-m", protocol: "chat_completions" };
@@ -29,6 +36,9 @@ test("equal names, providers, models and protocols still identify distinct conne
   };
   const second = { ...first, id: "b" };
   assert.notEqual(connectionTitle(first, [first, second]), connectionTitle(second, [first, second]));
+  assert.notEqual(connectionDisplayName(first, [first, second]), connectionDisplayName(second, [first, second]));
+  assert.equal(connectionDisplayName(first, [first]), "Team");
+  assert.equal(connectionMeta(first), "Google Gemini · fixture-m · Generate Content");
   assert.match(connectionTitle({ ...first, enabled: false }, [first]), /disabled/);
   assert.match(connectionTitle({ ...first, key_set: false }, [first]), /no key set/);
 });

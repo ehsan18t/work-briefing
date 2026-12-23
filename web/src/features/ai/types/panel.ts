@@ -1,7 +1,13 @@
-import type { AiConnection, AiContext, AiPreset, AiSettingsView, AiStage } from "../../../../../shared/ai";
+import type { AiConnection, AiContext, AiPreset, AiSettingsView } from "../../../../../shared/ai";
 
 export type AiAction =
+  | { type: "add-connection" }
   | { type: "connection"; connection: AiConnection }
+  | { type: "add-preset" }
   | { type: "preset"; preset: AiPreset }
-  | { type: "binding"; context: AiContext; stage: AiStage | "all"; view: AiSettingsView }
   | { type: "delete"; kind: "connection" | "preset"; id: string; revision: number; view: AiSettingsView };
+
+export type AiBindingTarget = {
+  context: AiContext;
+  busyStage: string | null;
+};
