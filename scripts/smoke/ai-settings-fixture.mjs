@@ -20,9 +20,11 @@ console.log(JSON.stringify({ session }));
 for await (const line of createInterface({ input: process.stdin })) {
   const m = JSON.parse(line);
   if (m.state) {
-    if (m.state === "key-present") env.AI_SETTINGS_KEY_V1 = settingsKey;
-    else if (m.state === "key-missing") delete env.AI_SETTINGS_KEY_V1;
-    else throw new Error("Unexpected fixture state");
+    delete env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY;
+    delete env.AI_SETTINGS_KEY_V1;
+    if (m.state === "key-present") env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = settingsKey;
+    else if (m.state === "old-binding-only") env.AI_SETTINGS_KEY_V1 = settingsKey;
+    else if (m.state !== "key-missing") throw new Error("Unexpected fixture state");
     console.log("{}");
     continue;
   }

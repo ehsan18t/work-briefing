@@ -53,8 +53,8 @@ export function AiSettingsPanel({
             color="accent"
           >
             {hasSavedConnections
-              ? "Restore the original AI_SETTINGS_KEY_V1 Worker secret to add, edit or enable connections. Existing connections can still be disabled or deleted."
-              : "The instance owner needs to configure the AI_SETTINGS_KEY_V1 Worker secret before you can save provider keys. It encrypts stored credentials and is not a provider key."}{" "}
+              ? "Restore the original PROVIDER_CREDENTIALS_ENCRYPTION_KEY Worker secret to add, edit or enable connections. Existing connections can still be disabled or deleted."
+              : "The instance owner needs to configure the PROVIDER_CREDENTIALS_ENCRYPTION_KEY Worker secret before you can save provider keys. It encrypts stored credentials and is not a provider key."}{" "}
             You can manage presets without the key. See the{" "}
             <Anchor
               href="https://github.com/ehsan18t/work-briefing/blob/main/docs/CREDENTIALS_SETUP.md#ai-connections-and-presets-configuration-only"

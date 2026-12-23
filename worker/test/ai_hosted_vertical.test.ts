@@ -469,7 +469,7 @@ async function setup(t: TestContext, scenario: Case = "normal", otherDb?: Db) {
     Object.assign(env, googleEnv, {
       APP_URL: origin,
       AI_HOSTED_CONTROL_TOKEN: controlToken,
-      AI_SETTINGS_KEY_V1: vault,
+      PROVIDER_CREDENTIALS_ENCRYPTION_KEY: vault,
       AI_HOSTED_RECEIPT_KEY_V1: receiptKey,
       AI_HOSTED_DELEGATION_KEY_V1: wrapper,
       AI_HOSTED_INSTALLATION_SHA256: pin,
@@ -1009,9 +1009,30 @@ for (const [mode, sends, checks] of [
 
 test("complete default Worker bootstrap including cold JWKS, fixed-origin Drive and Python stays within 50 I/O calls", async (t) => {
   const f = await setup(t, "full-bootstrap");
+  // The rows and pin were created with the previous V1 envelope format before
+  // upgrading the binding. The old name alone must not unlock reads or sends.
+  const vault = f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY;
+  assert.ok(vault);
+  const snapshot = f.cs.prepare("SELECT * FROM ai_credentials ORDER BY connection_id");
+  assert.deepEqual(
+    snapshot.all().map((r) => r.key_version),
+    [1, 1],
+  );
+  const digestBefore = await sha256(JSON.stringify(snapshot.all()));
+  const pin = f.env.AI_HOSTED_INSTALLATION_SHA256;
+  Object.assign(f.env, { AI_SETTINGS_KEY_V1: vault });
+  delete f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY;
+  const blocked = await f.ownerReq("/api/ai/preview", { source_id: row.file_id, stage });
+  assert.equal(blocked.status, 409);
+  assert.deepEqual(f.sends, []);
+  assert.equal(f.cs.prepare("SELECT count(*) n FROM ai_runtime_dispatch_intents").get()?.n, 0);
+  Reflect.deleteProperty(f.env, "AI_SETTINGS_KEY_V1");
+  f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = vault;
   const id = await f.start();
   const r = await runPeer(f, id, "normal");
   assert.equal(r.result, "complete");
+  assert.equal(await sha256(JSON.stringify(snapshot.all())), digestBefore);
+  assert.equal(f.env.AI_HOSTED_INSTALLATION_SHA256, pin);
   assert.deepEqual(f.sends, ["generativelanguage.googleapis.com", "api.deepseek.com"]);
   assert.deepEqual(f.googleIO, { token: 1, metadata: 3 });
   assert.ok(
@@ -1163,7 +1184,7 @@ test("expired and paused installation repairs only a committed receipt after an 
     jwks = f.issuerFetches(),
     google = { ...f.googleIO };
   f.env.AI_HOSTED_RUNTIME = "disabled";
-  f.env.AI_SETTINGS_KEY_V1 = "unavailable";
+  f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = "unavailable";
   t.mock.method(Date, "now", () => future + 1);
   await assert.rejects(() => operatorRecoverHostedReceipt(f.env, crypto.randomUUID()));
   await assert.rejects(() => operatorRecoverHostedReceipt(f.env, id)); // Genuine receipt read outage retains every hold.
@@ -1206,7 +1227,7 @@ test("expired and paused installation repairs only a committed receipt after an 
   f.cs.prepare("INSERT INTO ai_hosted_installation_policy VALUES(?,'fixture','space',2,?)").run(pin, raw);
   const oldPin = f.env.AI_HOSTED_INSTALLATION_SHA256;
   f.env.AI_HOSTED_INSTALLATION_SHA256 = pin;
-  f.env.AI_SETTINGS_KEY_V1 = fresh;
+  f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = fresh;
   await assert.rejects(() => operatorRecoverHostedReceipt(f.env, id));
   assert.deepEqual(await operatorInstallation(f.env, "apply"), {
     state: "enrolled_runtime_still_paused",
@@ -1214,7 +1235,7 @@ test("expired and paused installation repairs only a committed receipt after an 
   });
   await assert.rejects(() => operatorRecoverHostedReceipt(f.env, id)); // A current activation cannot recover another generation.
   f.env.AI_HOSTED_INSTALLATION_SHA256 = oldPin;
-  f.env.AI_SETTINGS_KEY_V1 = undefined;
+  f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = undefined;
   assert.equal((await operatorRecoverHostedReceipt(f.env, id)).generation, 1);
 });
 

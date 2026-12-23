@@ -7,7 +7,7 @@ import { body, HttpError, json } from "./http.ts";
 import { control } from "./users.ts";
 
 function keyV1(env: Env) {
-  const secret = env.AI_SETTINGS_KEY_V1;
+  const secret = env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY;
   if (!secret || !/^[A-Za-z0-9_-]{43}$/.test(secret)) return;
   const raw = fromB64url(secret);
   if (raw.length !== 32 || b64url(raw) !== secret) return;

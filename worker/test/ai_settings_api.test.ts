@@ -59,7 +59,7 @@ async function fixture(t: TestContext) {
     account_id: null,
   };
   function provisionKey() {
-    env.AI_SETTINGS_KEY_V1 = aiKey;
+    env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = aiKey;
   }
   return { env, get, send, ok, provisionKey, sql, draft, bob: { Cookie: `wb_session=${bob}` } };
 }
@@ -69,6 +69,10 @@ test("default AI settings are private, with credential writes guarded by the vau
   assert.deepEqual((await f.get()).settings.connections, []);
   assert.equal((await f.send("GET", "settings", undefined, { Cookie: "" })).status, 401);
   assert.equal((await f.send("POST", "connections", { draft: f.draft })).status, 503);
+  Object.assign(f.env, { AI_SETTINGS_KEY_V1: b64url(crypto.getRandomValues(new Uint8Array(32))) });
+  assert.deepEqual((await f.get()).capabilities, { key_write: false, runtime: false });
+  assert.equal((await f.send("POST", "connections", { draft: f.draft })).status, 503);
+  Reflect.deleteProperty(f.env, "AI_SETTINGS_KEY_V1");
   f.provisionKey();
   const p = { draft: f.draft };
   for (const [headers, status] of [
@@ -186,7 +190,7 @@ test("preset-only preferences and revocation do not require the vault secret, wr
   f.provisionKey();
   const a = await f.ok("POST", "connections", { draft: f.draft });
   for (const bad of ["", "bad", f.env.APP_KEY]) {
-    f.env.AI_SETTINGS_KEY_V1 = bad;
+    f.env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = bad;
     assert.deepEqual((await f.get()).capabilities, { key_write: false, runtime: false });
     assert.equal((await f.send("POST", "connections", { draft: f.draft })).status, 503);
     assert.equal((await f.send("PATCH", `connections/${a.id}`, { expected_revision: 1, draft: f.draft })).status, 503);

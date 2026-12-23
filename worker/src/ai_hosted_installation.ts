@@ -301,7 +301,9 @@ async function scoped(env: Env, ports: Ports, mode: "stage" | "live" | "historic
   const wrapper = env.AI_HOSTED_DELEGATION_KEY_V1;
   if (
     !key(wrapper) ||
-    [env.APP_KEY, env.AI_SETTINGS_KEY_V1, env.AI_HOSTED_RECEIPT_KEY_V1].some((x) => x && key(x) && x === wrapper) ||
+    [env.APP_KEY, env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY, env.AI_HOSTED_RECEIPT_KEY_V1].some(
+      (x) => x && key(x) && x === wrapper,
+    ) ||
     (env.APP_KEY && b64url(fromB64url(env.APP_KEY)) === wrapper)
   )
     return blocked();
@@ -329,7 +331,7 @@ async function reader(env: Env, ports: Ports, stage: boolean) {
     ports,
     stage ? "stage" : "live",
   );
-  const settings = env.AI_SETTINGS_KEY_V1,
+  const settings = env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY,
     receipt = env.AI_HOSTED_RECEIPT_KEY_V1;
   if (
     !key(settings) ||

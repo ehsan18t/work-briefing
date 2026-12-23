@@ -35,7 +35,7 @@ try {
         required("AI_HOSTED_PREPARE_WORKSPACE_TOKEN"),
       ),
       controlTokenSha256: await sha256(required("AI_HOSTED_CONTROL_TOKEN")),
-      settingsKeySha256: await sha256(required("AI_SETTINGS_KEY_V1")),
+      settingsKeySha256: await sha256(required("PROVIDER_CREDENTIALS_ENCRYPTION_KEY")),
       receiptKeySha256: await sha256(required("AI_HOSTED_RECEIPT_KEY_V1")),
     });
     const raw = JSON.stringify(e),
