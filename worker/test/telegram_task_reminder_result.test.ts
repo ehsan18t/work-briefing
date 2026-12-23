@@ -3,7 +3,7 @@ import { type TestContext, test } from "node:test";
 import { Db, type Stmt } from "../src/db.ts";
 import worker from "../src/index.ts";
 import { completeReminder } from "../src/reminders.ts";
-import { moneyWorker, workspace } from "./money_fixture.ts";
+import { geminiReply, moneyWorker, seedAiPreset, workspace } from "./money_fixture.ts";
 
 const task = { action: "add_task", title: "Submit A & B" };
 const when = "2041-03-12 09:00";
@@ -17,13 +17,13 @@ async function fixture(t: TestContext) {
     TURSO_GROUP_TOKEN: "fixture",
     TELEGRAM_BOT_TOKEN: "fixture",
     TELEGRAM_WEBHOOK_SECRET: "fixture",
-    GEMINI_API_KEY: "fixture",
   } as Env;
+  await seedAiPreset(db, env);
   const sent: { text: string; reply_markup?: { inline_keyboard: { callback_data: string }[][] } }[] = [];
   let intent: object;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (new URL(url).hostname === "generativelanguage.googleapis.com") {
-      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(intent) }] } }] });
+      return geminiReply(intent);
     }
     assert.equal(url, "https://api.telegram.org/botfixture/sendMessage");
     sent.push(JSON.parse(String(init.body)));

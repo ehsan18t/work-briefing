@@ -10,7 +10,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 STEPS = ("transcript", "briefing")
-PROVIDERS = ("gemini", "openai_compat")
+PROVIDERS = ("gemini", "openai_compat", "xai_responses")
 SAFETY = 0.8
 
 

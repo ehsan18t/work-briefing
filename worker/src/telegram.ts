@@ -1,8 +1,10 @@
 // Telegram Bot API client, verified private-chat linking, webhook handler, inline callbacks,
-// and command-gated Gemini 3.5 Flash Lite text/voice parser.
+// and preset-routed text/voice/photo AI capture.
 
 import { parseChecklist } from "../../shared/checklist.ts";
 import type { Settings, TelegramConnection } from "../../shared/types.ts";
+import { type BrokeredAiRoute, resolveJobAiRoutes } from "./ai_job_routes.ts";
+import { buildProviderRequest, parseProviderReply } from "./ai_providers.ts";
 import { getContext } from "./context.ts";
 import { same, secret, sha256 } from "./crypto.ts";
 import { type Db, DbError, str } from "./db.ts";
@@ -35,8 +37,6 @@ import { addTask, brief, bulkReschedule, editTask, loadSettings, search, setStat
 import { control, now, toUser, type User, workspace } from "./users.ts";
 
 const TG_API = "https://api.telegram.org";
-const GEMINI_MODEL = "gemini-3.5-flash-lite";
-const GEMINI_SMART_MODEL = "gemini-3.8-flash";
 const AI_ARM_KEY = "tg:ai_armed";
 const SMART_ARM_KEY = "tg:smart_armed";
 const AI_ARM_TTL_MS = 5 * 60_000;
@@ -520,16 +520,112 @@ function extractGeminiJson(data: Record<string, unknown>): ParsedIntent | null {
   }
 }
 
-async function parseWithGemini(
+function parseIntentText(rawText: string): ParsedIntent | null {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1));
+    const obj = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (!obj || typeof obj !== "object") return null;
+    return obj as ParsedIntent;
+  } catch {
+    return null;
+  }
+}
+
+async function callPresetRouteForTelegram(
+  route: BrokeredAiRoute,
+  systemPrompt: string,
+  userText: string,
+  media: { base64: string; mimeType: string } | null,
+  useSmart: boolean,
+): Promise<ParsedIntent | null> {
+  if (media) {
+    if (route.provider !== "gemini" || route.protocol !== "generate_content") return null;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(route.model)}:generateContent`;
+    const res = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": route.api_key },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents: [
+          {
+            role: "user",
+            parts: [{ inline_data: { mime_type: media.mimeType, data: media.base64 } }, { text: userText }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.1,
+          maxOutputTokens: useSmart ? 4096 : 2048,
+        },
+      }),
+    }).catch(() => null);
+    if (!res?.ok) {
+      await res?.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    return data ? extractGeminiJson(data) : null;
+  }
+
+  const wire = buildProviderRequest(
+    { provider: route.provider, protocol: route.protocol, model: route.model, account_id: route.account_id },
+    [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userText },
+    ],
+    2048,
+  );
+  if (!wire) return null;
+  const headers: Record<string, string> = { "Content-Type": wire.contentType };
+  if (wire.auth === "x-goog-api-key") headers["x-goog-api-key"] = route.api_key;
+  else headers.Authorization = `Bearer ${route.api_key}`;
+  const res = await fetch(wire.url, {
+    method: wire.method,
+    redirect: wire.redirect,
+    headers,
+    body: wire.body,
+  }).catch(() => null);
+  if (!res) return null;
+  const raw = await res.text().catch(() => "");
+  const reply = parseProviderReply(
+    { provider: route.provider, protocol: route.protocol, model: route.model },
+    res.status,
+    raw,
+  );
+  return reply.kind === "accepted" ? parseIntentText(reply.reply) : null;
+}
+
+type PresetParseResult = { kind: "ok"; intent: ParsedIntent } | { kind: "no_preset" | "no_multimodal" | "failed" };
+
+async function parseWithPreset(
   env: Env,
   ws: Db,
+  userId: string,
   tz: string,
   text: string,
   media: { base64: string; mimeType: string } | null,
   useSmart = false,
-): Promise<ParsedIntent | null> {
-  const apiKey = env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
+): Promise<PresetParseResult> {
+  let presetRoutes: BrokeredAiRoute[] = [];
+  try {
+    const resolved = await resolveJobAiRoutes(env, userId, "interactive");
+    presetRoutes = resolved.stages.task_note_extraction?.routes ?? [];
+  } catch {
+    return { kind: "failed" };
+  }
+  if (!presetRoutes.length) return { kind: "no_preset" };
+  if (media && !presetRoutes.some((r) => r.provider === "gemini" && r.protocol === "generate_content")) {
+    return { kind: "no_multimodal" };
+  }
 
   const [personalNotes, recentTasks] = await Promise.all([
     listPersonalNotes(ws, { limit: 20 }),
@@ -566,38 +662,16 @@ async function parseWithGemini(
     "Return ONLY valid JSON. Never include markdown fences or extra text.",
   ].join("\n");
 
-  const parts: Record<string, unknown>[] = [];
-  if (media) parts.push({ inline_data: { mime_type: media.mimeType, data: media.base64 } });
   const mediaHint = media?.mimeType.startsWith("image/")
     ? "Read the receipt or bank/bKash SMS screenshot carefully and extract the exact transaction(s) or intent as JSON."
     : "Listen to the voice note carefully and extract the exact user intent as JSON.";
-  parts.push({
-    text: text ? `User message: ${text}` : mediaHint,
-  });
+  const userText = text ? `User message: ${text}` : mediaHint;
 
-  const modelId = useSmart ? GEMINI_SMART_MODEL : GEMINI_MODEL;
-  const generationConfig: Record<string, unknown> = {
-    responseMimeType: "application/json",
-    temperature: 0.1,
-    maxOutputTokens: useSmart ? 12288 : 2048,
-    ...(useSmart ? { thinkingConfig: { thinkingLevel: "HIGH" } } : {}),
-  };
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      system_instruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: "user", parts }],
-      generationConfig,
-    }),
-  });
-  if (!res.ok) {
-    await res.body?.cancel().catch(() => undefined);
-    return null;
+  for (const route of presetRoutes) {
+    const parsed = await callPresetRouteForTelegram(route, systemPrompt, userText, media, useSmart);
+    if (parsed) return { kind: "ok", intent: parsed };
   }
-  const data = (await res.json()) as Record<string, unknown>;
-  return extractGeminiJson(data);
+  return { kind: "failed" };
 }
 
 export async function formatTodayBriefHtml(
@@ -1300,7 +1374,7 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
     const autoAiStatus =
       settings.notifications.telegram_auto_ai === false
         ? "Auto-AI is off. Plain text, voice notes, and photos need /ai or /smart for AI parsing."
-        : "Auto-AI is on. Plain text, voice notes, and photos are automatically sent to Gemini for parsing.";
+        : "Auto-AI is on. Plain text, voice notes, and photos are automatically sent to your assigned AI preset for parsing.";
     const autoAiSetting = "Settings → Telegram AI &amp; Money alerts → Auto-parse plain Telegram messages";
 
     if (parsed?.cmd === "/start" || parsed?.cmd === "/help") {
@@ -1310,12 +1384,11 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
         [
           `<b>Work Briefing Bot</b> (connected for ${escHtml(String(from?.first_name ?? "you"))})`,
           "",
-          "<b>Two-tier AI capture:</b>",
+          "<b>AI capture (uses your assigned Interactive preset):</b>",
           autoAiStatus,
           `Change it in ${autoAiSetting}.`,
-          "• Use <code>/ai &lt;message&gt;</code> for <i>Gemini 3.5 Flash Lite</i>, the automatic parser.",
+          "• Use <code>/ai &lt;message&gt;</code> or <code>/smart &lt;message&gt;</code> to parse with your assigned AI preset.",
           "• Send /ai or /smart alone to capture the next text, voice note, or photo within 5 minutes. /cancel ends only that window, not Auto-AI.",
-          "• Use <code>/smart &lt;message&gt;</code> (or send <code>/smart</code> before a voice note/photo) for <i>Gemini 3.8 Flash</i> heavy reasoning.",
           '• Examples: <i>"spent 450 uber bkash"</i>, <i>"withdrew 10k from city bank"</i>, <i>"plan 15k car service next month"</i>, <i>"can I afford a 6500 headphone?"</i>, <i>"remind me at 6pm to buy Napa"</i>',
           "",
           "<b>Instant commands (no AI):</b>",
@@ -1390,7 +1463,7 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
         await sendTelegram(
           env,
           chatId,
-          "<b>3.8 Flash</b> listening for your next message, voice note, or receipt photo (5 min). Send /cancel to stop.",
+          "<b>AI capture</b> listening for your next message, voice note, or receipt photo (5 min). Send /cancel to stop.",
         );
         return json({ ok: true });
       }
@@ -1428,7 +1501,7 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
         await sendTelegram(
           env,
           chatId,
-          "Auto-AI is off in Settings. Use <code>/ai &lt;message&gt;</code> (Flash Lite) or <code>/smart &lt;message&gt;</code> (3.8 Flash).\nQuick commands: /money · /bills · /spend · /today · /personal · /reminders",
+          "Auto-AI is off in Settings. Use <code>/ai &lt;message&gt;</code> or <code>/smart &lt;message&gt;</code>.\nQuick commands: /money · /bills · /spend · /today · /personal · /reminders",
         );
         return json({ ok: true });
       }
@@ -1451,15 +1524,18 @@ export async function handleTelegramWebhook(req: Request, env: Env, ctx?: Execut
           }
         }
 
-        const intent = await parseWithGemini(env, ws, tz, aiText, media, useSmart);
-        if (!intent) {
-          await sendTelegram(
-            env,
-            chatId,
-            `AI (${useSmart ? "3.8 Flash" : "3.5 Flash Lite"}) could not parse that right now. Nothing was saved; please try again.`,
-          );
+        const parsedResult = await parseWithPreset(env, ws, user.id, tz, aiText, media, useSmart);
+        if (parsedResult.kind !== "ok") {
+          const msg =
+            parsedResult.kind === "no_preset"
+              ? "No AI preset is assigned for Interactive → Task and note extraction. Set one in Settings → AI connections and presets."
+              : parsedResult.kind === "no_multimodal"
+                ? "Voice notes and photos need a Google Gemini connection in your assigned preset."
+                : "AI could not parse that right now. Nothing was saved; please try again.";
+          await sendTelegram(env, chatId, msg);
           return;
         }
+        const intent = parsedResult.intent;
 
         if (intent.action === "money_log") {
           await startCapture(intent.items === undefined ? [intent] : intent.items, useSmart);

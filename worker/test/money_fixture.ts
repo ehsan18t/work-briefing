@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
+import type { AiProtocol, AiProvider, AiStage } from "../../shared/ai.ts";
 import type { Settings } from "../../shared/types.ts";
-import { sha256 } from "../src/crypto.ts";
+import { providerCatalog } from "../src/ai_providers.ts";
+import { AiSettingsStore } from "../src/ai_settings.ts";
+import { b64url, sha256 } from "../src/crypto.ts";
 import { Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import worker from "../src/index.ts";
 import { migrations } from "../src/migrations.gen.ts";
@@ -131,4 +134,55 @@ export async function moneyWorker(t: Pick<TestContext, "mock">, db: Db, sql: Dat
     return result.structuredContent;
   }
   return { rest, api, mcp, rpc, request, session };
+}
+
+export function geminiReply(payload: unknown): Response {
+  return Response.json({
+    candidates: [
+      {
+        finishReason: "STOP",
+        content: { role: "model", parts: [{ text: JSON.stringify(payload) }] },
+      },
+    ],
+  });
+}
+
+export async function seedAiPreset(
+  db: Db,
+  env: Env,
+  options?: {
+    userId?: string;
+    name?: string;
+    provider?: AiProvider;
+    protocol?: AiProtocol;
+    model?: string;
+    key?: string;
+    account_id?: string | null;
+    context?: "interactive" | "morning";
+    stage?: AiStage;
+  },
+) {
+  const secretKey = env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY || b64url(crypto.getRandomValues(new Uint8Array(32)));
+  env.PROVIDER_CREDENTIALS_ENCRYPTION_KEY = secretKey;
+  const store = new AiSettingsStore(db, options?.userId ?? "owner", {
+    catalog: providerCatalog(),
+    key: { version: 1, secret: secretKey },
+  });
+  const conn = await store.createConnection({
+    name: options?.name ?? "Fixture AI",
+    provider: options?.provider ?? "gemini",
+    protocol: options?.protocol ?? "generate_content",
+    model: options?.model ?? "gemini-helium",
+    account_id: options?.account_id ?? null,
+    enabled: true,
+    key: options?.key ?? "fixture-provider-key",
+  });
+  const preset = await store.createPreset({
+    name: "Fixture Preset",
+    connection_ids: [conn.id],
+  });
+  await store.setBindings(options?.context ?? "interactive", [
+    { stage: options?.stage ?? "task_note_extraction", preset_id: preset.id, expected_revision: 0 },
+  ]);
+  return { conn, preset };
 }

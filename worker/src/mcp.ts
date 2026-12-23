@@ -380,7 +380,7 @@ const TOOLS = [
         quiet_end: { type: "string", description: "24-hour HH:MM (e.g. '08:00')." },
         telegram_auto_ai: {
           type: "boolean",
-          description: "Auto-parse plain Telegram messages with Gemini 3.5 Flash Lite.",
+          description: "Auto-parse plain Telegram messages using your assigned Interactive AI preset.",
         },
         money_bill_alerts: { type: "boolean", description: "Enable bill soft & hard deadline alerts." },
         money_pace_alerts: { type: "boolean", description: "Enable spending pace & savings-risk warnings." },

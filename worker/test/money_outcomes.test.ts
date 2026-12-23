@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { Db, type Stmt } from "../src/db.ts";
 import worker from "../src/index.ts";
-import { moneyWorker, workspace } from "./money_fixture.ts";
+import { geminiReply, moneyWorker, seedAiPreset, workspace } from "./money_fixture.ts";
 
 const entry = (merchant: string) => ({ kind: "expense", amount: 12, merchant });
 const items = [entry("Bus"), entry("Lunch"), entry("Book")];
@@ -137,8 +137,8 @@ async function telegram(t: TestContext) {
     TURSO_GROUP_TOKEN: "fixture",
     TELEGRAM_BOT_TOKEN: "fixture",
     TELEGRAM_WEBHOOK_SECRET: "fixture",
-    GEMINI_API_KEY: "fixture",
   } as Env;
+  await seedAiPreset(db, env);
   let intent: unknown;
   let parses = 0;
   let drop = false;
@@ -146,7 +146,7 @@ async function telegram(t: TestContext) {
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (new URL(url).hostname === "generativelanguage.googleapis.com") {
       parses++;
-      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(intent) }] } }] });
+      return geminiReply(intent);
     }
     assert.equal(url, "https://api.telegram.org/botfixture/sendMessage");
     if (drop) {

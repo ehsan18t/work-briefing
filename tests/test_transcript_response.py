@@ -99,14 +99,16 @@ class TranscriptResponse(Base):
     def test_hosted_checkpoint_and_fresh_run(self):
         job = test_hosted.JobRun()
         job.setUp()
-        job.env.update(GEMINI_API_KEY="offline", BRIEFING_SKIP_BRIEFING="true")
+        job.enable_ai()
+        job.env.update(BRIEFING_SKIP_BRIEFING="true")
         job.remote.execute("INSERT INTO transcripts(file_id,title,modified_time,raw_markdown,status,updated_at) "
                            "VALUES ('F','Meeting','2026-12-08T10:00:00Z','Ana: hi','pending_extraction','x')")
         result = "file_id: F"
 
         class Model:
-            def __init__(self, spec, counter):
+            def __init__(self, spec, counter, **_):
                 self.spec = spec
+                self.counter = counter
 
             def generate(self, messages, *, step):
                 return LLMResult(result)

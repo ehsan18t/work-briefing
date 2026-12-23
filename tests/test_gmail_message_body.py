@@ -189,17 +189,49 @@ class ReaderPaths(unittest.TestCase):
             return LLMResult(json.dumps({"batch_id": data["batch_id"], **{k: [] for k in extract.SECTIONS},
                                          "ignored": {"handled": aliases}}))
 
-        def model(spec, _counter):
-            return SimpleNamespace(spec=spec, count_tokens=estimate_tokens, generate=generate)
+        def model(spec, counter, **_):
+            return SimpleNamespace(spec=spec, counter=counter, count_tokens=estimate_tokens, generate=generate)
 
         self.enterContext(patch.object(refresh, "Hrana", return_value=remote))
         self.enterContext(patch("core.llm.LLMClient", model))
+        self.enterContext(patch("jobs.broker.fetch_ai_routes", return_value={
+            "context": "interactive",
+            "stages": {
+                "transcript_extraction": None,
+                "task_note_extraction": {
+                    "preset_id": "p1",
+                    "preset_name": "Daily Briefing",
+                    "routes": [{
+                        "id": "c1",
+                        "name": "OpenCode",
+                        "provider": "opencode_console",
+                        "protocol": "chat_completions",
+                        "model": "deepseek-v4.1-flash",
+                        "account_id": None,
+                        "api_key": "fixture-oc-key",
+                    }],
+                },
+                "evidence_review": {
+                    "preset_id": "p1",
+                    "preset_name": "Daily Briefing",
+                    "routes": [{
+                        "id": "c1",
+                        "name": "OpenCode",
+                        "provider": "opencode_console",
+                        "protocol": "chat_completions",
+                        "model": "deepseek-v4.1-flash",
+                        "account_id": None,
+                        "api_key": "fixture-oc-key",
+                    }],
+                },
+            },
+        }))
         for n in (1, 2):
             run = f"00000000-0000-4000-8000-{n:012d}"
             remote.execute("INSERT INTO runs(id,trigger,state,created_at) VALUES (?,'web','dispatched','now')", (run,))
             with patch.dict("os.environ", {"TURSO_DATABASE_URL": "https://fixture.invalid", "TURSO_AUTH_TOKEN": "fixture",
                                            "BRIEFING_API_URL": "https://fixture.invalid", "BRIEFING_JOB_KEY": "fixture",
-                                           "BRIEFING_RUN_ID": run, "GEMINI_API_KEY": "fixture"}, clear=True):
+                                           "BRIEFING_RUN_ID": run}, clear=True):
                 self.assertEqual(refresh.main([]), 0)
             self.assertEqual(remote.execute("SELECT state FROM runs WHERE id=?", (run,))[0]["state"], "succeeded")
             rows = remote.execute("SELECT * FROM raw_items WHERE source_type='gmail' ORDER BY source_key")

@@ -70,4 +70,3 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           JIRA_SITE: ${{ secrets.JIRA_SITE }}
           JIRA_SITES_JSON: ${{ secrets.JIRA_SITES_JSON }}
-          GEMINI_API_KEY: ${{ ! inputs.sources_only_v1 && secrets.GEMINI_API_KEY || '' }}

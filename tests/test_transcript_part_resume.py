@@ -169,13 +169,14 @@ class PartResume(Base):
     def test_hosted_quota_round_trip(self):
         job = test_hosted.JobRun()
         job.setUp()
-        job.env.update(GEMINI_API_KEY="offline", BRIEFING_SKIP_BRIEFING="true")
+        job.enable_ai()
+        job.env.update(BRIEFING_SKIP_BRIEFING="true")
         job.remote.execute("INSERT INTO transcripts(file_id,title,modified_time,raw_markdown,status,updated_at) "
                            "VALUES ('F','Meeting',?,?,'pending_extraction','x')", (STAMP, BODY))
         generate = Mock(side_effect=[result("One"), DailyLimitReached(), result("Two"), result("Three")])
 
-        def model(spec, counter):
-            return SimpleNamespace(spec=replace(spec, chunk_input=2010), generate=generate)
+        def model(spec, counter, **_):
+            return SimpleNamespace(spec=replace(spec, chunk_input=2010), counter=counter, generate=generate)
 
         parts = "SELECT value FROM sync_state WHERE key = 'transcript_parts:F'"
         with patch("core.llm.LLMClient", model):

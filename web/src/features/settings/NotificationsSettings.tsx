@@ -90,10 +90,10 @@ export function NotificationsSettings({ form }: FormProps) {
       </Section>
       <Section
         title="Telegram AI & Money alerts"
-        description="Plain messages use Gemini 3.5 Flash Lite (500/day). Use /smart for Gemini 3.8 Flash."
+        description="Plain messages, voice notes, and receipt photos use your assigned Interactive AI preset."
       >
         <Switch
-          label="Auto-parse plain Telegram messages, voice notes, and receipt photos (Flash Lite)"
+          label="Auto-parse plain Telegram messages, voice notes, and receipt photos"
           {...form.getInputProps("notifications.telegram_auto_ai", { type: "checkbox" })}
         />
         <Switch

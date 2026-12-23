@@ -89,8 +89,8 @@ class RefreshModes(unittest.TestCase):
             stack.enter_context(patch("jobs.discover.discover", return_value={}))
             stack.enter_context(redirect_stdout(io.StringIO()))
             prohibited = [stack.enter_context(patch(name, side_effect=AssertionError("AI must not run"))) for name in (
-                "jobs.refresh.Job.extract", "app.make_counter", "core.llm.LLMClient", "app.extract_pending_transcripts",
-                "app.chunk_budget", "app.process_chunk", "app.review_open",
+                "jobs.refresh.Job.extract", "jobs.broker.fetch_ai_routes", "app.make_counter", "core.llm.LLMClient",
+                "app.extract_pending_transcripts", "app.chunk_budget", "app.process_chunk", "app.review_open",
             )]
             self.assertEqual(refresh.main(), 0)
             sync.assert_called_once()
@@ -111,4 +111,4 @@ class RefreshModes(unittest.TestCase):
         self.assertEqual(inputs["sources_only_v1"]["default"], "false")
         step = next(s for s in workflow["jobs"]["refresh"]["steps"] if s.get("run") == "python -m jobs.refresh")
         self.assertEqual(step["env"]["BRIEFING_SOURCES_ONLY_V1"], "${{ inputs.sources_only_v1 && 'true' || 'false' }}")
-        self.assertIn("! inputs.sources_only_v1 && secrets.GEMINI_API_KEY", step["env"]["GEMINI_API_KEY"])
+        self.assertNotIn("GEMINI_API_KEY", step["env"])

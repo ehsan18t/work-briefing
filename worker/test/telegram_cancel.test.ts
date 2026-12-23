@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import worker from "../src/index.ts";
 import { isAiCaptureArmed } from "../src/telegram.ts";
-import { moneyWorker, workspace } from "./money_fixture.ts";
+import { geminiReply, moneyWorker, seedAiPreset, workspace } from "./money_fixture.ts";
 
 async function fixture(t: TestContext, enabled: boolean) {
   const { db, sql, settings } = workspace();
@@ -18,15 +18,15 @@ async function fixture(t: TestContext, enabled: boolean) {
     TURSO_GROUP_TOKEN: "fixture",
     TELEGRAM_BOT_TOKEN: "fixture",
     TELEGRAM_WEBHOOK_SECRET: "fixture",
-    GEMINI_API_KEY: "fixture",
   } as Env;
+  await seedAiPreset(db, env);
   const models: string[] = [];
   const sent: string[] = [];
   const response = { action: "chat", reply: "Parsed" };
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (new URL(url).hostname === "generativelanguage.googleapis.com") {
       models.push(new URL(url).pathname);
-      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(response) }] } }] });
+      return geminiReply(response);
     }
     assert.equal(url, "https://api.telegram.org/botfixture/sendMessage");
     sent.push(JSON.parse(String(init.body)).text);
@@ -70,7 +70,9 @@ for (const enabled of [true, false]) {
     const checkStatus = (reply: string) => {
       assert.match(
         reply,
-        enabled ? /Auto-AI is on.*automatically sent to Gemini/ : /Auto-AI is off.*need \/ai or \/smart/,
+        enabled
+          ? /Auto-AI is on.*automatically sent to your assigned AI preset/
+          : /Auto-AI is off.*need \/ai or \/smart/,
       );
       assert.match(reply, /Settings → Telegram AI &amp; Money alerts → Auto-parse plain Telegram messages/);
     };
@@ -90,14 +92,14 @@ for (const enabled of [true, false]) {
       const plain = await receive("Hello");
       if (enabled) {
         assert.equal(plain, "Parsed");
-        assert.match(models[start] ?? "", /gemini-3\.5-flash-lite/);
+        assert.match(models[start] ?? "", /gemini-helium/);
       } else {
         assert.match(plain, /Auto-AI is off/);
       }
       assert.equal(models.length, start + Number(enabled));
       assert.equal(await receive(`${cmd} Hello`), "Parsed");
       assert.equal(models.length, start + Number(enabled) + 1);
-      assert.match(models.at(-1) ?? "", cmd === "/smart" ? /gemini-3\.8-flash/ : /gemini-3\.5-flash-lite/);
+      assert.match(models.at(-1) ?? "", /gemini-helium/);
     }
   });
 }

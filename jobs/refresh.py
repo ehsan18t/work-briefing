@@ -51,10 +51,17 @@ _TROUBLE = re.compile(
     re.IGNORECASE,
 )
 _SECRET_ENV = ("GITHUB_TOKEN", "JIRA_API_TOKEN", "JIRA_SITES_JSON", "GEMINI_API_KEY", "TURSO_AUTH_TOKEN", "BRIEFING_JOB_KEY")
+_EXTRA_SECRETS: set[str] = set()
 _SECRET_PARAM = re.compile(r"\b(key|token|access_token|refresh_token|sig)=[^&\s'\"]+", re.IGNORECASE)
 _BEARER = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
 LOG_HEAD, LOG_TAIL, LOG_LINE = 100, 200, 500
 LOG_KEEP_RUNS = 20
+
+
+def register_secret(value: str) -> None:
+    v = value.strip()
+    if len(v) >= 8:
+        _EXTRA_SECRETS.add(v)
 
 
 def redact(text: str) -> str:
@@ -62,6 +69,8 @@ def redact(text: str) -> str:
         value = os.environ.get(name, "").strip()
         if len(value) >= 8:
             text = text.replace(value, "***")
+    for value in tuple(_EXTRA_SECRETS):
+        text = text.replace(value, "***")
     return _BEARER.sub(r"\1 ***", _SECRET_PARAM.sub(r"\1=***", text))
 
 
@@ -658,6 +667,8 @@ class Job:
         if not rows:
             raise GuardFailed("Refresh claim lost")
         mode = rows[0].get("ai_mode", "legacy")
+        trigger = str(rows[0].get("trigger") or "web")
+        ai_context = "morning" if trigger == "schedule" else "interactive"
         if mode not in ("legacy", "sources_only") or (env("BRIEFING_SOURCES_ONLY_V1") == "true" and mode != "sources_only"):
             raise Stop("needs_update", "Runner does not support this refresh mode.", "unsupported_mode")
         self.sources_only = mode == "sources_only"
@@ -696,13 +707,37 @@ class Job:
             # counting or evidence review, even when credentials and backlogs are present.
             self.sources["ai"] = {"state": "off", "detail": "Sync only: AI was not requested."}
             return "partial" if any(s["state"] not in ("ok", "off") for s in self.sources.values()) else "succeeded"
-        if not env("GEMINI_API_KEY"):
-            self.sources["ai"] = {"state": "not_configured", "detail": "Add GEMINI_API_KEY to the runner repository's secrets."}
+        api_url, job_key = env("BRIEFING_API_URL"), env("BRIEFING_JOB_KEY")
+        if not (api_url and job_key):
+            self.sources["ai"] = {
+                "state": "not_configured",
+                "detail": "Add BRIEFING_API_URL and BRIEFING_JOB_KEY to the runner repository's secrets, and assign AI presets in Settings.",
+            }
             self.ai_done = False
         else:
-            self.stage("ai")
-            self.extract(wdb, config, fresh)
-        if wdb.get_sync_value(REVIEW_PENDING) == "1":
+            from jobs.broker import BrokerError, fetch_ai_routes
+
+            try:
+                resolved = fetch_ai_routes(api_url, job_key, context=ai_context)
+            except BrokerError as exc:
+                self.sources["ai"] = {"state": "failed", "detail": str(exc)[:200]}
+                self.log.event(run=self.run_id, stage="ai", state="failed", category="ai_broker", detail=str(exc))
+                self.ai_done = False
+            else:
+                stages = resolved.get("stages") if isinstance(resolved, dict) else None
+                has_routes = isinstance(stages, dict) and any(
+                    isinstance(v, dict) and bool(v.get("routes")) for v in stages.values()
+                )
+                if not has_routes:
+                    self.sources["ai"] = {
+                        "state": "not_configured",
+                        "detail": "Assign AI presets in Settings → AI connections and presets.",
+                    }
+                    self.ai_done = False
+                else:
+                    self.stage("ai")
+                    self.extract(wdb, config, fresh, ai_routes=stages, ai_context=ai_context)
+        if wdb.get_sync_value(REVIEW_PENDING) == "1" and "ai" in self.sources:
             self.sources["ai"]["detail"] += " Evidence review pending."
         failed = [n for n, s in self.sources.items() if s["state"] not in ("ok", "off")]
         return "partial" if failed or not self.ai_done else "succeeded"
@@ -718,29 +753,65 @@ class Job:
         self.counts["pending_transcripts"] = transcripts
         return raw + extracted + transcripts
 
-    def extract(self, wdb: Any, config: dict[str, Any], fresh: set[str]) -> None:
-        """Processes as much as today's model allowance permits, saving after every step.
-
-        Unlike the CLI's preflight, a backlog bigger than one day's allowance is not refused:
-        the run takes a prefix, and the next runs continue from the saved progress.
-        """
+    def extract(
+        self,
+        wdb: Any,
+        config: dict[str, Any],
+        fresh: set[str],
+        *,
+        ai_routes: dict[str, Any] | None = None,
+        ai_context: str = "interactive",
+    ) -> None:
+        """Processes pending transcripts, briefing chunks, and evidence review strictly via assigned AI presets."""
         import app
         from core.extract import PatchError, next_batch
         from core.groups import build_groups
         from core.meeting_progress import WorkKey
-        from core.llm import LLMClient
-        from core.models import DailyLimitReached, load_profile
+        from core.models import DailyLimitReached
         from core.structured import sync_structured
+        from jobs.broker import build_stage_client
 
-        specs = load_profile(config)
         retries = int(config["llm"].get("max_validation_retries", 2))
         counter = app.make_counter(config)
-        if all(counter.left(s) <= 0 for s in specs.values()):
+        routes = ai_routes or {}
+        exhausted: set[tuple[str, str]] = set()
+        transcript_client = build_stage_client(
+            routes.get("transcript_extraction"), counter, register_secret=register_secret, exhausted=exhausted
+        )
+        extract_client = build_stage_client(
+            routes.get("task_note_extraction"), counter, register_secret=register_secret, exhausted=exhausted
+        )
+        review_client = build_stage_client(
+            routes.get("evidence_review"), counter, register_secret=register_secret, exhausted=exhausted
+        )
+
+        def describe(client: Any) -> str:
+            if client is None:
+                return "unassigned"
+            names = " -> ".join(c.spec.name for c in client.clients)
+            return f"{client.preset_name} [{names}]" if client.preset_name else f"[{names}]"
+
+        self.log.note(
+            f"ai-presets ({ai_context}): transcript={describe(transcript_client)}, "
+            f"extraction={describe(extract_client)}, review={describe(review_client)}"
+        )
+
+        active_clients = [c for c in (transcript_client, extract_client, review_client) if c is not None]
+        if not active_clients:
+            self.ai_done = False
+            self.pending(wdb)
+            self.sources["ai"] = {
+                "state": "not_configured",
+                "detail": "Assign AI presets in Settings → AI connections and presets.",
+            }
+            return
+        if all(not c.has_quota() for c in active_clients):
             self.ai_done = False
             self.pending(wdb)
             self.sources["ai"] = {"state": "quota", "detail": "Today's model allowance is used up; the work waits for the next run."}
             return
         chunks_done = rejected = too_large = 0
+        unassigned_stages: list[str] = []
 
         def oversized(message: str) -> None:
             nonlocal too_large
@@ -750,13 +821,15 @@ class Job:
         try:
             with self.log.engine():
                 pending = wdb.get_pending_transcripts()
-                transcript, spec = specs["transcript"], specs["briefing"]
-                client = None
-                transcript_quota = counter.left(transcript) <= 0
-                if not transcript_quota:
-                    client = LLMClient(transcript, counter)
+                transcript_quota = False
+                if transcript_client is None:
+                    if pending:
+                        unassigned_stages.append("Transcript extraction")
+                elif not transcript_client.has_quota():
+                    transcript_quota = True
+                else:
                     try:
-                        app.extract_pending_transcripts(pending, config, wdb, client, retries)
+                        app.extract_pending_transcripts(pending, config, wdb, transcript_client, retries)
                     except DailyLimitReached:
                         # A provider limit need not be reflected in the local counter.
                         transcript_quota = True
@@ -768,71 +841,84 @@ class Job:
                 if transcript_quota and unfinished:
                     raise DailyLimitReached
                 left = self.pending(wdb)
-                self.ai_done = left == 0 and not review_pending
+                self.ai_done = left == 0 and not review_pending and not unassigned_stages
                 self.sources["ai"] = {
                     "state": "ok" if self.ai_done else "partial",
-                    "detail": f"Transcripts extracted; {left} item(s) left for manual briefing." if left else "Transcripts extracted.",
+                    "detail": (
+                        f"Transcripts extracted; {left} item(s) left for manual briefing."
+                        if left
+                        else "Transcripts extracted."
+                    ),
                 }
                 return
-            # DailyCounter keys on model ID, not the configured profile alias.
-            shared_limit = transcript.id == spec.id and (transcript_quota or counter.left(transcript) <= 0)
-            if shared_limit or counter.left(spec) <= 0:
+
+            if extract_client is None:
+                if self.pending(wdb) - unfinished > 0:
+                    unassigned_stages.append("Task and note extraction")
+            elif not extract_client.has_quota():
                 self.pending(wdb)
                 if review_pending or self.counts["pending_ai"] or (transcript_quota and unfinished):
                     raise DailyLimitReached
-                self.ai_done = not unfinished
+                self.ai_done = not unfinished and not unassigned_stages
                 self.sources["ai"] = {
                     "state": "ok" if self.ai_done else "partial",
                     "detail": f"{unfinished} transcript(s) could not be extracted." if unfinished else "No briefing work pending.",
                 }
                 return
-            if client is None or transcript.name != spec.name:
-                with self.log.engine():
-                    client = LLMClient(spec, counter)
-            tried: set[WorkKey] = set()
-            while True:
-                budget_error: ValueError | None = None
-                with self.log.engine():
-                    groups = build_groups(wdb, exclude=tried)
-                    try:
-                        budget = app.chunk_budget(wdb, config, spec)
-                    except ValueError as exc:
-                        budget_error = exc
-                    else:
-                        batch = next_batch(wdb, config, groups, budget, spec.chunk_output,
-                                           limit=spec.chunk_input, count_tokens=client.count_tokens,
-                                           attempted=tried, oversized=oversized)
-                        if batch is None:
-                            break
-                        # Arm before any extraction write: a retry can salvage progress
-                        # before raising, and a large checkpoint can split across writes.
-                        if not review_pending:
-                            wdb.set_sync_value(REVIEW_PENDING, "1")
-                            self.checkpoint("review-pending")
-                            review_pending = True
-                        _, prompt = batch
+            else:
+                spec = extract_client.spec
+                tried: set[WorkKey] = set()
+                while True:
+                    budget_error: ValueError | None = None
+                    with self.log.engine():
+                        groups = build_groups(wdb, exclude=tried)
                         try:
-                            app.process_chunk(prompt, config, wdb, client, retries)
-                        except PatchError:
-                            # Nothing usable in the reply: its items stay pending for the next run.
-                            rejected += 1
-                if budget_error is not None:
-                    self.ai_done = False
-                    self.sources["ai"] = {
-                        "state": "failed",
-                        "detail": "Chunk too small for the open tasks. Raise chunk.input_tokens or close older tasks.",
-                    }
-                    self.log.event(run=self.run_id, stage="ai", state="failed", category="chunk_too_small")
-                    self.checkpoint("ai-stopped")
-                    self.pending(wdb)
-                    return
-                chunks_done += 1
-                self.log.event(run=self.run_id, stage="chunk", items=chunks_done)
-                self.checkpoint("chunk")
+                            budget = app.chunk_budget(wdb, config, spec)
+                        except ValueError as exc:
+                            budget_error = exc
+                        else:
+                            batch = next_batch(
+                                wdb, config, groups, budget, spec.chunk_output,
+                                limit=spec.chunk_input, count_tokens=extract_client.count_tokens,
+                                attempted=tried, oversized=oversized,
+                            )
+                            if batch is None:
+                                break
+                            # Arm before any extraction write: a retry can salvage progress
+                            # before raising, and a large checkpoint can split across writes.
+                            if not review_pending:
+                                wdb.set_sync_value(REVIEW_PENDING, "1")
+                                self.checkpoint("review-pending")
+                                review_pending = True
+                            _, prompt = batch
+                            try:
+                                app.process_chunk(prompt, config, wdb, extract_client, retries)
+                            except PatchError:
+                                # Nothing usable in the reply: its items stay pending for the next run.
+                                rejected += 1
+                    if budget_error is not None:
+                        self.ai_done = False
+                        self.sources["ai"] = {
+                            "state": "failed",
+                            "detail": "Chunk too small for the open tasks. Raise chunk.input_tokens or close older tasks.",
+                        }
+                        self.log.event(run=self.run_id, stage="ai", state="failed", category="chunk_too_small")
+                        self.checkpoint("ai-stopped")
+                        self.pending(wdb)
+                        return
+                    chunks_done += 1
+                    self.log.event(run=self.run_id, stage="chunk", items=chunks_done)
+                    self.checkpoint("chunk")
+
             with self.log.engine():
                 sync_structured(wdb, config, fresh)
-                if review_pending and app.review_open(config, wdb, client):
-                    wdb.set_sync_value(REVIEW_PENDING, "0")
+                if review_pending:
+                    if review_client is None:
+                        unassigned_stages.append("Evidence review")
+                    elif not review_client.has_quota():
+                        raise DailyLimitReached
+                    elif app.review_open(config, wdb, review_client):
+                        wdb.set_sync_value(REVIEW_PENDING, "0")
             self.checkpoint("review")
         except DailyLimitReached:
             self.ai_done = False
@@ -855,11 +941,13 @@ class Job:
             return
         self.pending(wdb)
         problems = []
+        if unassigned_stages:
+            problems.append(f"No preset assigned for {', '.join(unassigned_stages)}")
         if too_large:
             problems.append(f"{too_large} meeting statement(s) exceed the chunk budget; raise the token limit or shorten the extraction")
         if rejected:
             problems.append(f"{rejected} chunk(s) had no usable reply")
-        if wdb.get_sync_value(REVIEW_PENDING) == "1":
+        if wdb.get_sync_value(REVIEW_PENDING) == "1" and "Evidence review" not in unassigned_stages:
             problems.append("Evidence review had an incomplete or unusable reply")
         if self.counts["pending_ai"]:
             problems.append(f"{self.counts['pending_ai']} item(s) still pending")
