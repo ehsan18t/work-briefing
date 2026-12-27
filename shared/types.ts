@@ -180,9 +180,25 @@ export type MeetingContextEvent = {
   series_docs: SeriesDoc[];
 };
 
+export type MeetingPrepBullet = {
+  text: string;
+  refs: string[];
+};
+
+export type MeetingTaskReason = {
+  reason: string;
+  quote?: string;
+  edge?: string;
+};
+
 export type MeetingContextBundle = ContextBundle & {
   event: MeetingContextEvent;
   series_meetings: MeetingMemory[];
+  brief_mode?: "ai" | "deterministic" | "live";
+  prep_bullets?: MeetingPrepBullet[];
+  task_reasons?: Record<string, MeetingTaskReason>;
+  waiting_reasons?: Record<string, string>;
+  done_since_last?: TaskView[];
 };
 
 export type UpcomingMeeting = {
