@@ -1,4 +1,11 @@
-import type { MeetingMemory } from "../../../../../shared/types";
+import type { ReactNode } from "react";
+import type {
+  ContextBundle,
+  MeetingMemory,
+  MeetingPrepBullet,
+  MeetingTaskReason,
+  TaskView,
+} from "../../../../../shared/types";
 
 export type NoteInline =
   | { id: string; kind: "text"; text: string }
@@ -23,6 +30,37 @@ export type NoteMarkdownProps = {
 export type MeetingCardProps = {
   meeting: MeetingMemory;
   timezone: string;
+};
+
+export type MeetingPrepListProps = {
+  bullets: MeetingPrepBullet[];
+  onSelectTask: (id: string) => void;
+};
+
+export type MeetingCommitmentRowProps = {
+  task: TaskView;
+  timezone: string;
+  reason: MeetingTaskReason | undefined;
+  onOpen: () => void;
+};
+
+export type MeetingWaitingRowProps = {
+  item: ContextBundle["waiting_on_others"][number];
+  timezone: string;
+  reason: string | undefined;
+};
+
+export type MeetingDoneSectionProps = {
+  tasks: TaskView[];
+  timezone: string;
+  onSelectTask: (id: string) => void;
+};
+
+export type MeetingSecondarySectionProps = {
+  title: string;
+  count: number;
+  collapsed: boolean;
+  children: ReactNode;
 };
 
 export type ContextDrawerProps = {

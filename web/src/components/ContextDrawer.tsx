@@ -16,19 +16,31 @@ import { parseChecklist } from "../../../shared/checklist";
 import { LoadError } from "../design-system/composites/layout/LoadError";
 import { useContextDrawer } from "../features/context/hooks/useContextDrawer";
 import { MeetingCard } from "../features/context/MeetingCard";
+import { MeetingCommitmentRow } from "../features/context/MeetingCommitmentRow";
+import { MeetingDoneSection } from "../features/context/MeetingDoneSection";
+import { MeetingPrepList } from "../features/context/MeetingPrepList";
+import { MeetingSecondarySection } from "../features/context/MeetingSecondarySection";
+import { MeetingWaitingRow } from "../features/context/MeetingWaitingRow";
 import type { ContextDrawerProps } from "../features/context/types/context";
-import { day, meetingTime, PRIORITY_META } from "../format";
+import { day, meetingTime } from "../format";
 import { EmptyState } from "./EmptyState";
 import { SectionHeader } from "./SectionHeader";
 
 export function ContextDrawer(props: ContextDrawerProps) {
-  const { timezone = "UTC", onClose, onSearchByTitle } = props;
+  const { timezone = "UTC", onClose, onSelectTask, onSearchByTitle } = props;
   const {
     isMeeting,
     heading,
     subtitle,
     event,
     seriesMeetings,
+    latestSeriesMeeting,
+    olderSeriesMeetings,
+    briefMode,
+    prepBullets,
+    taskReasons,
+    waitingReasons,
+    doneSinceLast,
     data: d,
     isPending,
     error,
@@ -37,8 +49,10 @@ export function ContextDrawer(props: ContextDrawerProps) {
 
   const hasContent = Boolean(
     d &&
-      (d.open_tasks.length ||
+      (prepBullets.length ||
+        d.open_tasks.length ||
         d.waiting_on_others.length ||
+        doneSinceLast.length ||
         seriesMeetings.length ||
         d.meetings.length ||
         d.upcoming_meetings.length ||
@@ -55,6 +69,16 @@ export function ContextDrawer(props: ContextDrawerProps) {
         ? "Related meetings"
         : "Related past meetings"
     : "Past meetings & decisions";
+
+  const hasSecondarySections = Boolean(
+    d &&
+      ((isMeeting && olderSeriesMeetings.length > 0) ||
+        d.meetings.length > 0 ||
+        d.upcoming_meetings.length > 0 ||
+        d.notes.length > 0 ||
+        d.personal_notes.length > 0 ||
+        d.recently_closed_tasks.length > 0),
+  );
 
   return (
     <Drawer
@@ -92,6 +116,11 @@ export function ContextDrawer(props: ContextDrawerProps) {
                       .join(" · ")}
                   </Text>
                   <Group gap={6} wrap="wrap">
+                    {isMeeting && briefMode === "ai" && (
+                      <Badge size="xs" variant="light" color="accent">
+                        AI brief
+                      </Badge>
+                    )}
                     {event.project && (
                       <Badge size="xs" variant="light" color="accent">
                         {event.project}
@@ -151,180 +180,181 @@ export function ContextDrawer(props: ContextDrawerProps) {
             </Paper>
           )}
 
+          {isMeeting && prepBullets.length > 0 && <MeetingPrepList bullets={prepBullets} onSelectTask={onSelectTask} />}
+
           {d.open_tasks.length > 0 && (
             <Stack gap="xs">
-              <SectionHeader title="Open tasks & commitments" count={d.open_tasks.length} />
+              <SectionHeader
+                title={isMeeting ? "You owe this meeting" : "Open tasks & commitments"}
+                count={d.open_tasks.length}
+              />
               {d.open_tasks.map((t) => (
-                <Paper
+                <MeetingCommitmentRow
                   key={t.id}
-                  component="button"
-                  type="button"
-                  p="xs"
-                  radius="md"
-                  className="wb-row"
-                  style={{ cursor: "pointer", width: "100%", textAlign: "left" }}
-                  onClick={openTask(t.id)}
-                >
-                  <Stack gap={3}>
-                    <Group gap={6} wrap="wrap">
-                      <Text size="sm" fw={500}>
-                        {t.title}
-                      </Text>
-                      {t.priority && (
-                        <Badge size="xs" variant="light" color={PRIORITY_META[t.priority]?.color ?? "neutral"}>
-                          {t.priority}
-                        </Badge>
-                      )}
-                    </Group>
-                    <Text size="xs" c="dimmed" className="wb-tabular">
-                      {[
-                        t.id,
-                        t.requester ? `for ${t.requester}` : "",
-                        t.due_date ? `due ${day(t.due_date, timezone)}` : "",
-                        t.reason,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </Text>
-                  </Stack>
-                </Paper>
+                  task={t}
+                  timezone={timezone}
+                  reason={isMeeting ? taskReasons[t.id] : undefined}
+                  onOpen={openTask(t.id)}
+                />
               ))}
             </Stack>
           )}
 
           {d.waiting_on_others.length > 0 && (
             <Stack gap="xs">
-              <SectionHeader title="Waiting on others" count={d.waiting_on_others.length} />
+              <SectionHeader
+                title={isMeeting ? "Waiting on people here" : "Waiting on others"}
+                count={d.waiting_on_others.length}
+              />
               {d.waiting_on_others.map((w) => (
-                <Paper key={w.id} p="xs" radius="md" className="wb-surface-subtle">
-                  <Text size="sm" fw={500}>
-                    {w.title}
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    {[w.who, w.due ? `promised ${day(w.due, timezone)}` : "", w.id].filter(Boolean).join(" · ")}
-                  </Text>
-                </Paper>
+                <MeetingWaitingRow
+                  key={w.id}
+                  item={w}
+                  timezone={timezone}
+                  reason={isMeeting ? waitingReasons[w.id] : undefined}
+                />
               ))}
             </Stack>
           )}
 
-          {seriesMeetings.length > 0 && (
+          {isMeeting && doneSinceLast.length > 0 && (
+            <MeetingDoneSection tasks={doneSinceLast} timezone={timezone} onSelectTask={onSelectTask} />
+          )}
+
+          {isMeeting && latestSeriesMeeting && (
             <Stack gap="xs">
-              <SectionHeader title="Previous in this series" count={seriesMeetings.length} />
-              {seriesMeetings.map((m) => (
-                <MeetingCard key={m.file_id} meeting={m} timezone={timezone} />
-              ))}
+              <SectionHeader title="Last session" />
+              <MeetingCard meeting={latestSeriesMeeting} timezone={timezone} />
             </Stack>
           )}
 
-          {d.meetings.length > 0 && (
-            <Stack gap="xs">
-              <SectionHeader title={relatedTitle} count={d.meetings.length} />
-              {d.meetings.map((m) => (
-                <MeetingCard key={m.file_id} meeting={m} timezone={timezone} />
-              ))}
-            </Stack>
-          )}
+          {hasSecondarySections && (
+            <Stack gap={isMeeting ? "xs" : "lg"}>
+              {isMeeting && olderSeriesMeetings.length > 0 && (
+                <MeetingSecondarySection title="Earlier in this series" count={olderSeriesMeetings.length} collapsed>
+                  {olderSeriesMeetings.map((m) => (
+                    <MeetingCard key={m.file_id} meeting={m} timezone={timezone} />
+                  ))}
+                </MeetingSecondarySection>
+              )}
 
-          {d.upcoming_meetings.length > 0 && (
-            <Stack gap="xs">
-              <SectionHeader title="Upcoming meetings" count={d.upcoming_meetings.length} />
-              {d.upcoming_meetings.map((m) => (
-                <Paper key={m.id} p="xs" radius="md" className="wb-surface-subtle">
-                  <div className="tw:flex tw:items-center tw:justify-between tw:gap-3">
-                    <Stack gap={1} className="tw:min-w-0 tw:grow">
-                      <Text size="sm" fw={500} truncate>
-                        {m.title}
-                      </Text>
-                      <Text size="xs" c="dimmed" className="wb-tabular">
-                        {day(m.day, timezone)} · {meetingTime(m.start, m.end, timezone, m.all_day)}
-                      </Text>
-                    </Stack>
-                    {(m.meet_link || m.link) && (
-                      <Anchor
-                        href={m.meet_link || m.link}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="tw:inline-flex tw:items-center tw:gap-1 tw:shrink-0 tw:whitespace-nowrap tw:text-caption tw:font-medium tw:min-h-target"
-                      >
-                        {m.meet_link ? "Meet" : "Open"} <IconExternalLink size={14} aria-hidden />
-                      </Anchor>
-                    )}
-                  </div>
-                </Paper>
-              ))}
-            </Stack>
-          )}
+              {d.meetings.length > 0 && (
+                <MeetingSecondarySection title={relatedTitle} count={d.meetings.length} collapsed={isMeeting}>
+                  {d.meetings.map((m) => (
+                    <MeetingCard key={m.file_id} meeting={m} timezone={timezone} />
+                  ))}
+                </MeetingSecondarySection>
+              )}
 
-          {d.personal_notes.length > 0 && (
-            <Stack gap="xs">
-              <SectionHeader title="Personal lists & notes" count={d.personal_notes.length} />
-              {d.personal_notes.map((n) => {
-                const items = parseChecklist(n.body);
-                return (
-                  <Paper key={n.id} p="xs" radius="md" className="wb-surface-subtle">
-                    <Stack gap={4}>
-                      <Group justify="space-between" wrap="nowrap" gap="xs">
-                        <Text size="sm" fw={600}>
-                          {n.title}
-                        </Text>
-                        <Text size="xs" c="dimmed" className="wb-mono tw:shrink-0">
-                          {n.id}
-                        </Text>
-                      </Group>
-                      {items.length > 0 ? (
-                        <Stack gap={2}>
-                          {items.slice(0, 8).map((it) => (
-                            <Text key={`${it.index}-${it.text}`} size="xs" {...(it.checked ? { c: "dimmed" } : {})}>
-                              {it.checked ? "☑" : "☐"} {it.text}
-                            </Text>
-                          ))}
-                        </Stack>
-                      ) : (
-                        n.body && (
-                          <Text size="xs" c="dimmed" lh={1.45}>
-                            {n.body.slice(0, 240)}
+              {d.upcoming_meetings.length > 0 && (
+                <MeetingSecondarySection
+                  title="Upcoming meetings"
+                  count={d.upcoming_meetings.length}
+                  collapsed={isMeeting}
+                >
+                  {d.upcoming_meetings.map((m) => (
+                    <Paper key={m.id} p="xs" radius="md" className="wb-surface-subtle">
+                      <div className="tw:flex tw:items-center tw:justify-between tw:gap-3">
+                        <Stack gap={1} className="tw:min-w-0 tw:grow">
+                          <Text size="sm" fw={500} truncate>
+                            {m.title}
                           </Text>
-                        )
+                          <Text size="xs" c="dimmed" className="wb-tabular">
+                            {day(m.day, timezone)} · {meetingTime(m.start, m.end, timezone, m.all_day)}
+                          </Text>
+                        </Stack>
+                        {(m.meet_link || m.link) && (
+                          <Anchor
+                            href={m.meet_link || m.link}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="tw:inline-flex tw:items-center tw:gap-1 tw:shrink-0 tw:whitespace-nowrap tw:text-caption tw:font-medium tw:min-h-target"
+                          >
+                            {m.meet_link ? "Meet" : "Open"} <IconExternalLink size={14} aria-hidden />
+                          </Anchor>
+                        )}
+                      </div>
+                    </Paper>
+                  ))}
+                </MeetingSecondarySection>
+              )}
+
+              {d.personal_notes.length > 0 && (
+                <MeetingSecondarySection
+                  title="Personal lists & notes"
+                  count={d.personal_notes.length}
+                  collapsed={isMeeting}
+                >
+                  {d.personal_notes.map((n) => {
+                    const items = parseChecklist(n.body);
+                    return (
+                      <Paper key={n.id} p="xs" radius="md" className="wb-surface-subtle">
+                        <Stack gap={4}>
+                          <Group justify="space-between" wrap="nowrap" gap="xs">
+                            <Text size="sm" fw={600}>
+                              {n.title}
+                            </Text>
+                            <Text size="xs" c="dimmed" className="wb-mono tw:shrink-0">
+                              {n.id}
+                            </Text>
+                          </Group>
+                          {items.length > 0 ? (
+                            <Stack gap={2}>
+                              {items.slice(0, 8).map((it) => (
+                                <Text key={`${it.index}-${it.text}`} size="xs" {...(it.checked ? { c: "dimmed" } : {})}>
+                                  {it.checked ? "☑" : "☐"} {it.text}
+                                </Text>
+                              ))}
+                            </Stack>
+                          ) : (
+                            n.body && (
+                              <Text size="xs" c="dimmed" lh={1.45}>
+                                {n.body.slice(0, 240)}
+                              </Text>
+                            )
+                          )}
+                        </Stack>
+                      </Paper>
+                    );
+                  })}
+                </MeetingSecondarySection>
+              )}
+
+              {d.notes.length > 0 && (
+                <MeetingSecondarySection title="Related notes" count={d.notes.length} collapsed={isMeeting}>
+                  {d.notes.map((n) => (
+                    <Paper key={n.id} p="xs" radius="md" className="wb-surface-subtle">
+                      {n.link ? (
+                        <Anchor size="xs" href={n.link} target="_blank" rel="noreferrer">
+                          {n.title}
+                        </Anchor>
+                      ) : (
+                        <Text size="xs">{n.title}</Text>
                       )}
-                    </Stack>
-                  </Paper>
-                );
-              })}
-            </Stack>
-          )}
+                    </Paper>
+                  ))}
+                </MeetingSecondarySection>
+              )}
 
-          {d.notes.length > 0 && (
-            <Stack gap="xs">
-              <SectionHeader title="Related notes" count={d.notes.length} />
-              {d.notes.map((n) => (
-                <Paper key={n.id} p="xs" radius="md" className="wb-surface-subtle">
-                  {n.link ? (
-                    <Anchor size="xs" href={n.link} target="_blank" rel="noreferrer">
-                      {n.title}
-                    </Anchor>
-                  ) : (
-                    <Text size="xs">{n.title}</Text>
-                  )}
-                </Paper>
-              ))}
+              {d.recently_closed_tasks.length > 0 && (
+                <>
+                  {!isMeeting && <Divider color="var(--wb-rule)" />}
+                  <MeetingSecondarySection
+                    title="Recently completed (30d)"
+                    count={d.recently_closed_tasks.length}
+                    collapsed={isMeeting}
+                  >
+                    {d.recently_closed_tasks.map((t) => (
+                      <UnstyledButton key={t.id} type="button" style={{ textAlign: "left" }} onClick={openTask(t.id)}>
+                        <Text size="xs" c="dimmed">
+                          ✓ {t.title} ({t.id})
+                        </Text>
+                      </UnstyledButton>
+                    ))}
+                  </MeetingSecondarySection>
+                </>
+              )}
             </Stack>
-          )}
-
-          {d.recently_closed_tasks.length > 0 && (
-            <>
-              <Divider color="var(--wb-rule)" />
-              <Stack gap="xs">
-                <SectionHeader title="Recently completed (30d)" count={d.recently_closed_tasks.length} />
-                {d.recently_closed_tasks.map((t) => (
-                  <UnstyledButton key={t.id} type="button" style={{ textAlign: "left" }} onClick={openTask(t.id)}>
-                    <Text size="xs" c="dimmed">
-                      ✓ {t.title} ({t.id})
-                    </Text>
-                  </UnstyledButton>
-                ))}
-              </Stack>
-            </>
           )}
 
           {!hasContent && (

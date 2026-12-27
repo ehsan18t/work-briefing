@@ -17,8 +17,16 @@ export function useContextDrawer({ eventId, fallbackTitle, query, onSelectTask }
   });
 
   const active = isMeeting ? meetingQuery : searchQuery;
-  const event = isMeeting ? meetingQuery.data?.event : undefined;
-  const seriesMeetings = isMeeting ? (meetingQuery.data?.series_meetings ?? []) : [];
+  const meetingData = isMeeting ? meetingQuery.data : undefined;
+  const event = meetingData?.event;
+  const seriesMeetings = meetingData?.series_meetings ?? [];
+  const latestSeriesMeeting = seriesMeetings[0];
+  const olderSeriesMeetings = seriesMeetings.slice(1);
+  const briefMode = meetingData?.brief_mode;
+  const prepBullets = meetingData?.prep_bullets ?? [];
+  const taskReasons = meetingData?.task_reasons ?? {};
+  const waitingReasons = meetingData?.waiting_reasons ?? {};
+  const doneSinceLast = meetingData?.done_since_last ?? [];
   const data = active.data;
   const heading = isMeeting ? "Meeting context" : "Context and memory";
   const subtitle = isMeeting ? event?.title || fallbackTitle || "" : (query ?? "");
@@ -29,6 +37,13 @@ export function useContextDrawer({ eventId, fallbackTitle, query, onSelectTask }
     subtitle,
     event,
     seriesMeetings,
+    latestSeriesMeeting,
+    olderSeriesMeetings,
+    briefMode,
+    prepBullets,
+    taskReasons,
+    waitingReasons,
+    doneSinceLast,
     data,
     isPending: active.isPending,
     error: active.error,
