@@ -203,3 +203,43 @@ class TaskMerge(unittest.TestCase):
         self.job.checkpoint("recovery")
         row = self.saved()
         self.assertEqual((json.loads(row["facts_json"]), row["revision"]), ({"token": "v2", "user_project": 1}, 4))
+
+    def test_concurrent_web_edits_preserve_runner_evidence_json(self):
+        initial_ev = json.dumps([
+            {"source": "transcript:doc-1", "type": "meeting", "where": "Standup", "when": "2026-12-11",
+             "who": "Ishmamur", "quote": "Ishmamur: Verify WIF on UAT", "link": "https://docs.google.com/document/d/doc-1",
+             "ordinal": 1}
+        ])
+        updated_ev = json.dumps([
+            {"source": "transcript:doc-1", "type": "meeting", "where": "Standup", "when": "2026-12-11",
+             "who": "Ishmamur", "quote": "Ishmamur: Verify WIF on UAT", "link": "https://docs.google.com/document/d/doc-1",
+             "ordinal": 1},
+            {"source": "chat:spaces/S/messages/9", "type": "chat", "where": "Team (SPACE)", "when": "2026-12-12T08:00:00Z",
+             "who": "Ishmamur", "quote": "Any update on WIF?", "why": "Follow-up in team chat",
+             "link": "https://chat.google.com/room/S/t1"},
+        ])
+        self.start(priority="medium", due_date="2026-12-12", evidence_json=initial_ev)
+        self.local(
+            evidence_json=updated_ev,
+            sources_json='["transcript:doc-1","chat:spaces/S/messages/9"]',
+            priority="high",
+            due_date="2026-12-14",
+        )
+        self.web(
+            title="Web renamed title",
+            user_title=1,
+            priority="urgent",
+            user_priority=1,
+            planned_date="2026-12-13",
+            notes="Checked with QA",
+            facts_json='{"my_due":true}',
+        )
+        self.job.checkpoint("chunk")
+        row = self.saved()
+        self.assertEqual(row["title"], "Web renamed title")
+        self.assertEqual(row["priority"], "urgent")
+        self.assertEqual(row["planned_date"], "2026-12-13")
+        self.assertEqual(row["notes"], "Checked with QA")
+        self.assertEqual(json.loads(row["evidence_json"]), json.loads(updated_ev))
+        self.assertEqual(json.loads(row["sources_json"]), ["transcript:doc-1", "chat:spaces/S/messages/9"])
+        self.assertEqual(row["revision"], 3)

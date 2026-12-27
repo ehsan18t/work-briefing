@@ -658,6 +658,7 @@ class Job:
         import app
         from core import localtime
         from core.db import WorkspaceDB
+        from core.meeting_links import link_transcripts_to_series
         from core.structured import sync_structured
         from jobs.snapshot import copy, download
 
@@ -697,6 +698,7 @@ class Job:
             self.log.event(run=self.run_id, stage="backfill", items=days)
         with self.log.engine():
             fresh = app.run_all_syncs(wdb, config, since_dt=since)
+            link_transcripts_to_series(wdb)
             sync_structured(wdb, config, fresh)
         self.read_source_status(wdb, config)
         self.checkpoint("sync")

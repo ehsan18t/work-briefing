@@ -31,13 +31,14 @@ new_tasks: one entry per distinct ask (merge cross-posted copies of the same ask
 - `priority`: initial app-level priority (`urgent`, `high`, `medium`, `low`). Use `urgent` only for live production/release blockers or immediate today cutoffs; `high` for time-sensitive direct asks, follow-ups or blockers; `medium` for normal tasks; `low` for optional/low-urgency asks.
 - `refs`: PRs as full URLs or `owner/repo#N`, full Jira browse URLs when provided (keep the site), otherwise Jira keys. Never a bare `#N`.
 - `project`: a shorthand from `my_projects`, or "General".
+- `why`: optional 1-line grounded reason explaining why this belongs to me (<=160 chars).
 - `evidence`: aliases of the new messages that contain the ask.
 
 updates: follow-ups on a task in `open_tasks` (reminder, new deadline, someone now waiting, escalated priority, or narrowed scope). Needs `id` and `evidence`; add only fields that changed (you may include `title` for non-code tasks if the ask changed, e.g. from updating a sheet to reviewing a teammate's update). A general announcement that does not name that work is not an update to it: if it asks something of everyone including me, it is its own task. An ask that matches an open task is ALWAYS an update, never a new task, even in other words or another channel.
 resolved: a task in `open_tasks` (never `tracked_by: code`), an entry in `open_waiting` (`W-…`), or a superseded entry in `open_info` (`I-…`) whose messages prove it is finished (`done`) or no longer needed (`cancelled`). Needs `id`, `outcome`, `reason`, `evidence`. My own message saying it is done counts. Doubt means no resolution.
 reopened: a task in `recently_closed` for which new messages ask for more work.
 fyi: high-signal decisions, announcements and changes I should know. `type`: `announcement` (a durable team/company decision or policy change; consolidate minor meeting decisions into at most 1 to 2 high-signal notes per meeting, and skip trivial standup chatter or routine sprint date/schedule shifts), `info` (knowledge to keep up to date with that may need action later: outages, credential/env changes, advisories matching my projects' stack, release notes) or `learning` (article, video or tool shared for work: include `url`. Jokes, games and memes are chatter). Never create an `fyi` note from my own (`from: "me"`) messages. One short title each.
-waiting_on_others: something a person promised ME personally or that I need to continue my own work (include the specific subject, never a vague "item shared via DM"). Not work teammates do for the team or for someone else. `who`, `what`, `due`, `evidence`.
+waiting_on_others: something a person promised ME personally or that I need to continue my own work (include the specific subject, never a vague "item shared via DM"). Not work teammates do for the team or for someone else. `who`, `what`, `due`, optional `why` (<=160 chars), `evidence`.
 ignored: every remaining alias, under exactly one reason: `chatter`, `not_mine`, `automated`, `handled`, `vulnerability`, `tracked_by_code`.
 
 dismissed: messages marked `must_answer` are addressed to me. Decide each ONE BY ONE: either it is evidence of an entry above, or it gets its own entry here. They are never allowed in `ignored`. `why`:
@@ -54,12 +55,12 @@ COVERAGE: every alias must appear at least once: as evidence, in `dismissed` (or
 
 JSON SHAPE (use [] when empty, omit nothing at the top level)
 {"batch_id": "...",
- "new_tasks": [{"kind": "reply", "title": "...", "asked_by": "...", "waiting": "", "due": null, "due_quote": "", "impact": "none", "priority": "medium", "refs": [], "project": "NW", "evidence": ["c1"]}],
+ "new_tasks": [{"kind": "reply", "title": "...", "asked_by": "...", "waiting": "", "due": null, "due_quote": "", "impact": "none", "priority": "medium", "refs": [], "project": "NW", "why": "...", "evidence": ["c1"]}],
  "updates": [{"id": "T-001", "title": "", "waiting": "...", "due": null, "due_quote": "", "impact": "none", "priority": "", "evidence": ["c2"]}],
  "resolved": [{"id": "T-002", "outcome": "done", "reason": "...", "evidence": ["c3"]}],
  "reopened": [{"id": "T-003", "evidence": ["c4"]}],
  "fyi": [{"type": "announcement", "title": "...", "url": "", "evidence": ["c5"]}],
- "waiting_on_others": [{"who": "...", "what": "...", "due": null, "evidence": ["m1"]}],
+ "waiting_on_others": [{"who": "...", "what": "...", "due": null, "why": "...", "evidence": ["m1"]}],
  "dismissed": [{"a": "c7", "why": "done", "proof": "c9"}],
  "ignored": {"chatter": ["c6"], "not_mine": [], "automated": [], "handled": [], "vulnerability": [], "tracked_by_code": []}}
 
@@ -89,7 +90,7 @@ _SECTIONS = {
         {
             "kind": {"type": "string", "enum": ["reply", "review", "qa", "task"]},
             "title": _STR, "asked_by": _STR, "waiting": _STR, "due": _DUE, "due_quote": _STR,
-            "impact": _IMPACT, "priority": _PRIORITY, "refs": _STRS, "project": _STR, "evidence": _STRS,
+            "impact": _IMPACT, "priority": _PRIORITY, "refs": _STRS, "project": _STR, "why": _STR, "evidence": _STRS,
         },
         ["kind", "title", "asked_by", "impact", "project", "evidence"],
     ),
@@ -107,7 +108,7 @@ _SECTIONS = {
         ["type", "title", "evidence"],
     ),
     "waiting_on_others": _list_of(
-        {"who": _STR, "what": _STR, "due": _DUE, "evidence": _STRS}, ["who", "what", "evidence"]
+        {"who": _STR, "what": _STR, "due": _DUE, "why": _STR, "evidence": _STRS}, ["who", "what", "evidence"]
     ),
     "dismissed": _list_of(
         {

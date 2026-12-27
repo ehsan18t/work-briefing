@@ -52,25 +52,38 @@ def _extract_doc_links(event: dict[str, Any]) -> dict[str, str]:
     return docs
 
 
+_MAX_ATTENDEE_RECORDS = 30
+
+
 def _summarize_attendees(
     attendees: list[dict[str, Any]], user_email: str
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], list[dict[str, Any]], int]:
     my_status = "organizer_or_unknown"
     summary: list[str] = []
+    records: list[dict[str, Any]] = []
+    non_resource_count = 0
     user_email_lower = user_email.lower()
 
     for a in attendees:
-        email = a.get("email", "")
-        name = a.get("displayName") or email
-        resp = a.get("responseStatus", "needsAction")
-        if a.get("self") or email.lower() == user_email_lower:
+        email = str(a.get("email") or "").strip()
+        email_lower = email.lower()
+        name = str(a.get("displayName") or "").strip() or email
+        resp = str(a.get("responseStatus") or "needsAction")
+        is_self = bool(a.get("self")) or (bool(user_email_lower) and email_lower == user_email_lower)
+        if is_self:
             my_status = resp
         if not a.get("resource"):
             summary.append(f"{name} ({resp})")
+            non_resource_count += 1
+            if len(records) < _MAX_ATTENDEE_RECORDS:
+                rec: dict[str, Any] = {"name": name, "email": email_lower, "status": resp}
+                if is_self:
+                    rec["self"] = True
+                records.append(rec)
 
     if len(summary) > 12:
         summary = summary[:10] + [f"... +{len(summary) - 10} more"]
-    return my_status, summary
+    return my_status, summary, records, non_resource_count
 
 
 def sync_calendar(
@@ -167,14 +180,19 @@ def sync_calendar(
                     if len(description) > 1200:
                         description = description[:1200].rstrip() + " [... truncated]"
                     location = (event.get("location") or "").strip()
-                    my_rsvp, attendees = _summarize_attendees(
+                    my_rsvp, attendees, attendee_records, attendee_count = _summarize_attendees(
                         event.get("attendees", []) or [], user_email
                     )
-                    if event.get("attendeesOmitted") and prev:
-                        # Partial results cannot replace a previously known guest list.
-                        attendees = prev.get("attendees") or attendees
-                        if my_rsvp == "organizer_or_unknown":
-                            my_rsvp = prev.get("my_rsvp") or my_rsvp
+                    if event.get("attendeesOmitted"):
+                        # Partial results cannot replace a previously known guest list or establish an exact count.
+                        if prev:
+                            attendees = prev.get("attendees") or attendees
+                            attendee_records = prev.get("attendee_records") or attendee_records
+                            attendee_count = prev.get("attendee_count") or 0
+                            if my_rsvp == "organizer_or_unknown":
+                                my_rsvp = prev.get("my_rsvp") or my_rsvp
+                        else:
+                            attendee_count = 0
                     doc_links = _extract_doc_links(event)
                     if doc_links:
                         start_utc = (
@@ -220,27 +238,38 @@ def sync_calendar(
                             if ep.get("entryPointType") == "video" and ep.get("uri"):
                                 meet_link = str(ep["uri"])
                                 break
+                    org = event.get("organizer") or {}
+                    organizer = org.get("displayName") or org.get("email", "")
+                    organizer_email = str(org.get("email") or "").strip().lower()
+                    if event.get("attendeesOmitted") and prev:
+                        if not organizer:
+                            organizer = prev.get("organizer") or ""
+                        if not organizer_email:
+                            organizer_email = prev.get("organizer_email") or ""
                     payload = {
                         "title": title,
                         "status": status,
                         "start": start_str,
                         "end": end_str,
                         "my_rsvp": my_rsvp,
-                        "organizer": (event.get("organizer") or {}).get("displayName")
-                        or (event.get("organizer") or {}).get("email", ""),
+                        "organizer": organizer,
                         "link": event.get("htmlLink", ""),
                         "meet_link": meet_link,
                         "event_type": event.get("eventType", "default"),
                         "has_call": bool(meet_link or event.get("conferenceData")),
                     }
-                    if event.get("attendeesOmitted") and prev and not payload["organizer"]:
-                        payload["organizer"] = prev.get("organizer") or ""
+                    if organizer_email:
+                        payload["organizer_email"] = organizer_email
                     if location:
                         payload["location"] = location
                     if description:
                         payload["description"] = description
                     if attendees:
                         payload["attendees"] = attendees
+                    if attendee_records:
+                        payload["attendee_records"] = attendee_records
+                    if attendee_count:
+                        payload["attendee_count"] = attendee_count
                     # Keep provider IDs separate: attached_docs is a display list that
                     # also includes arbitrary links from the event description.
                     doc_ids = sorted({
@@ -265,7 +294,10 @@ def sync_calendar(
                         "end": payload.get("end"),
                         "my_rsvp": payload.get("my_rsvp"),
                         "organizer": payload.get("organizer") or "",
+                        **({"organizer_email": payload["organizer_email"]} if "organizer_email" in payload else {}),
                         "attendees": payload.get("attendees") or [],
+                        **({"attendee_records": payload["attendee_records"]} if "attendee_records" in payload else {}),
+                        **({"attendee_count": payload["attendee_count"]} if "attendee_count" in payload else {}),
                         "location": payload.get("location"),
                         "description": payload.get("description"),
                         "attached_docs": payload.get("attached_docs"),

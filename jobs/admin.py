@@ -231,6 +231,8 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
             for table in snapshot.ENGINE_TABLES:
                 dst_cols = [r[1] for r in dst.execute(f'PRAGMA table_info("{table}")')]
                 src_cols = {r[1] for r in src.execute(f'PRAGMA table_info("{table}")')}
+                if table in snapshot.OPTIONAL_ENGINE_TABLES and (not dst_cols or not src_cols):
+                    continue
                 cols = [c for c in dst_cols if c in src_cols]
                 pk, _ = snapshot._pk(dst, table)
                 where = " WHERE key <> 'calendar_epoch'" if table == "sync_state" else ""
@@ -262,7 +264,14 @@ def cmd_import(p: Platform, args: argparse.Namespace) -> None:
                 )], guard=config_guard)
             except GuardFailed:
                 raise SystemExit(deny_config) from None
-        remote = {t: ws.execute(f'SELECT count(*) AS n FROM "{t}"')[0]["n"] for t in snapshot.ENGINE_TABLES}
+        remote_tables = {
+            r["name"] for r in ws.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        remote = {
+            t: ws.execute(f'SELECT count(*) AS n FROM "{t}"')[0]["n"]
+            for t in snapshot.ENGINE_TABLES
+            if t not in snapshot.OPTIONAL_ENGINE_TABLES or t in remote_tables
+        }
     print("local rows before the engine migration:", before)
     print("local rows after:", after)
     print("written:", result.written or "nothing (already imported)")

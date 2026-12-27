@@ -6,11 +6,24 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import yaml
+
 from core import jira_identity, localtime, review_duplicates
 from core.about import About
 from core.db import WorkspaceDB, utc_now_iso
-from core.extract import Names, PatchError, calendar_lines, parse_reply, unanswered
+from core.extract import (
+    Names,
+    PatchError,
+    _choose_meeting_who,
+    _iso_str,
+    _speaker_from_quote,
+    calendar_lines,
+    merge_evidence,
+    parse_reply,
+    unanswered,
+)
 from core.groups import find_refs
+from core.meeting_links import strip_meeting_title_suffix, title_date_stamps
 from core.prompts import REVIEW_RULES
 
 VERDICTS = ("keep", "done", "maybe_done", "past_event", "duplicate", "not_mine")
@@ -46,6 +59,107 @@ def _instant(value: str | None) -> datetime | None:
         return localtime.parse_iso(value) if value and len(value) > 10 else None
     except ValueError:
         return None
+
+
+def _normalize_evidence(item: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = item.get("evidence")
+    if raw is None and "evidence_json" in item:
+        try:
+            raw = json.loads(item["evidence_json"] or "[]")
+        except (TypeError, ValueError):
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    return [{k: e[k] for k in sorted(e)} for e in raw if isinstance(e, dict)]
+
+
+def _parse_meeting_doc(extracted_yaml: str | None) -> dict[str, Any] | None:
+    if not extracted_yaml or not extracted_yaml.strip():
+        return None
+    trimmed = extracted_yaml.strip()
+    parsed: Any = None
+    if trimmed.startswith("{"):
+        try:
+            parsed = json.loads(trimmed)
+        except ValueError:
+            parsed = None
+    if parsed is None:
+        try:
+            parsed = yaml.safe_load(trimmed)
+        except yaml.YAMLError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _legacy_meeting_view(
+    item: dict[str, Any], tr_row: dict[str, Any], names: Names
+) -> tuple[dict[str, str], bool] | None:
+    """Resolve meeting provenance for pre-0019 rows without stored evidence_json."""
+    doc = _parse_meeting_doc(tr_row.get("extracted_yaml"))
+    if not doc:
+        return None
+    when_val = _iso_str(doc.get("meeting_date")) if doc.get("meeting_date") is not None else ""
+    if not when_val:
+        stamps = title_date_stamps(tr_row.get("title"))
+        when_val = stamps[0] if len(stamps) == 1 else str(tr_row.get("item_timestamp") or "")
+    time_str = localtime.local_weekday_minute(when_val) if len(when_val) > 10 and _instant(when_val) else when_val
+    raw_title = _iso_str(doc.get("meeting_title")) or str(tr_row.get("title") or "").strip()
+    meeting_title = strip_meeting_title_suffix(raw_title) or raw_title
+
+    section_key = "waiting_on_others" if str(item["id"]).startswith("W-") else "my_action_items"
+    raw_entries = doc.get(section_key)
+    entries = raw_entries if isinstance(raw_entries, list) else []
+    title_words = _words(str(item.get("title") or ""))
+    req = str(item.get("requester") or item.get("who") or "").strip().lower()
+    due_quote_raw = str(item.get("due_quote") or "").strip().lower()
+    due_words = _words(due_quote_raw)
+
+    scored: list[tuple[int, str, str]] = []
+    for cand in entries:
+        if isinstance(cand, dict):
+            if section_key == "waiting_on_others":
+                cand_text = _iso_str(cand.get("item"))
+                cand_quote = _iso_str(cand.get("quote")) or cand_text
+                cand_who = _choose_meeting_who(cand_quote, _iso_str(cand.get("owner")))
+            else:
+                cand_text = _iso_str(cand.get("task"))
+                cand_quote = _iso_str(cand.get("quote")) or cand_text
+                cand_who = _choose_meeting_who(cand_quote, _iso_str(cand.get("requester")))
+        else:
+            cand_text = _iso_str(cand)
+            cand_quote = cand_text
+            cand_who = _speaker_from_quote(cand_quote)
+        if not cand_quote:
+            continue
+        cand_words = _words(f"{cand_text} {cand_quote}")
+        overlap = len(title_words & cand_words)
+        dq_exact = bool(due_quote_raw) and due_quote_raw in cand_quote.lower()
+        dq_overlap = len(due_words & cand_words)
+        req_hit = bool(req and cand_who and (req in cand_who.lower() or cand_who.lower() in req))
+        if dq_exact or overlap >= 1 or (len(entries) == 1 and req_hit):
+            score = (10 if dq_exact else 0) + overlap * 3 + dq_overlap * 2 + (2 if req_hit else 0)
+            scored.append((score, cand_who, cand_quote))
+
+    if scored:
+        scored.sort(key=lambda s: -s[0])
+        if len(scored) == 1 or scored[0][0] > scored[1][0]:
+            _, cand_who, cand_quote = scored[0]
+            out: dict[str, str] = {
+                "time": time_str,
+                "from": names.sender(cand_who) if cand_who else "",
+                "text": cand_quote[:400],
+            }
+            if meeting_title:
+                out["meeting"] = meeting_title
+            return out, True
+
+    summary = _iso_str(doc.get("summary"))
+    if summary:
+        out = {"time": time_str, "from": "", "text": summary[:400]}
+        if meeting_title:
+            out["meeting"] = meeting_title
+        return out, False
+    return None
 
 
 def _ask_bound(value: str | None) -> datetime | None:
@@ -112,7 +226,8 @@ class _Sources:
         # A missing declared source might be a newer ask. Don't grant event proof on a guess.
         latest = None if None in stamps else max(stamps)
         binding = [item["id"], item["title"], item.get("kind"), item.get("status"), item.get("requester", item.get("who")),
-                   item.get("refs", []), item.get("first_seen"), item.get("last_activity"), [(k, self.version(k)) for k in keys]]
+                   item.get("refs", []), item.get("first_seen"), item.get("last_activity"),
+                   [(k, self.version(k)) for k in keys], _normalize_evidence(item)]
         return _digest(binding), latest
 
 
@@ -131,7 +246,15 @@ def _thread(row: dict[str, Any]) -> tuple[str, str, str] | None:
 def _waiting(db: WorkspaceDB) -> list[dict[str, Any]]:
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM notes WHERE type = 'waiting' AND closed_at IS NULL").fetchall()
-    return [{**dict(n), "sources": json.loads(n["sources_json"])} for n in rows]
+    out: list[dict[str, Any]] = []
+    for n in rows:
+        d = dict(n)
+        out.append({
+            **d,
+            "sources": json.loads(d["sources_json"] or "[]"),
+            "evidence": _normalize_evidence(d),
+        })
+    return out
 
 
 def _asks_to_file(item: dict[str, Any]) -> bool:
@@ -184,6 +307,63 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         title, keys = item["title"], item["sources"]
         anchor, start = sources.anchor(item)
         rows = [by_key[s] for s in keys if s in by_key]
+        stored_meeting_by_source: dict[str, list[dict[str, str]]] = {}
+        extra_meeting_views: list[dict[str, str]] = []
+        for e in _normalize_evidence(item):
+            src = str(e.get("source") or "")
+            if not src.startswith("transcript:") and e.get("type") != "meeting":
+                continue
+            when_val = str(e.get("when") or "")
+            time_str = localtime.local_weekday_minute(when_val) if len(when_val) > 10 and _instant(when_val) else when_val
+            who_val = str(e.get("who") or "")
+            m_view: dict[str, str] = {
+                "time": time_str,
+                "from": names.sender(who_val) if who_val else "",
+                "text": str(e.get("quote") or "")[:400],
+            }
+            if e.get("where"):
+                m_view["meeting"] = str(e["where"])
+            if e.get("why"):
+                m_view["why"] = str(e["why"])
+            if src in keys:
+                stored_meeting_by_source.setdefault(src, []).append(m_view)
+            else:
+                extra_meeting_views.append(m_view)
+
+        asked_in: list[dict[str, str]] = []
+        meeting_texts: list[str] = []
+        specific_meeting_texts: list[str] = []
+        seen_keys: set[str] = set()
+        for k in keys:
+            if k in seen_keys:
+                continue
+            seen_keys.add(k)
+            if k in by_key:
+                asked_in.append(view(by_key[k]))
+            elif k.startswith("transcript:"):
+                if k in stored_meeting_by_source:
+                    for mv in stored_meeting_by_source[k]:
+                        asked_in.append(mv)
+                        if mv.get("text"):
+                            meeting_texts.append(mv["text"])
+                            specific_meeting_texts.append(mv["text"])
+                else:
+                    tr_row = sources.get(k)
+                    if tr_row:
+                        res = _legacy_meeting_view(item, tr_row, names)
+                        if res is not None:
+                            mv, is_specific = res
+                            asked_in.append(mv)
+                            if mv.get("text"):
+                                meeting_texts.append(mv["text"])
+                                if is_specific:
+                                    specific_meeting_texts.append(mv["text"])
+        for mv in extra_meeting_views:
+            asked_in.append(mv)
+            if mv.get("text"):
+                meeting_texts.append(mv["text"])
+                specific_meeting_texts.append(mv["text"])
+
         threads = {t for r in rows if (t := _thread(r))}
         places = {s for r in rows if (s := _space(r))}
         unthreaded = {s for r in rows if not _thread(r) and (s := _space(r))}
@@ -191,16 +371,21 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         near = [r for r in later if _thread(r) in threads]
         # Don't pool known distinct threads, empty IDs, or same-named spaces.
         near += [r for r in later if _space(r) in (unthreaded if _thread(r) else places) and r not in near]
-        wanted = _words(title + " " + " ".join(view(r)["text"] for r in rows[:2]))
+        wanted = _words(title + " " + " ".join([*(view(r)["text"] for r in rows[:2]), *meeting_texts[:4]]))
         scored = [(len(wanted & _words(view(r)["text"])), r) for r in later if r not in near[:SAME_PLACE]]
         scored = sorted((s for s in scored if s[0] >= 2), key=lambda s: -s[0])[:ELSEWHERE]
         picked = near[:SAME_PLACE] + [r for _, r in scored]
         picked.sort(key=lambda r: times[r["source_key"]])
-        own = jira_identity.with_context(find_refs(title) | set(item.get("refs", [])),
-                                         (ref for r in rows for ref in find_refs(view(r)["text"])))
+        own = jira_identity.with_context(
+            find_refs(title) | set(item.get("refs", [])),
+            (ref for t in [*(view(r)["text"] for r in rows), *specific_meeting_texts] for ref in find_refs(t)),
+        )
         source_texts = [str(r["payload"].get(f) or "") for r in rows for f in ("subject", "body", "text")]
         own = jira_identity.bind(own, source_texts)
-        denied = issues.unbound_meeting_refs(db, keys, own) | (own & jira_identity.unsupported_keys([title, *source_texts]))
+        denied = (
+            issues.unbound_meeting_refs(db, keys, own)
+            | (own & jira_identity.unsupported_keys([title, *source_texts, *specific_meeting_texts]))
+        )
         refs = jira_identity.with_context(own, (ref for r in picked for ref in find_refs(view(r)["text"]))) - denied
         states = [state for ref in sorted(refs) if (state := _live(ref, live))]
         # A filed ticket must be reported by me, match this ask, and have been *created* afterwards.
@@ -227,7 +412,7 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
             state.update(filed.get(state["ref"].lower(), {}))
         shown = {s["ref"].lower() for s in states}
         states = (states + [m for ref, m in filed.items() if ref not in shown][:4])[:10]
-        data = {"id": item["id"], "title": title, **extra, "asked_in": [view(r) for r in rows[-4:]]}
+        data = {"id": item["id"], "title": title, **extra, "asked_in": asked_in[-4:]}
         named = [r for r in sorted(own - denied) if r in about.items]
         named = list(dict.fromkeys(named + [k for r in named if (k := about.ticket(r))]))
         if named:
@@ -235,7 +420,9 @@ def build(db: WorkspaceDB, config: dict[str, Any], count: Any, limit: int) -> li
         # A source can contain several asks. Don't deny an explicitly named terminal
         # objective just because the same source also requested a separate artifact.
         terminal_title = re.match(r"\s*(?:merge|close|finish|resolve|land)\b", title, re.IGNORECASE)
-        separate = _separate_delivery(title) or (not terminal_title and any(_separate_delivery(view(r)["text"]) for r in rows))
+        separate = _separate_delivery(title) or (
+            not terminal_title and any(_separate_delivery(t) for t in [*(view(r)["text"] for r in rows), *specific_meeting_texts])
+        )
         allowed_refs = {}
         if states:
             data["live_states"] = states
@@ -430,10 +617,16 @@ def apply(db: WorkspaceDB, config: dict[str, Any], text: str, batch: dict[str, A
             elif verdict == "duplicate" and other != item_id and other in tasks and other not in closed:
                 status, outcome = "cancelled", f"same as {other}"
                 merged = list(dict.fromkeys(tasks[other]["sources"] + t["sources"]))
-                if merged != tasks[other]["sources"]:
+                prev_evidence = _normalize_evidence(tasks[other])
+                merged_evidence = merge_evidence(prev_evidence, _normalize_evidence(t))
+                if merged != tasks[other]["sources"] or _normalize_evidence({"evidence": merged_evidence}) != prev_evidence:
                     ready.pop(other, None)  # A same-batch merge changed the ask after its prompt was built.
                 tasks[other]["sources"] = merged
-                conn.execute("UPDATE tasks SET sources_json = ? WHERE id = ?", (json.dumps(merged), other))
+                tasks[other]["evidence"] = merged_evidence
+                conn.execute(
+                    "UPDATE tasks SET sources_json = ?, evidence_json = ? WHERE id = ?",
+                    (json.dumps(merged), json.dumps(merged_evidence, ensure_ascii=False), other),
+                )
             elif verdict in DOUBTS and (not asked or stale_ask):
                 facts["doubt"] = DOUBTS[verdict] + (f": {why}" if why else "")
             notes = t["notes"]

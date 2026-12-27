@@ -105,6 +105,7 @@ class WorkspaceDB:
                     notes TEXT NOT NULL DEFAULT '',
                     outcome TEXT NOT NULL DEFAULT '',
                     sources_json TEXT NOT NULL DEFAULT '[]',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     completed_at TEXT
@@ -141,6 +142,7 @@ class WorkspaceDB:
                     status TEXT NOT NULL DEFAULT 'pending_extraction',
                     skip_reason TEXT NOT NULL DEFAULT '',
                     exported_batch_id TEXT,
+                    calendar_series_id TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
 
@@ -162,9 +164,23 @@ class WorkspaceDB:
                     due TEXT,
                     link TEXT NOT NULL DEFAULT '',
                     sources_json TEXT NOT NULL DEFAULT '[]',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
                     first_seen TEXT NOT NULL,
                     closed_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS meeting_briefs (
+                    brief_key TEXT PRIMARY KEY,
+                    series_key TEXT NOT NULL DEFAULT '',
+                    event_key TEXT NOT NULL DEFAULT '',
+                    input_hash TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'deterministic',
+                    brief_json TEXT NOT NULL,
+                    generated_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_meeting_briefs_series ON meeting_briefs(series_key);
+                CREATE INDEX IF NOT EXISTS idx_meeting_briefs_event ON meeting_briefs(event_key);
 
                 CREATE TABLE IF NOT EXISTS details (
                     ref TEXT PRIMARY KEY,
@@ -200,6 +216,22 @@ class WorkspaceDB:
             if "skip_reason" not in tr_cols:
                 conn.execute(
                     "ALTER TABLE transcripts ADD COLUMN skip_reason TEXT NOT NULL DEFAULT ''"
+                )
+            if "calendar_series_id" not in tr_cols:
+                conn.execute(
+                    "ALTER TABLE transcripts ADD COLUMN calendar_series_id TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_transcripts_calendar_series "
+                "ON transcripts(calendar_series_id)"
+            )
+
+            note_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(notes)").fetchall()
+            }
+            if "evidence_json" not in note_cols:
+                conn.execute(
+                    "ALTER TABLE notes ADD COLUMN evidence_json TEXT NOT NULL DEFAULT '[]'"
                 )
 
             raw_cols = {
@@ -248,6 +280,10 @@ class WorkspaceDB:
             if "repeat_rule" not in task_cols:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN repeat_rule TEXT NOT NULL DEFAULT ''"
+                )
+            if "evidence_json" not in task_cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN evidence_json TEXT NOT NULL DEFAULT '[]'"
                 )
 
     @staticmethod
@@ -869,6 +905,7 @@ class WorkspaceDB:
             conn.execute("DELETE FROM tasks WHERE COALESCE(scope, 'work') != 'personal'")
             conn.execute("DELETE FROM notes")
             conn.execute("DELETE FROM pages")
+            conn.execute("DELETE FROM meeting_briefs")
             remaining_ids = [r["id"] for r in conn.execute("SELECT id FROM tasks").fetchall()]
             max_seq = 0
             for tid in remaining_ids:
@@ -976,6 +1013,7 @@ class WorkspaceDB:
             "notes": row["notes"],
             "outcome": row["outcome"],
             "sources": json.loads(row["sources_json"] or "[]"),
+            "evidence": json.loads(row["evidence_json"] or "[]") if "evidence_json" in row.keys() else [],
             "kind": row["kind"],
             "source_id": row["source_id"],
             "link": row["link"],

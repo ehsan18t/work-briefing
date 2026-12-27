@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
+
+import yaml
 
 from connectors.chat import chat_space_id, load_chat_users, resolve_chat_project
 from core import about, jira_identity, localtime, meeting_progress
 from core.db import CLOSED_STATUSES, WorkspaceDB, utc_now_iso
 from core.groups import (DM_SESSION_GAP, OUTPUT_TOKENS_PER_ITEM, Chunk, Group, Item, context_before, find_refs,
                          is_unthreaded, meeting_items, next_chunk, without_keys)
+from core.meeting_links import strip_meeting_title_suffix, title_date_stamps
 from core.meeting_progress import WorkKey
 from core.prompts import BRIEFING_RULES, IGNORE_REASONS
 
@@ -23,7 +27,81 @@ PREFIX = {"chat": "c", "email": "e", "meeting": "m"}
 _CATEGORY = {"review": "pr_review", "qa": "qa"}
 _DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$")
 _MENTION_RE = re.compile(r"<(users/[\w-]+)>")
+_SPEAKER_PREFIX_RE = re.compile(r"^[\*_~`]*([A-Za-z\u00C0-\u024F\u0980-\u09FF][^:\n]{0,59}?)[\*_~`]*:\s+\S")
+_PRESENTATION_RE = re.compile(r"['’]s\s+presentation$", re.IGNORECASE)
+_NON_SPEAKER_LABELS = frozenset({"http", "https", "mailto", "note", "due", "task", "item", "quote", "owner", "requester"})
 SECTIONS = ("new_tasks", "updates", "resolved", "reopened", "fyi", "waiting_on_others")
+
+
+def _iso_str(value: Any) -> str:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _clean_why(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip()[:160]
+
+
+def _speaker_from_quote(quote: str) -> str:
+    m = _SPEAKER_PREFIX_RE.match(quote.strip())
+    if not m:
+        return ""
+    cand = _PRESENTATION_RE.sub("", m.group(1).strip()).strip()
+    if not cand or cand.lower() in _NON_SPEAKER_LABELS or "://" in cand or "/" in cand:
+        return ""
+    return cand
+
+
+def _choose_meeting_who(quote: str, fallback_person: str) -> str:
+    speaker = _speaker_from_quote(quote)
+    person = fallback_person.strip()
+    if speaker and person:
+        if person.lower() == speaker.lower() or person.lower().startswith(speaker.lower() + " "):
+            return person
+        return speaker
+    return speaker or person
+
+
+def _evidence_key(ev: dict[str, Any]) -> tuple[Any, ...]:
+    source = str(ev.get("source") or "")
+    if source.startswith("transcript:"):
+        ordinal = ev.get("ordinal")
+        if isinstance(ordinal, int) and not isinstance(ordinal, bool):
+            return ("transcript_ord", source, ordinal)
+        quote = str(ev.get("quote") or "")
+        return ("transcript_hash", source, hashlib.sha256(quote.encode("utf-8")).hexdigest()[:12])
+    return ("source", source)
+
+
+def merge_evidence(
+    existing: Iterable[dict[str, Any]], incoming: Iterable[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    index: dict[tuple[Any, ...], int] = {}
+    for raw in (*existing, *incoming):
+        if not isinstance(raw, dict):
+            continue
+        source = str(raw.get("source") or "").strip()
+        if not source:
+            continue
+        ev = dict(raw)
+        key = _evidence_key(ev)
+        if key in index:
+            prev = out[index[key]]
+            for k in ("why", "calendar_series_id", "who", "quote", "where", "when", "link"):
+                if ev.get(k) and not prev.get(k):
+                    prev[k] = ev[k]
+            continue
+        index[key] = len(out)
+        out.append(ev)
+    return out
 
 
 class PatchError(ValueError):
@@ -614,11 +692,13 @@ def check(
             unknown = [a for a in evidence if a not in aliases]
             if unknown:
                 errors.append(f"{where}: unknown aliases {unknown}.")
-            known = [a for a in evidence if a in aliases]
+            known = list(dict.fromkeys(a for a in evidence if a in aliases))
             if not known:
                 errors.append(f"{where}: evidence needs at least one alias from this batch.")
                 continue
-            entry["sources"] = [aliases[a] for a in known]
+            entry["known_aliases"] = known
+            entry["sources"] = list(dict.fromkeys(aliases[a] for a in known))
+            entry["why"] = _clean_why(entry.get("why"))
 
             problem = None
             if section in ("new_tasks", "fyi") and not str(entry.get("title") or "").strip():
@@ -782,6 +862,7 @@ def _check_dismissed(
 @dataclass
 class _MeetingChanges:
     texts: dict[str, str] = field(default_factory=dict)
+    meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     receipts: dict[str, Any] = field(default_factory=dict)
     finished: set[str] = field(default_factory=set)
     claimed: set[str] = field(default_factory=set)
@@ -797,11 +878,15 @@ def _meeting_receipts(
         if not isinstance(manifest, dict):
             raise PatchError("This meeting batch predates statement tracking. Re-export the pending work.")
         file_id = source.split(":", 1)[1]
-        row = conn.execute("SELECT status, modified_time, extracted_yaml, exported_batch_id "
-                           "FROM transcripts WHERE file_id = ?", (file_id,)).fetchone()
+        row = conn.execute(
+            "SELECT title, status, modified_time, extracted_yaml, exported_batch_id, calendar_series_id "
+            "FROM transcripts WHERE file_id = ?",
+            (file_id,),
+        ).fetchone()
         if not row or row["status"] not in ("extracted", meeting_progress.PARTIAL):
             raise PatchError("This meeting is no longer pending in the exported version. Re-export the pending work.")
-        items = meeting_items(source, row["modified_time"], row["extracted_yaml"] or "")
+        raw_yaml = row["extracted_yaml"] or ""
+        items = meeting_items(source, row["modified_time"], raw_yaml)
         revision = items[0].revision
         if manifest["version"] != revision:
             raise PatchError("This meeting's extraction has changed. Re-export the pending work.")
@@ -810,6 +895,64 @@ def _meeting_receipts(
         if done.intersection(ordinals.values()):
             raise PatchError("Another batch already handled part of this meeting slice. Re-export the pending work.")
         changes.texts.update((a, items[i].text) for a, i in ordinals.items())
+
+        try:
+            parsed = yaml.safe_load(raw_yaml)
+        except yaml.YAMLError:
+            parsed = None
+        if isinstance(parsed, dict):
+            ordinal_entries: list[tuple[str, Any]] = [("summary", parsed.get("summary") or "")]
+            for section in ("my_action_items", "waiting_on_others", "decisions", "open_questions"):
+                for raw_item in parsed.get(section) or []:
+                    ordinal_entries.append((section, raw_item))
+            raw_title = _iso_str(parsed.get("meeting_title")) or str(row["title"] or "").strip()
+            meeting_when = _iso_str(parsed.get("meeting_date")) if parsed.get("meeting_date") is not None else ""
+        else:
+            ordinal_entries = [("raw", raw_yaml)]
+            raw_title = str(row["title"] or "").strip()
+            meeting_when = ""
+        where = strip_meeting_title_suffix(raw_title) or raw_title
+        if not meeting_when:
+            stamps = title_date_stamps(row["title"])
+            meeting_when = stamps[0] if len(stamps) == 1 else str(row["modified_time"] or "")
+        series_id = str(row["calendar_series_id"] or "").strip()
+        doc_link = f"https://docs.google.com/document/d/{file_id}"
+
+        for a, i in ordinals.items():
+            section, raw_item = ordinal_entries[i] if i < len(ordinal_entries) else ("raw", items[i].text)
+            if section == "my_action_items":
+                if isinstance(raw_item, dict):
+                    quote = _iso_str(raw_item.get("quote")) or _iso_str(raw_item.get("task"))
+                    who = _choose_meeting_who(quote, _iso_str(raw_item.get("requester")))
+                else:
+                    quote = _iso_str(raw_item)
+                    who = _speaker_from_quote(quote)
+            elif section == "waiting_on_others":
+                if isinstance(raw_item, dict):
+                    quote = _iso_str(raw_item.get("quote")) or _iso_str(raw_item.get("item"))
+                    who = _choose_meeting_who(quote, _iso_str(raw_item.get("owner")))
+                else:
+                    quote = _iso_str(raw_item)
+                    who = _speaker_from_quote(quote)
+            else:
+                if isinstance(raw_item, dict):
+                    quote = _iso_str(raw_item.get("quote") or raw_item.get("text")) or items[i].text
+                    who = _choose_meeting_who(quote, _iso_str(raw_item.get("owner") or raw_item.get("requester")))
+                else:
+                    quote = _iso_str(raw_item)
+                    who = _speaker_from_quote(quote)
+            changes.meta[a] = {
+                "source": source,
+                "type": "meeting",
+                "where": where,
+                "when": meeting_when,
+                "who": who,
+                "quote": quote[:500],
+                "link": doc_link,
+                "calendar_series_id": series_id,
+                "ordinal": i,
+            }
+
         newly_done = {i for a, i in ordinals.items() if a in used}
         if newly_done:
             done.update(newly_done)
@@ -925,7 +1068,8 @@ def apply(
             twin = by_refs.setdefault((entry["kind"], "|".join(entry["refs"])), entry)
             if twin is not entry:
                 twin["sources"] = list(dict.fromkeys(twin["sources"] + entry["sources"]))
-                for key in ("waiting", "due"):
+                twin["known_aliases"] = list(dict.fromkeys(twin.get("known_aliases", []) + entry.get("known_aliases", [])))
+                for key in ("waiting", "due", "why"):
                     if entry.get(key) and not twin.get(key):
                         twin[key] = entry[key]
                         if key == "due":
@@ -960,10 +1104,84 @@ def apply(
         meetings = _meeting_receipts(conn, aliases, versions, used)
         texts = meetings.texts
         backup = db.create_backup(tag=batch_id)
+        raw_cache: dict[str, sqlite3.Row | None] = {}
+
+        def _raw_row(src: str) -> sqlite3.Row | None:
+            if src not in raw_cache:
+                raw_cache[src] = conn.execute(
+                    "SELECT source_type, container, thread_id, item_timestamp, payload_json "
+                    "FROM raw_items WHERE source_key = ?",
+                    (src,),
+                ).fetchone()
+            return raw_cache[src]
+
+        def build_evidence(entry: dict[str, Any]) -> list[dict[str, Any]]:
+            why = _clean_why(entry.get("why"))
+            fallback_who = str(entry.get("asked_by") or entry.get("who") or "").strip()
+            built: list[dict[str, Any]] = []
+            for alias in entry.get("known_aliases") or ():
+                src = aliases.get(alias)
+                if not src:
+                    continue
+                if src.startswith("transcript:"):
+                    meta = meetings.meta.get(alias)
+                    if meta is None:
+                        continue
+                    ev: dict[str, Any] = {
+                        "source": src,
+                        "type": "meeting",
+                        "where": meta["where"],
+                        "when": meta["when"],
+                        "who": meta["who"] or fallback_who,
+                        "quote": meta["quote"],
+                        "link": meta["link"],
+                    }
+                    if why:
+                        ev["why"] = why
+                    if meta.get("calendar_series_id"):
+                        ev["calendar_series_id"] = meta["calendar_series_id"]
+                    if meta.get("ordinal") is not None:
+                        ev["ordinal"] = meta["ordinal"]
+                    built.append(ev)
+                else:
+                    raw = _raw_row(src)
+                    p = json.loads(raw["payload_json"]) if raw and raw["payload_json"] else {}
+                    stype = str(raw["source_type"]) if raw else src.split(":", 1)[0]
+                    when_val = str(raw["item_timestamp"] or "") if raw else ""
+                    link_val = note_links.get(src, "")
+                    if stype == "chat" or src.startswith("chat:"):
+                        who_val = names.sender(str(p.get("sender") or ""))
+                        quote_val = re.sub(r"\s+", " ", names.text(str(p.get("text") or ""))).strip()[:300]
+                        where_val = str(raw["container"] or "") if raw else ""
+                        ev_type = "chat"
+                    elif stype == "gmail" or src.startswith("gmail:"):
+                        who_val = str(p.get("from") or "").strip()
+                        quote_val = re.sub(r"\s+", " ", str(p.get("body") or "")).strip()[:300]
+                        where_val = str(p.get("subject") or "").strip()
+                        ev_type = "gmail"
+                    else:
+                        who_val = str(p.get("sender") or p.get("from") or p.get("author") or p.get("organizer") or "").strip()
+                        quote_val = re.sub(r"\s+", " ", str(p.get("text") or p.get("body") or p.get("description") or "")).strip()[:300]
+                        where_val = str(p.get("title") or p.get("subject") or (raw["container"] if raw else "") or "").strip()
+                        ev_type = stype
+                    ev = {
+                        "source": src,
+                        "type": ev_type,
+                        "where": where_val,
+                        "when": when_val,
+                        "who": who_val,
+                        "quote": quote_val,
+                        "link": link_val,
+                    }
+                    if why:
+                        ev["why"] = why
+                    built.append(ev)
+            return merge_evidence([], built)
 
         def touch(tid: str, entry: dict[str, Any]) -> None:
             t = by_id[tid]
             t["sources"] = list(dict.fromkeys(t["sources"] + entry["sources"]))
+            t["evidence"] = merge_evidence(t.get("evidence") or [], build_evidence(entry))
             t["last_activity"] = max([t["last_activity"], *(times[s] for s in entry["sources"])])
             new_title = str(entry.get("title") or "").strip()
             if new_title and not t["source_id"] and not t.get("user_title"):
@@ -980,10 +1198,11 @@ def apply(
             if entry.get("priority") in PRIORITIES and not t.get("user_priority"):
                 t["priority"] = entry["priority"]
             conn.execute(
-                "UPDATE tasks SET title = ?, sources_json = ?, last_activity = ?, due_date = ?, due_quote = ?, "
+                "UPDATE tasks SET title = ?, sources_json = ?, evidence_json = ?, last_activity = ?, due_date = ?, due_quote = ?, "
                 "waiting_on_me = ?, impact = ?, priority = ?, facts_json = ?, updated_at = ? WHERE id = ?",
-                (t["title"], json.dumps(t["sources"]), t["last_activity"], t["due_date"], t["due_quote"],
-                 t["waiting_on_me"], t["impact"], t.get("priority") or "", json.dumps(t["facts"]), now, tid),
+                (t["title"], json.dumps(t["sources"]), json.dumps(t["evidence"], ensure_ascii=False), t["last_activity"],
+                 t["due_date"], t["due_quote"], t["waiting_on_me"], t["impact"], t.get("priority") or "",
+                 json.dumps(t["facts"]), now, tid),
             )
 
         for entry, target, link, origin in prepared:
@@ -993,16 +1212,18 @@ def apply(
                 continue
             tid = db.allocate_task_id(conn)
             stamps = [times[s] for s in entry["sources"]]
+            ev_list = build_evidence(entry)
             conn.execute(
                 "INSERT INTO tasks (id, title, project, origin, category, kind, status, priority, due_date, "
-                "due_quote, requester, waiting_on_me, impact, refs_json, link, sources_json, "
+                "due_quote, requester, waiting_on_me, impact, refs_json, link, sources_json, evidence_json, "
                 "first_seen, last_activity, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (tid, str(entry["title"]).strip(), str(entry.get("project") or "General"), origin,
                  _CATEGORY.get(entry["kind"], "action"), entry["kind"], entry.get("priority") or "", entry.get("due"),
                  entry["due_quote"], str(entry.get("asked_by") or ""), str(entry.get("waiting") or ""),
                  entry.get("impact") or "none", json.dumps(entry["refs"]), link,
-                 json.dumps(entry["sources"]), min(stamps), max(stamps), now, now),
+                 json.dumps(list(dict.fromkeys(entry["sources"]))), json.dumps(ev_list, ensure_ascii=False),
+                 min(stamps), max(stamps), now, now),
             )
             report.added.append(f"{tid} {entry['title']}")
 
@@ -1052,10 +1273,11 @@ def apply(
             ).fetchone():
                 return
             conn.execute(
-                "INSERT INTO notes (id, type, title, who, due, link, sources_json, first_seen) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO notes (id, type, title, who, due, link, sources_json, evidence_json, first_seen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (db.allocate_note_id(conn, prefix), kind, title, who, entry.get("due"), link,
-                 json.dumps(list(dict.fromkeys(entry["sources"]))), now),
+                 json.dumps(list(dict.fromkeys(entry["sources"]))),
+                 json.dumps(build_evidence(entry), ensure_ascii=False), now),
             )
             report.notes += 1
 
@@ -1067,7 +1289,7 @@ def apply(
         for entry in good["waiting_on_others"]:
             # Meeting notes list everyone's promises: mine are the ones that name me.
             if all(s.startswith("transcript:") for s in entry["sources"]) and not any(
-                names.named_in(texts[a]) for a in entry["evidence"] if a in texts
+                names.named_in(texts[a]) for a in entry.get("known_aliases") or () if a in texts
             ):
                 continue
             note("W", "waiting", str(entry["what"]).strip(), entry, str(entry["who"]),

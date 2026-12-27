@@ -20,6 +20,7 @@ from core import about, localtime, review
 from core.db import WorkspaceDB, utc_now_iso
 from core.extract import PatchError, Report, apply, build_prompt, get_batch, next_batch, parse_reply
 from core.groups import build_groups, estimate_tokens, plan_chunks
+from core.meeting_links import link_transcripts_to_series
 from core.meeting_progress import WorkKey
 from core.models import DailyCounter, DailyLimitReached, ModelSpec, load_profile
 from core.page import apply_feedback, render
@@ -195,6 +196,7 @@ def prepare(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -
         fresh = run_all_syncs(db, config)
         for line in sync_structured(db, config, fresh):
             print(f"[sync] {line}")
+    link_transcripts_to_series(db)
     materialize_all_transcript_files(
         db, config.get("storage", {}).get("transcripts_dir", "data/transcripts")
     )
@@ -711,6 +713,7 @@ def cmd_backfill(args: argparse.Namespace, config: dict[str, Any], db: Workspace
         print(f"[feedback] {line}")
     for line in sync_structured(db, config, run_all_syncs(db, config, since_dt=since_dt)):
         print(f"[sync] {line}")
+    link_transcripts_to_series(db)
     materialize_all_transcript_files(
         db, config.get("storage", {}).get("transcripts_dir", "data/transcripts")
     )

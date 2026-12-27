@@ -44,20 +44,39 @@ class CalendarMetadataTest(unittest.TestCase):
         event["attachments"][0]["fileId"] = "other"
         self.assertEqual(sync("updated")["attached_doc_ids"], ["other"])
         event["organizer"] = {"email": "new@example.test"}
-        self.assertEqual(sync("updated")["organizer"], "new@example.test")
+        org_payload = sync("updated")
+        self.assertEqual(org_payload["organizer"], "new@example.test")
+        self.assertEqual(org_payload["organizer_email"], "new@example.test")
         guest["responseStatus"] = "declined"
         original = sync("updated")
         self.assertEqual(original["attendees"], ["Me (accepted)", "Guest (declined)"])
+        self.assertEqual(original["attendee_count"], 2)
+        self.assertEqual(
+            original["attendee_records"],
+            [
+                {"name": "Me", "email": "", "status": "accepted", "self": True},
+                {"name": "Guest", "email": "", "status": "declined"},
+            ],
+        )
         del event["organizer"]
         event.update(attendeesOmitted=True, attendees=[guest])
         self.assertEqual(sync("unchanged"), original)
         event.update(attendeesOmitted=False, attendees=[me])
-        self.assertEqual(sync("updated")["attendees"], ["Me (accepted)"])
+        one = sync("updated")
+        self.assertEqual(one["attendees"], ["Me (accepted)"])
+        self.assertEqual(one["attendee_count"], 1)
+        self.assertNotIn("organizer_email", one)
         event["attendees"] = []
-        self.assertNotIn("attendees", sync("updated"))
+        empty = sync("updated")
+        self.assertNotIn("attendees", empty)
+        self.assertNotIn("attendee_records", empty)
+        self.assertNotIn("attendee_count", empty)
         del event["attendees"]
         sync("unchanged")
-        event["attendees"] = [{"displayName": str(i)} for i in range(14)]
-        self.assertEqual(sync("updated")["attendees"][-1], "... +4 more")
+        event["attendees"] = [{"displayName": str(i)} for i in range(34)]
+        big = sync("updated")
+        self.assertEqual(big["attendees"][-1], "... +24 more")
+        self.assertEqual(big["attendee_count"], 34)
+        self.assertEqual(len(big["attendee_records"]), 30)
         event["attendees"][-1]["displayName"] = "Outside summary"
         sync("unchanged")

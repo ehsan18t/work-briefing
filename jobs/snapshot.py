@@ -8,6 +8,7 @@ facts by key; other tables merge per column against the current remote row.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from contextlib import closing, contextmanager
@@ -22,12 +23,13 @@ from jobs.task_merge import merge_task
 
 ENGINE_TABLES = (
     "sync_state", "tasks", "raw_items", "transcripts", "batches",
-    "notes", "details", "pages", "patch_logs",
+    "notes", "details", "pages", "patch_logs", "meeting_briefs",
 )
+OPTIONAL_ENGINE_TABLES = frozenset({"meeting_briefs"})
 # Results before markers: if a large write must be split, tasks and notes land before the raw
 # items and transcripts marked processed for them, and cursors in sync_state move last.
 WRITE_ORDER = (
-    "tasks", "notes", "details", "batches", "patch_logs", "pages", "transcripts", "raw_items", "sync_state",
+    "tasks", "notes", "details", "batches", "patch_logs", "pages", "transcripts", "raw_items", "meeting_briefs", "sync_state",
 )
 # Tables the website/Worker also writes, and the column every website/Worker write changes.
 WEBSITE_WRITES = {"tasks": "revision", "notes": "closed_at", "raw_items": "fetched_at"}
@@ -40,6 +42,12 @@ CALENDAR_EPOCH = "SELECT value FROM sync_state WHERE key = 'calendar_epoch'"
 
 def _quoted(names: Sequence[str]) -> str:
     return ", ".join(f'"{n}"' for n in names)
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
 
 
 def download(remote: Hrana, path: str | Path, *, require_idle: bool = False) -> dict[str, int]:
@@ -55,11 +63,14 @@ def download(remote: Hrana, path: str | Path, *, require_idle: bool = False) -> 
         "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, rowid",
         ENGINE_TABLES,
     )
+    present = {row["name"] for row in ddl if row["type"] == "table"}
     counts: dict[str, int] = {}
     with closing(sqlite3.connect(path)) as local:
         for row in ddl:
             local.execute(row["sql"])
         for table in ENGINE_TABLES:
+            if table in OPTIONAL_ENGINE_TABLES and table not in present:
+                continue
             last, total = 0, 0
             while True:
                 rows = remote.execute(
@@ -183,6 +194,7 @@ def _renumber_collisions(
     remote_seq = remote.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'")
     local_seq = local.execute("SELECT value FROM sync_state WHERE key = 'next_task_seq'").fetchone()
     seq = max(_seq(remote_seq[0]["value"]) if remote_seq else 1, _seq(local_seq[0]) if local_seq else 1)
+    remapped: dict[str, str] = {}
     for old in sorted(taken):
         while True:
             new = f"T-{seq:03d}"
@@ -193,7 +205,37 @@ def _renumber_collisions(
                 break
         local.execute("UPDATE tasks SET id = ? WHERE id = ?", (new, old))
         local.execute("UPDATE details SET parent = ? WHERE parent = ?", (new, old))
+        remapped[old] = new
         result.renumbered.append((old, new))
+    if remapped and _table_exists(local, "meeting_briefs"):
+        for brief_key, raw_json in local.execute("SELECT brief_key, brief_json FROM meeting_briefs").fetchall():
+            try:
+                brief = json.loads(raw_json)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(brief, dict):
+                continue
+            changed = False
+            for section in ("open_tasks", "done_since_last"):
+                entries = brief.get(section)
+                if isinstance(entries, list):
+                    for item in entries:
+                        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in remapped:
+                            item["id"] = remapped[item["id"]]
+                            changed = True
+            bullets = brief.get("prep_bullets")
+            if isinstance(bullets, list):
+                for bullet in bullets:
+                    if isinstance(bullet, dict) and isinstance(bullet.get("refs"), list):
+                        new_refs = [remapped.get(r, r) if isinstance(r, str) else r for r in bullet["refs"]]
+                        if new_refs != bullet["refs"]:
+                            bullet["refs"] = new_refs
+                            changed = True
+            if changed:
+                local.execute(
+                    "UPDATE meeting_briefs SET brief_json = ? WHERE brief_key = ?",
+                    (json.dumps(brief, ensure_ascii=False), brief_key),
+                )
     local.execute(
         "INSERT INTO sync_state(key, value) VALUES ('next_task_seq', ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -402,6 +444,8 @@ def _write_back(
         base_ids = {r[0] for r in base.execute("SELECT id FROM tasks")}
         _renumber_collisions(remote, local, base, base_ids, result)
         for table in WRITE_ORDER:
+            if table in OPTIONAL_ENGINE_TABLES and not _table_exists(base, table):
+                continue
             # Use the downloaded schema, not columns added by the local engine.
             pk, cols = _pk(base, table)
             watch = WEBSITE_WRITES.get(table)
