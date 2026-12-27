@@ -80,20 +80,34 @@ for (const path of ["sync", "verify"] as const) {
     next.organizer = { email: "new@example.test" };
     next.start = { dateTime: "2026-12-01T08:22:30Z" };
     await f[path]();
-    assert.deepEqual(f.payload(), { ...f.initial, organizer: "new@example.test" });
+    assert.deepEqual(f.payload(), {
+      ...f.initial,
+      organizer: "new@example.test",
+      organizer_email: "new@example.test",
+    });
     next.attendees = [me, { ...guest, responseStatus: "declined" }];
     await f[path]();
     assert.deepEqual(f.payload().attendees, ["Me (accepted)", "Guest (declined)"]);
+    assert.deepEqual(f.payload().attendee_records, [
+      { name: "Me", email: "", status: "accepted", self: true },
+      { name: "Guest", email: "", status: "declined" },
+    ]);
+    assert.equal(f.payload().attendee_count, 2);
     const writes = f.writes();
     await f[path]();
     delete next.organizer;
     Object.assign(next, { attendeesOmitted: true, attendees: [guest] });
     await f[path]();
     assert.equal(f.writes(), writes);
+    assert.equal(f.payload().organizer_email, "new@example.test");
+    assert.equal(f.payload().attendee_count, 2);
     Object.assign(next, { attendeesOmitted: false, attendees: [me] });
     await f[path]();
     assert.deepEqual(f.payload().attendees, ["Me (accepted)"]);
+    assert.deepEqual(f.payload().attendee_records, [{ name: "Me", email: "", status: "accepted", self: true }]);
+    assert.equal(f.payload().attendee_count, 1);
     assert.equal(f.payload().organizer, "");
+    assert.equal(f.payload().organizer_email, undefined);
     assert.deepEqual(f.payload().attached_docs, ["Agenda"]);
     assert.equal(f.row()?.thread_id, "series");
     assert.equal(f.row()?.item_timestamp, f.initial.start);
@@ -138,10 +152,69 @@ for (const path of ["sync", "verify"] as const) {
     f.provider.event.attendees = [];
     await f[path]();
     assert.equal(f.payload().attendees, undefined);
+    assert.equal(f.payload().attendee_records, undefined);
+    assert.equal(f.payload().attendee_count, undefined);
     const writes = f.writes();
     delete f.provider.event.attendees;
     await f[path]();
     assert.equal(f.writes(), writes);
+    assert.equal(f.provider.sends, 0);
+  });
+
+  test(`${path}: description and structured attendee metadata patch cleanly without null write loops`, async (t) => {
+    const f = fixture(t);
+    f.provider.event.description = "Agenda: verify ENS-123 and org/repo#42";
+    await f[path]();
+    assert.equal(f.payload().description, "Agenda: verify ENS-123 and org/repo#42");
+    assert.deepEqual(f.payload().attached_docs, ["Agenda"]);
+    assert.equal(f.row()?.thread_id, "series");
+    const writesAfterDesc = f.writes();
+    await f[path]();
+    assert.equal(f.writes(), writesAfterDesc);
+
+    // Clearing description removes the key via json_patch null and does not loop on subsequent syncs.
+    f.provider.event.description = "   ";
+    await f[path]();
+    assert.equal(f.payload().description, undefined);
+    const writesAfterClear = f.writes();
+    delete f.provider.event.description;
+    await f[path]();
+    assert.equal(f.writes(), writesAfterClear);
+
+    // Structured attendee_records cap at 30 non-resource entries while attendee_count keeps the exact total.
+    const roster = [
+      { self: true, displayName: "Me", email: "ME@Example.Test", responseStatus: "accepted" },
+      { resource: true, displayName: "Conf Room A", email: "room@example.test", responseStatus: "accepted" },
+      ...Array.from({ length: 34 }, (_, i) => ({
+        displayName: `Guest ${i + 1}`,
+        email: `Guest${i + 1}@Example.Test`,
+        responseStatus: "needsAction",
+      })),
+    ];
+    f.provider.event.organizer = { displayName: "Host", email: "HOST@Example.Test" };
+    f.provider.event.attendees = roster;
+    await f[path]();
+    assert.equal(f.payload().organizer_email, "host@example.test");
+    assert.equal(f.payload().attendee_count, 35);
+    assert.equal(f.payload().attendee_records?.length, 30);
+    assert.deepEqual(f.payload().attendee_records?.[0], {
+      name: "Me",
+      email: "me@example.test",
+      status: "accepted",
+      self: true,
+    });
+    const writesAfterRoster = f.writes();
+    await f[path]();
+    assert.equal(f.writes(), writesAfterRoster);
+
+    // Omitting attendees preserves organizer_email, attendee_records, and attendee_count with zero writes.
+    delete f.provider.event.organizer;
+    Object.assign(f.provider.event, { attendeesOmitted: true, attendees: [guest] });
+    await f[path]();
+    assert.equal(f.writes(), writesAfterRoster);
+    assert.equal(f.payload().organizer_email, "host@example.test");
+    assert.equal(f.payload().attendee_count, 35);
+    assert.equal(f.payload().attendee_records?.length, 30);
     assert.equal(f.provider.sends, 0);
   });
 
@@ -167,4 +240,57 @@ test("metadata-only verification still sends the scheduled reminder once", async
     f.claims().map((row) => row.dedup_key),
     [`meeting:${key}:${Date.parse(f.initial.start)}:10`],
   );
+});
+
+test("buildCalendarPayload omits attendee_count on attendeesOmitted without prior count and metadataUpdate ignores key order", async (t) => {
+  const omittedFresh = buildCalendarPayload(
+    {
+      id: "big-meeting",
+      summary: "All Hands",
+      start: { dateTime: "2026-12-01T09:00:00Z" },
+      end: { dateTime: "2026-12-01T10:00:00Z" },
+      attendeesOmitted: true,
+      attendees: [me, { email: "Alice@Example.Test", responseStatus: "accepted" }],
+    },
+    "",
+    null,
+  );
+  assert.equal(omittedFresh.attendee_count, undefined);
+  assert.deepEqual(omittedFresh.attendee_records, [
+    { name: "Me", email: "", status: "accepted", self: true },
+    { name: "Alice@Example.Test", email: "alice@example.test", status: "accepted" },
+  ]);
+
+  // Stored JSON with sorted keys (e.g., written by Python) and null optional fields must not trigger a write loop.
+  const f = fixture(t);
+  const pySortedPayload = {
+    ...f.initial,
+    description: null,
+    organizer_email: null,
+    attendee_records: [
+      { email: "", name: "Me", self: true, status: "accepted" },
+      { email: "", name: "Guest", status: "tentative" },
+    ],
+  };
+  const { db, sql, settings } = workspace();
+  t.after(() => sql.close());
+  sql.exec("UPDATE google_connection SET generation = 7, status = 'connected'");
+  sql
+    .prepare(
+      `INSERT INTO raw_items(source_key,source_type,container,thread_id,item_timestamp,modified_token,payload_json,fetched_at)
+       VALUES(?,'calendar','primary','series',?,'original',?,?)`,
+    )
+    .run(key, f.initial.start, JSON.stringify(pySortedPayload), f.initial.start);
+  Object.assign(settings.calendar, { enabled: true, calendar_ids: ["primary"] });
+  const writesBefore = sql.prepare("SELECT total_changes() AS n").get()?.n;
+  await syncCalendarLive(
+    { TELEGRAM_BOT_TOKEN: "fixture" } as Env,
+    db,
+    { email: "fixture@example.test" } as User,
+    settings,
+    "chat",
+    { access: { token: "fixture", generation: 7 } },
+    now,
+  );
+  assert.equal(sql.prepare("SELECT total_changes() AS n").get()?.n, writesBefore);
 });

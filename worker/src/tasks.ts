@@ -23,6 +23,8 @@ import {
   type TaskView,
   type UpcomingMeeting,
 } from "../../shared/types.ts";
+import { stripMeetingTitleSuffix } from "./agenda_notes.ts";
+import { parseMeetingYaml, tokenize } from "./context.ts";
 import { type Db, DbError, num, type Row, type Stmt, str } from "./db.ts";
 import { CURRENT_CALENDAR } from "./google.ts";
 import { HttpError } from "./http.ts";
@@ -624,6 +626,191 @@ function sourceLink(key: string, row: Row | undefined, payload: Record<string, u
   return "";
 }
 
+const MATCH_STOP = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "have",
+  "will",
+  "please",
+  "about",
+  "into",
+  "your",
+  "our",
+  "can",
+  "you",
+  "need",
+  "should",
+  "would",
+  "could",
+  "to",
+  "in",
+  "on",
+  "at",
+  "by",
+  "of",
+  "or",
+  "is",
+  "be",
+  "as",
+  "an",
+]);
+
+function meaningfulTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const tok of tokenize(text)) {
+    if (tok.length >= 2 && !MATCH_STOP.has(tok)) out.add(tok);
+  }
+  return out;
+}
+
+function speakerFromQuote(quote: string): string {
+  const m = /^([^:\r\n]{1,60}):\s+\S/.exec(quote.trim());
+  return m?.[1]?.trim() ?? "";
+}
+
+function normMatchText(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function overlapCount(a: Set<string>, b: Set<string>): number {
+  let n = 0;
+  for (const tok of a) if (b.has(tok)) n++;
+  return n;
+}
+
+function matchMeetingActionItem(
+  taskRow: Row,
+  items: readonly { task: string; requester: string; due: string; quote: string }[],
+): { task: string; requester: string; due: string; quote: string } | null {
+  if (!items.length) return null;
+  const taskTitle = str(taskRow.title).trim();
+  const taskRequester = str(taskRow.requester).trim();
+  const taskDueQuote = str(taskRow.due_quote).trim();
+  const normTitle = normMatchText(taskTitle);
+  const normDue = normMatchText(taskDueQuote);
+  const titleTokens = meaningfulTokens(taskTitle);
+  const reqTokens = meaningfulTokens(taskRequester);
+  const dueTokens = meaningfulTokens(taskDueQuote);
+
+  const eligible: { item: (typeof items)[number]; score: number }[] = [];
+  for (const item of items) {
+    const normItemTask = normMatchText(item.task);
+    const normQuote = normMatchText(item.quote);
+
+    let dueScore = 0;
+    if (
+      normQuote &&
+      (dueTokens.size >= 2 || normDue.length >= 12) &&
+      (normQuote.includes(normDue) || normDue.includes(normQuote))
+    ) {
+      dueScore = 10;
+    } else if (dueTokens.size >= 2 && normQuote) {
+      const quoteTokens = meaningfulTokens(item.quote);
+      const dueHits = overlapCount(dueTokens, quoteTokens);
+      if (dueHits >= 2 && dueHits / dueTokens.size >= 0.5) dueScore = 4 + dueHits;
+    }
+
+    const itemTaskTokens = meaningfulTokens(item.task);
+    const itemAllTokens = meaningfulTokens(`${item.task} ${item.quote}`);
+    const taskHits = overlapCount(titleTokens, itemTaskTokens);
+    const allHits = overlapCount(titleTokens, itemAllTokens);
+    const exactTitle = Boolean(normTitle && normItemTask && normTitle === normItemTask);
+    const minTitleLen = Math.min(titleTokens.size, itemTaskTokens.size);
+    const titleRatio = minTitleLen > 0 ? taskHits / minTitleLen : 0;
+    const quoteRatio = titleTokens.size > 0 ? allHits / titleTokens.size : 0;
+
+    const clearTitleMatch =
+      exactTitle || taskHits >= 2 || (allHits >= 2 && quoteRatio >= 0.4) || (titleTokens.size === 1 && taskHits === 1);
+
+    if (!dueScore && !clearTitleMatch) continue;
+
+    const itemWhoTokens = meaningfulTokens(`${item.requester} ${speakerFromQuote(item.quote)}`);
+    const reqBonus = reqTokens.size > 0 && overlapCount(reqTokens, itemWhoTokens) > 0 ? 1.5 : 0;
+    const shortDueBonus = !dueScore && normDue.length >= 4 && normQuote.includes(normDue) ? 1 : 0;
+    const titleScore = (exactTitle ? 10 : 0) + taskHits * 2 + (allHits - taskHits) + titleRatio * 2;
+    eligible.push({ item, score: dueScore + titleScore + reqBonus + shortDueBonus });
+  }
+
+  if (!eligible.length) return null;
+  eligible.sort((a, b) => b.score - a.score);
+  const best = eligible[0];
+  if (!best) return null;
+  if (eligible[1] && eligible[1].score === best.score) return null;
+  return best.item;
+}
+
+function parseStoredEvidence(raw: unknown): Evidence[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: Evidence[] = [];
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const source = typeof rec.source === "string" ? rec.source.trim() : "";
+    if (!source) continue;
+    const fallbackType = source.startsWith("transcript:") ? "meeting" : (source.split(":")[0] ?? "");
+    const type = typeof rec.type === "string" && rec.type.trim() ? rec.type.trim() : fallbackType;
+    const when = typeof rec.when === "string" ? rec.when.trim() : "";
+    const title =
+      typeof rec.where === "string" ? rec.where.trim() : typeof rec.title === "string" ? rec.title.trim() : "";
+    const who = typeof rec.who === "string" ? rec.who.trim() : "";
+    const rawQuote = typeof rec.quote === "string" ? rec.quote : typeof rec.excerpt === "string" ? rec.excerpt : "";
+    const excerpt = rawQuote.replace(/\s+/g, " ").trim();
+    const why = typeof rec.why === "string" ? rec.why.replace(/\s+/g, " ").trim() : "";
+    const link = typeof rec.link === "string" && rec.link.trim() ? rec.link.trim() : sourceLink(source, undefined, {});
+    const calendarSeriesId = typeof rec.calendar_series_id === "string" ? rec.calendar_series_id.trim() : "";
+    out.push({
+      source,
+      type,
+      when,
+      title,
+      who,
+      excerpt,
+      link,
+      ...(why ? { why } : {}),
+      ...(calendarSeriesId ? { calendar_series_id: calendarSeriesId } : {}),
+    });
+  }
+  return out;
+}
+
+function transcriptEvidence(key: string, taskRow: Row, tRow: Row | undefined): Evidence {
+  const fileId = key.slice(11);
+  const link = sourceLink(key, undefined, {});
+  const taskRequester = str(taskRow.requester).trim();
+  if (!tRow) {
+    return { source: key, type: "meeting", when: "", title: "", who: taskRequester, excerpt: "", link };
+  }
+  const rawTitle = str(tRow.title);
+  const modifiedTime = str(tRow.modified_time);
+  const parsed = parseMeetingYaml(fileId, rawTitle, modifiedTime, str(tRow.extracted_yaml));
+  const title = stripMeetingTitleSuffix(parsed.title) || parsed.title || stripMeetingTitleSuffix(rawTitle) || rawTitle;
+  const when = parsed.date || modifiedTime;
+  const matched = matchMeetingActionItem(taskRow, parsed.my_action_items);
+  const who = matched ? matched.requester || speakerFromQuote(matched.quote) || taskRequester : taskRequester;
+  const rawExcerpt = matched ? matched.quote || matched.task || parsed.summary : parsed.summary;
+  return {
+    source: key,
+    type: "meeting",
+    when,
+    title,
+    who,
+    excerpt: rawExcerpt.replace(/\s+/g, " ").trim().slice(0, 300),
+    link: parsed.link || link,
+  };
+}
+
 export async function detail(ws: Db, settings: Settings, id: string) {
   const [rows, history] = await ws.many([
     { sql: "SELECT * FROM tasks WHERE id = ?", args: [id] },
@@ -636,37 +823,91 @@ export async function detail(ws: Db, settings: Settings, id: string) {
   if (!row) throw new HttpError(404, "not_found", `Task ${id} was not found.`);
   let sources: string[] = [];
   try {
-    sources = (JSON.parse(str(row.sources_json) || "[]") as unknown[]).map(String).slice(0, 12);
+    sources = [...new Set((JSON.parse(str(row.sources_json) || "[]") as unknown[]).map(String).filter(Boolean))].slice(
+      0,
+      12,
+    );
   } catch {
     sources = [];
   }
-  const evidence: Evidence[] = [];
-  if (sources.length) {
-    const raw = await ws.all(
-      `SELECT source_key, source_type, container, thread_id, item_timestamp, payload_json FROM raw_items WHERE source_key IN (${sources.map(() => "?").join(", ")})`,
-      sources,
-    );
-    const byKey = new Map(raw.map((r) => [str(r.source_key), r]));
-    for (const key of sources) {
-      const r = byKey.get(key);
-      let p: Record<string, unknown> = {};
-      try {
-        p = r ? (JSON.parse(str(r.payload_json)) as Record<string, unknown>) : {};
-      } catch {
-        p = {};
-      }
-      const text = String(p.text ?? p.body ?? p.description ?? "");
-      evidence.push({
-        source: key,
-        type: r ? str(r.source_type) : (key.split(":")[0] ?? ""),
-        when: r ? str(r.item_timestamp) : "",
-        title: String(p.title ?? p.subject ?? p.summary ?? str(r?.container) ?? ""),
-        who: String(p.sender ?? p.from ?? p.author ?? p.organizer ?? ""),
-        excerpt: text.replace(/\s+/g, " ").slice(0, 300),
-        link: sourceLink(key, r, p),
-      });
-    }
+
+  const storedBySource = new Map<string, Evidence[]>();
+  for (const item of parseStoredEvidence(row.evidence_json)) {
+    const list = storedBySource.get(item.source);
+    if (list) list.push(item);
+    else storedBySource.set(item.source, [item]);
   }
+
+  const uncovered = sources.filter((key) => !storedBySource.has(key));
+  const uncoveredRawKeys = uncovered.filter((key) => !key.startsWith("transcript:"));
+  const uncoveredTranscriptIds = [
+    ...new Set(
+      uncovered
+        .filter((key) => key.startsWith("transcript:"))
+        .map((key) => key.slice(11))
+        .filter(Boolean),
+    ),
+  ];
+
+  const fallbackStmts: Stmt[] = [];
+  const rawStmtIdx = uncoveredRawKeys.length ? fallbackStmts.length : -1;
+  if (uncoveredRawKeys.length) {
+    fallbackStmts.push({
+      sql: `SELECT source_key, source_type, container, thread_id, item_timestamp, payload_json FROM raw_items WHERE source_key IN (${uncoveredRawKeys.map(() => "?").join(", ")})`,
+      args: uncoveredRawKeys,
+    });
+  }
+  const transcriptStmtIdx = uncoveredTranscriptIds.length ? fallbackStmts.length : -1;
+  if (uncoveredTranscriptIds.length) {
+    fallbackStmts.push({
+      sql: `SELECT file_id, title, modified_time, extracted_yaml FROM transcripts WHERE file_id IN (${uncoveredTranscriptIds.map(() => "?").join(", ")})`,
+      args: uncoveredTranscriptIds,
+    });
+  }
+
+  const fallbackResults = fallbackStmts.length ? await ws.many(fallbackStmts) : [];
+  const rawByKey = new Map(
+    (rawStmtIdx >= 0 ? (fallbackResults[rawStmtIdx] ?? []) : []).map((r) => [str(r.source_key), r]),
+  );
+  const transcriptById = new Map(
+    (transcriptStmtIdx >= 0 ? (fallbackResults[transcriptStmtIdx] ?? []) : []).map((r) => [str(r.file_id), r]),
+  );
+
+  const evidence: Evidence[] = [];
+  const emittedStored = new Set<string>();
+  for (const key of sources) {
+    const stored = storedBySource.get(key);
+    if (stored) {
+      evidence.push(...stored);
+      emittedStored.add(key);
+      continue;
+    }
+    if (key.startsWith("transcript:")) {
+      evidence.push(transcriptEvidence(key, row, transcriptById.get(key.slice(11))));
+      continue;
+    }
+    const r = rawByKey.get(key);
+    let p: Record<string, unknown> = {};
+    try {
+      p = r ? (JSON.parse(str(r.payload_json)) as Record<string, unknown>) : {};
+    } catch {
+      p = {};
+    }
+    const text = String(p.text ?? p.body ?? p.description ?? "");
+    evidence.push({
+      source: key,
+      type: r ? str(r.source_type) : (key.split(":")[0] ?? ""),
+      when: r ? str(r.item_timestamp) : "",
+      title: String(p.title ?? p.subject ?? p.summary ?? str(r?.container) ?? ""),
+      who: String(p.sender ?? p.from ?? p.author ?? p.organizer ?? ""),
+      excerpt: text.replace(/\s+/g, " ").slice(0, 300),
+      link: sourceLink(key, r, p),
+    });
+  }
+  for (const [source, items] of storedBySource) {
+    if (!emittedStored.has(source)) evidence.push(...items);
+  }
+
   const tz = settings.user.timezone;
   const active = ACTIVE.includes(str(row.status));
   return {

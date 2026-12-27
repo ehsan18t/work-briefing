@@ -80,14 +80,18 @@ function sourceTitleDay(title: string): string {
   return stamps?.length === 1 ? occurrenceDay((stamps[0] ?? "").replaceAll("/", "-")) : "";
 }
 
-/** Lightweight parser for the predictable extracted_yaml stored on transcripts. */
+export type ParsedMeetingMemory = Omit<MeetingMemory, "waiting_on_others"> & {
+  waiting_on_others: { owner: string; item: string; due: string; quote?: string }[];
+};
+
+/** Lightweight parser for the predictable extracted_yaml (or compact JSON) stored on transcripts. */
 export function parseMeetingYaml(
   fileId: string,
   fallbackTitle: string,
   _modifiedTime: string,
   yaml: string,
-): MeetingMemory {
-  const out: MeetingMemory = {
+): ParsedMeetingMemory {
+  const out: ParsedMeetingMemory = {
     file_id: fileId,
     title: fallbackTitle,
     date: sourceTitleDay(fallbackTitle),
@@ -98,7 +102,62 @@ export function parseMeetingYaml(
     open_questions: [],
     link: `https://docs.google.com/document/d/${fileId}`,
   };
-  if (!yaml.trim()) return out;
+  const trimmed = yaml.trim();
+  if (!trimmed) return out;
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (typeof obj.meeting_title === "string" && obj.meeting_title.trim()) out.title = obj.meeting_title.trim();
+        if (typeof obj.meeting_date === "string") {
+          const day = obj.meeting_date.trim();
+          if (day && !/^(?:null|~)$/i.test(day)) out.date = occurrenceDay(day);
+        }
+        if (typeof obj.summary === "string") out.summary = obj.summary.trim();
+        if (Array.isArray(obj.decisions)) {
+          for (const d of obj.decisions) {
+            if (typeof d === "string" && d.trim()) out.decisions.push(d.trim());
+          }
+        }
+        if (Array.isArray(obj.open_questions)) {
+          for (const q of obj.open_questions) {
+            if (typeof q === "string" && q.trim()) out.open_questions.push(q.trim());
+          }
+        }
+        if (Array.isArray(obj.my_action_items)) {
+          for (const entry of obj.my_action_items) {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+            const rec = entry as Record<string, unknown>;
+            const task = typeof rec.task === "string" ? rec.task.trim() : "";
+            if (!task) continue;
+            const requester = typeof rec.requester === "string" ? rec.requester.trim() : "";
+            const rawDue = typeof rec.due === "string" ? rec.due.trim() : "";
+            const due = rawDue && !/^(?:null|~)$/i.test(rawDue) ? rawDue : "";
+            const quote = typeof rec.quote === "string" ? rec.quote.trim() : "";
+            out.my_action_items.push({ task, requester, due, quote });
+          }
+        }
+        if (Array.isArray(obj.waiting_on_others)) {
+          for (const entry of obj.waiting_on_others) {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+            const rec = entry as Record<string, unknown>;
+            const owner = typeof rec.owner === "string" ? rec.owner.trim() : "";
+            const item = typeof rec.item === "string" ? rec.item.trim() : "";
+            if (!item && !owner) continue;
+            const rawDue = typeof rec.due === "string" ? rec.due.trim() : "";
+            const due = rawDue && !/^(?:null|~)$/i.test(rawDue) ? rawDue : "";
+            const quote = typeof rec.quote === "string" ? rec.quote.trim() : "";
+            out.waiting_on_others.push(quote ? { owner, item, due, quote } : { owner, item, due });
+          }
+        }
+        return out;
+      }
+    } catch {
+      // Not valid JSON; fall through to the line-based YAML parser.
+    }
+  }
 
   const lines = yaml
     .replace(/^```(?:ya?ml)?\s*\n?/i, "")
@@ -106,7 +165,7 @@ export function parseMeetingYaml(
     .split(/\r?\n/);
   let section = "";
   let curAction: { task: string; requester: string; due: string; quote: string } | null = null;
-  let curWait: { owner: string; item: string; due: string } | null = null;
+  let curWait: { owner: string; item: string; due: string; quote?: string } | null = null;
 
   const flush = () => {
     if (curAction?.task) out.my_action_items.push(curAction);
@@ -168,7 +227,7 @@ export function parseMeetingYaml(
           const v = stripQuotes(kv[2] ?? "");
           if (k === "task") curAction.task = v;
           else if (k === "requester") curAction.requester = v;
-          else if (k === "due" && v !== "null") curAction.due = v;
+          else if (k === "due" && v && !/^(?:null|~)$/i.test(v)) curAction.due = v;
           else if (k === "quote") curAction.quote = v;
         }
         continue;
@@ -179,7 +238,7 @@ export function parseMeetingYaml(
         const v = stripQuotes(sub[2] ?? "");
         if (k === "task") curAction.task = v;
         else if (k === "requester") curAction.requester = v;
-        else if (k === "due" && v !== "null") curAction.due = v;
+        else if (k === "due" && v && !/^(?:null|~)$/i.test(v)) curAction.due = v;
         else if (k === "quote") curAction.quote = v;
       }
       continue;
@@ -195,7 +254,8 @@ export function parseMeetingYaml(
           const v = stripQuotes(kv[2] ?? "");
           if (k === "owner") curWait.owner = v;
           else if (k === "item") curWait.item = v;
-          else if (k === "due" && v !== "null") curWait.due = v;
+          else if (k === "due" && v && !/^(?:null|~)$/i.test(v)) curWait.due = v;
+          else if (k === "quote" && v) curWait.quote = v;
         }
         continue;
       }
@@ -205,7 +265,8 @@ export function parseMeetingYaml(
         const v = stripQuotes(sub[2] ?? "");
         if (k === "owner") curWait.owner = v;
         else if (k === "item") curWait.item = v;
-        else if (k === "due" && v !== "null") curWait.due = v;
+        else if (k === "due" && v && !/^(?:null|~)$/i.test(v)) curWait.due = v;
+        else if (k === "quote" && v) curWait.quote = v;
       }
     }
   }

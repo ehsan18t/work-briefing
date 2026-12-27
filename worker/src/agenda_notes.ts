@@ -14,6 +14,13 @@ export function baseSeriesId(threadId: string): string {
   return threadId.trim().replace(/_R\d{8}T\d{6}Z?$/i, "");
 }
 
+/** Canonical scoped calendar series identity shared identically with Python (`core/meeting_links.py`). */
+export function canonicalSeriesKey(threadId: string, container: string): string {
+  const base = baseSeriesId(threadId);
+  if (!base) return "";
+  return base.startsWith("calendar@") ? base : `${container.trim() || "primary"}|${base}`;
+}
+
 /** Remove Google Meet's trailing date/timestamp and "Notes by Gemini" suffix from a transcript title. */
 export function stripMeetingTitleSuffix(title: string): string {
   return title

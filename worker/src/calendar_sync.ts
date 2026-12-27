@@ -75,6 +75,13 @@ function normStamp(iso: string): string {
   return Number.isNaN(ms) ? iso : String(ms);
 }
 
+export type CalendarAttendeeRecord = {
+  name: string;
+  email: string;
+  status: string;
+  self?: boolean;
+};
+
 export type CalendarPayload = {
   title: string;
   status: string;
@@ -82,6 +89,7 @@ export type CalendarPayload = {
   end: string;
   my_rsvp: string;
   organizer: string;
+  organizer_email?: string;
   link: string;
   meet_link: string;
   event_type: string;
@@ -89,6 +97,8 @@ export type CalendarPayload = {
   location?: string;
   description?: string;
   attendees?: string[];
+  attendee_records?: CalendarAttendeeRecord[];
+  attendee_count?: number;
   attached_docs?: unknown[];
   attached_doc_ids?: string[];
   change_hint?: string;
@@ -114,21 +124,45 @@ function eventTime(obj: unknown): string {
   return String(rec.dateTime ?? rec.date ?? "");
 }
 
-function summarizeAttendees(raw: unknown, userEmail: string): { myRsvp: string; list: string[] } {
-  if (!Array.isArray(raw)) return { myRsvp: "organizer_or_unknown", list: [] };
-  const emailLow = userEmail.toLowerCase();
+function summarizeAttendees(
+  raw: unknown,
+  userEmail: string,
+): { myRsvp: string; list: string[]; records: CalendarAttendeeRecord[]; count: number } {
+  if (!Array.isArray(raw)) return { myRsvp: "organizer_or_unknown", list: [], records: [], count: 0 };
+  const emailLow = userEmail.trim().toLowerCase();
   let myRsvp = "organizer_or_unknown";
   const list: string[] = [];
+  const records: CalendarAttendeeRecord[] = [];
+  let count = 0;
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const a = item as Record<string, unknown>;
-    const email = String(a.email ?? "");
-    const name = String(a.displayName || email);
+    const emailRaw = String(a.email ?? "").trim();
+    const email = emailRaw.toLowerCase();
+    const displayName = String(a.displayName ?? "").trim();
+    const name = displayName || emailRaw;
     const resp = String(a.responseStatus || "needsAction");
-    if (a.self === true || (emailLow && email.toLowerCase() === emailLow)) myRsvp = resp;
-    if (!a.resource) list.push(`${name} (${resp})`);
+    const isSelf = a.self === true || (Boolean(emailLow) && Boolean(email) && email === emailLow);
+    if (isSelf) myRsvp = resp;
+    if (!a.resource) {
+      list.push(`${name} (${resp})`);
+      count++;
+      if (records.length < 30) {
+        records.push({
+          name,
+          email,
+          status: resp,
+          ...(isSelf ? { self: true } : {}),
+        });
+      }
+    }
   }
-  return { myRsvp, list: list.length > 12 ? [...list.slice(0, 10), `... +${list.length - 10} more`] : list };
+  return {
+    myRsvp,
+    list: list.length > 12 ? [...list.slice(0, 10), `... +${list.length - 10} more`] : list,
+    records,
+    count,
+  };
 }
 
 export function buildCalendarPayload(
@@ -161,6 +195,15 @@ export function buildCalendarPayload(
   const guests = summarizeAttendees(event.attendees, userEmail);
   // A partial roster can still contain an authoritative response from the current user.
   const attendees = event.attendeesOmitted && prev?.attendees?.length ? prev.attendees : guests.list;
+  const attendeeRecords =
+    event.attendeesOmitted && prev?.attendee_records?.length ? prev.attendee_records : guests.records;
+  const attendeeCount = event.attendeesOmitted
+    ? typeof prev?.attendee_count === "number" && prev.attendee_count > 0
+      ? prev.attendee_count
+      : undefined
+    : guests.count > 0
+      ? guests.count
+      : undefined;
   const myRsvp =
     event.attendeesOmitted && guests.myRsvp === "organizer_or_unknown" && prev?.my_rsvp ? prev.my_rsvp : guests.myRsvp;
   let meetLink = String(event.hangoutLink || "");
@@ -174,6 +217,12 @@ export function buildCalendarPayload(
     }
   }
   const org = (event.organizer ?? {}) as Record<string, unknown>;
+  const rawOrgEmail = String(org.email || "")
+    .trim()
+    .toLowerCase();
+  const orgOmittedOrSame = !org.displayName || String(org.displayName) === prev?.organizer;
+  const organizerEmail =
+    rawOrgEmail || (event.attendeesOmitted && orgOmittedOrSame && prev?.organizer_email ? prev.organizer_email : "");
   const location = String(event.location || "").trim();
   const rawDesc = String(event.description || "").trim();
   const description = rawDesc.length > 1200 ? `${rawDesc.slice(0, 1200).trimEnd()} [... truncated]` : rawDesc;
@@ -201,9 +250,12 @@ export function buildCalendarPayload(
     event_type: String(event.eventType || "default"),
     has_call: Boolean(meetLink || conf),
   };
+  if (organizerEmail) payload.organizer_email = organizerEmail;
   if (location) payload.location = location;
   if (description) payload.description = description;
   if (attendees.length) payload.attendees = attendees;
+  if (attendeeRecords.length) payload.attendee_records = attendeeRecords;
+  if (attendeeCount !== undefined) payload.attendee_count = attendeeCount;
   if (prev?.attached_docs?.length) payload.attached_docs = prev.attached_docs;
   if (Array.isArray(event.attachments)) {
     const ids = new Set<string>();
@@ -328,6 +380,24 @@ function upsertCalendarStmt(
   };
 }
 
+function sameAttendeeRecords(
+  a: readonly CalendarAttendeeRecord[] | undefined,
+  b: readonly CalendarAttendeeRecord[] | undefined,
+): boolean {
+  const listA = Array.isArray(a) ? a : [];
+  const listB = Array.isArray(b) ? b : [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    const x = listA[i];
+    const y = listB[i];
+    if (!x || !y) return false;
+    if (x.name !== y.name || x.email !== y.email || x.status !== y.status || Boolean(x.self) !== Boolean(y.self)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Metadata changes must not rewrite series, dedup time or the hosted attachment display list.
 function metadataUpdate(
   key: string,
@@ -336,12 +406,23 @@ function metadataUpdate(
   nowIso: string,
 ): Stmt | null {
   const docsChanged = JSON.stringify(prev.attached_doc_ids ?? []) !== JSON.stringify(next.attached_doc_ids ?? []);
+  const descChanged = (prev.description ?? "") !== (next.description ?? "");
   const peopleChanged =
     (prev.organizer ?? "") !== next.organizer ||
-    JSON.stringify(prev.attendees ?? []) !== JSON.stringify(next.attendees ?? []);
-  if (!peopleChanged && !docsChanged) return null;
+    (prev.organizer_email ?? "") !== (next.organizer_email ?? "") ||
+    JSON.stringify(prev.attendees ?? []) !== JSON.stringify(next.attendees ?? []) ||
+    !sameAttendeeRecords(prev.attendee_records, next.attendee_records) ||
+    (prev.attendee_count ?? null) !== (next.attendee_count ?? null);
+  if (!peopleChanged && !descChanged && !docsChanged) return null;
   const patch = {
-    ...(peopleChanged && { organizer: next.organizer, attendees: next.attendees ?? null }),
+    ...(peopleChanged && {
+      organizer: next.organizer,
+      organizer_email: next.organizer_email ?? null,
+      attendees: next.attendees ?? null,
+      attendee_records: next.attendee_records ?? null,
+      attendee_count: next.attendee_count ?? null,
+    }),
+    ...(descChanged && { description: next.description ?? null }),
     ...(docsChanged && { attached_doc_ids: next.attached_doc_ids ?? null }),
   };
   // A stale observation cannot reattach notes removed by another sync.
