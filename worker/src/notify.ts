@@ -11,10 +11,10 @@ import {
   type TokenCache,
   verifyCalendarEventLive,
 } from "./calendar_sync.ts";
-import { getMeetingAlertContext } from "./context.ts";
 import { type Db, type Row, type Stmt, str } from "./db.ts";
 import { CURRENT_CALENDAR } from "./google.ts";
 import { HttpError } from "./http.ts";
+import { getMeetingBriefForAlert } from "./meeting_context.ts";
 import { processMoneyCronAlerts } from "./money_telegram.ts";
 import { dueDay, parseIso } from "./ranking.ts";
 import {
@@ -278,6 +278,7 @@ async function processMeetingReminders(
   existingDedupKeys: Set<string>,
   nowMs: number,
   budget?: SubrequestBudget,
+  hasMeetingBriefs?: boolean,
 ): Promise<void> {
   const cfg = settings.notifications;
   if (!cfg.meeting_reminders || !cfg.meeting_minutes_before.length || !eventRows.length) return;
@@ -351,36 +352,65 @@ async function processMeetingReminders(
       if (!verified.live) lines.unshift("<b>Cached calendar time, not verified</b>");
 
       if (isFirst && cfg.meeting_context_on_first && budgetLeft(budget) >= 4) {
-        const cleanQuery = liveTitle
-          .replace(/[^\p{L}\p{N}\s-]/gu, " ")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (cleanQuery.length >= 2) {
-          try {
-            spendBudget(budget, 1);
-            const ctx = await getMeetingAlertContext(ws, cleanQuery, settings);
+        try {
+          spendBudget(budget, 1);
+          const ctx = await getMeetingBriefForAlert(
+            ws,
+            {
+              source_key: sourceKey,
+              container: str(row.container),
+              thread_id: str(row.thread_id),
+              payload: { ...p, ...verified.payload, title: liveTitle },
+            },
+            settings,
+            hasMeetingBriefs === undefined ? undefined : { hasMeetingBriefs },
+          );
+          if (ctx.prep_bullets.length) {
+            lines.push("\n<b>Prep points</b>");
+            for (const bullet of ctx.prep_bullets.slice(0, 3)) {
+              const taskRefs = bullet.refs.filter((r) => /^T-\d+$/i.test(r));
+              const missingRefs = taskRefs.filter((r) => !bullet.text.includes(r));
+              const inlineText = escHtml(bullet.text).replace(/\b(T-\d+)\b/g, "<code>$1</code>");
+              const suffix = missingRefs.length
+                ? ` ${missingRefs.map((r) => `<code>${escHtml(r)}</code>`).join(" ")}`
+                : "";
+              lines.push(`• ${inlineText}${suffix}`);
+            }
+          } else {
             if (ctx.open_tasks.length) {
-              lines.push("\n<b>Open tasks &amp; commitments</b>");
-              for (const t of ctx.open_tasks.slice(0, 4)) {
-                lines.push(`• ${escHtml(t.title)} <code>${t.id}</code>`);
+              lines.push("\n<b>You owe this meeting</b>");
+              for (const t of ctx.open_tasks.slice(0, 3)) {
+                const why = t.reason ? ` — <i>${escHtml(t.reason)}</i>` : "";
+                lines.push(`• ${escHtml(t.title)} <code>${escHtml(t.id)}</code>${why}`);
               }
             }
             if (ctx.waiting_on_others.length) {
               lines.push("\n<b>Waiting on others</b>");
-              for (const w of ctx.waiting_on_others.slice(0, 3)) {
-                lines.push(`• ${escHtml(w.title)}${w.who ? ` (${escHtml(w.who)})` : ""}`);
+              for (const w of ctx.waiting_on_others.slice(0, 2)) {
+                const who = w.who ? ` (${escHtml(w.who)})` : "";
+                lines.push(`• ${escHtml(w.title)}${who}`);
               }
             }
             const latestMeeting = ctx.latest_meeting;
-            if (latestMeeting?.decisions.length) {
-              lines.push(`\n<b>Last decision (${escHtml(latestMeeting.date)})</b>`);
-              for (const dec of latestMeeting.decisions.slice(0, 2)) {
-                lines.push(`• ${escHtml(dec)}`);
+            if (latestMeeting) {
+              const sessionItems: string[] = [];
+              for (const q of latestMeeting.open_questions) {
+                if (sessionItems.length < 2) sessionItems.push(`? ${q}`);
+              }
+              for (const d of latestMeeting.decisions) {
+                if (sessionItems.length < 2) sessionItems.push(d);
+              }
+              if (sessionItems.length) {
+                const label = latestMeeting.date ? ` (${escHtml(latestMeeting.date)})` : "";
+                lines.push(`\n<b>Last session${label}</b>`);
+                for (const item of sessionItems) {
+                  lines.push(`• ${escHtml(item)}`);
+                }
               }
             }
-          } catch {
-            // Send the meeting alert even if context lookup fails.
           }
+        } catch {
+          // Send the meeting alert even if context lookup fails.
         }
       }
 
@@ -548,7 +578,7 @@ export async function tickNotificationsForUser(
       args: [RECURRING_CURSOR, nowIso],
     },
     {
-      sql: `SELECT source_key, container, item_timestamp, payload_json, generation FROM raw_items
+      sql: `SELECT source_key, container, thread_id, item_timestamp, payload_json, generation FROM raw_items
             JOIN google_connection ON google_connection.id = 1 AND google_connection.status = 'connected'
             WHERE source_type = 'calendar' AND ${CURRENT_CALENDAR} AND item_timestamp >= ? AND item_timestamp <= ?
             ORDER BY item_timestamp ASC LIMIT 40`,
@@ -557,6 +587,9 @@ export async function tickNotificationsForUser(
     {
       sql: "SELECT dedup_key FROM notification_log WHERE sent_at >= ?",
       args: [recentLogSince],
+    },
+    {
+      sql: "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'meeting_briefs'",
     },
   ];
   if (pruneLog) {
@@ -567,8 +600,10 @@ export async function tickNotificationsForUser(
   }
 
   spendBudget(budget, 1);
-  const [dueRows = [], sentRecurringRows = [], eventRows = [], logRows = []] = await ws.many(stmts);
+  const [dueRows = [], sentRecurringRows = [], eventRows = [], logRows = [], briefTableRows = []] =
+    await ws.many(stmts);
   const existingDedupKeys = new Set(logRows.map((r) => str(r.dedup_key)));
+  const hasMeetingBriefs = briefTableRows.length > 0;
 
   // 1. Custom timed reminders ALWAYS fire (even during quiet hours).
   await processDueReminders(
@@ -596,6 +631,7 @@ export async function tickNotificationsForUser(
     existingDedupKeys,
     nowMs,
     budget,
+    hasMeetingBriefs,
   );
 
   // 3. Digests & nudges respect quiet hours and weekday settings (weekday checked on dedupDay for midnight wrap).

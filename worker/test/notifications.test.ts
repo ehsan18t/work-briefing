@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { type CalendarPayload, diffCalendarEvent } from "../src/calendar_sync.ts";
 import { type Db, DbError, type Row, type Stmt } from "../src/db.ts";
 import { body, cookies, HttpError } from "../src/http.ts";
+import { getMeetingBriefForAlert } from "../src/meeting_context.ts";
 import { migrations } from "../src/migrations.gen.ts";
-import { inQuietHours, isWeekdayDay, matchScheduledTime } from "../src/notify.ts";
+import { inQuietHours, isWeekdayDay, matchScheduledTime, tickNotificationsForUser } from "../src/notify.ts";
 import { addPersonalNote, editPersonalNote, listPersonalNotes } from "../src/personal_notes.ts";
 import { dueDay } from "../src/ranking.ts";
 import {
@@ -356,4 +357,224 @@ test("Round 4 hardening: safeTruncateHtml single-line entities, midnight-wrap we
   assert.equal(created.id, "T-050");
   const seqRow = sql.prepare("SELECT value FROM sync_state WHERE key = 'next_task_seq'").get() as { value: string };
   assert.equal(seqRow.value, "51");
+});
+
+test("getMeetingBriefForAlert uses 1 ws.many() subrequest on cache hit & miss, enforces work/non-RSVP guard, and renders AI vs deterministic Telegram alerts within budget", async (t) => {
+  const { db, sql } = workspace();
+  t.after(() => sql.close());
+
+  const settings = validate({
+    user: { name: "Ehsan Khan", email: "ehsan@example.test", timezone: "UTC" },
+    calendar: { enabled: false },
+    notifications: {
+      enabled: true,
+      meeting_reminders: true,
+      meeting_minutes_before: [10],
+      meeting_context_on_first: true,
+    },
+  });
+  settings.notifications.quiet_start = "";
+  settings.notifications.quiet_end = "";
+
+  sql.exec("UPDATE google_connection SET generation = 3, status = 'connected'");
+  const startIso = "2026-12-15T10:10:00Z";
+  const nowMs = Date.parse("2026-12-15T10:00:00Z");
+
+  const payload = {
+    title: "Project Mohona Standup",
+    status: "confirmed",
+    start: startIso,
+    end: "2026-12-15T10:40:00Z",
+    my_rsvp: "accepted",
+    organizer: "Ishmamur Rahman",
+    organizer_email: "ishmamur@example.test",
+    attendee_records: [
+      { name: "Ehsan Khan", email: "ehsan@example.test", status: "accepted", self: true },
+      { name: "Ishmamur Rahman", email: "ishmamur@example.test", status: "accepted" },
+    ],
+    attendee_count: 2,
+    link: "https://calendar.google.com/event?eid=1",
+    meet_link: "https://meet.google.com/abc-defg-hij",
+  };
+  sql
+    .prepare(
+      `INSERT INTO raw_items(source_key, source_type, container, thread_id, item_timestamp, modified_token, payload_json, fetched_at)
+       VALUES ('calendar:primary:moh-1', 'calendar', 'primary', 'mohseries_R20261207T100000', ?, 'tok', ?, 'now')`,
+    )
+    .run(startIso, JSON.stringify(payload));
+
+  sql
+    .prepare(
+      `INSERT INTO transcripts(file_id, title, modified_time, raw_markdown, extracted_yaml, status, updated_at, calendar_series_id)
+       VALUES ('doc-m1', 'Project Mohona Standup – 2026/12/11 – Notes by Gemini', '2026-12-11T12:00:00Z', '', ?, 'bundled', 'now', 'primary|mohseries')`,
+    )
+    .run(
+      "meeting_date: '2026-12-11'\nsummary: Reviewed WIF.\nopen_questions:\n- Can we verify WIF on UAT?\ndecisions:\n- Split DevOps ticket.",
+    );
+
+  sql
+    .prepare(
+      `INSERT INTO tasks(id, title, project, scope, kind, source_id, status, requester, sources_json, created_at, updated_at, last_activity)
+       VALUES ('T-101', 'Verify WIF on UAT', 'MOH', 'work', 'task', NULL, 'open', 'Ishmamur Rahman', '["transcript:doc-m1"]', '2026-12-11T00:00:00Z', '2026-12-11T12:00:00Z', '2026-12-11T12:00:00Z'),
+              ('T-102', 'Personal gym payment', 'General', 'personal', 'task', NULL, 'open', 'Ishmamur Rahman', '[]', '2026-12-11T00:00:00Z', '2026-12-11T12:00:00Z', '2026-12-11T12:00:00Z'),
+              ('T-103', 'RSVP Mohona Standup', 'General', 'work', 'rsvp', 'rsvp:mohseries', 'open', 'Ishmamur Rahman', '[]', '2026-12-11T00:00:00Z', '2026-12-11T12:00:00Z', '2026-12-11T12:00:00Z')`,
+    )
+    .run();
+
+  sql
+    .prepare(
+      `INSERT INTO notes(id, type, title, who, due, link, sources_json, first_seen)
+       VALUES ('W-001', 'waiting', 'Push Mohona PR 104', 'Ishmamur Rahman', NULL, '', '["transcript:doc-m1"]', '2026-12-11T12:00:00Z')`,
+    )
+    .run();
+
+  // 1. Direct cache-miss call uses strictly 1 ws.many() call and excludes personal & RSVP tasks.
+  let manyCalls = 0;
+  const origMany = db.many.bind(db);
+  db.many = async (stmts) => {
+    manyCalls++;
+    return origMany(stmts);
+  };
+
+  const missBrief = await getMeetingBriefForAlert(
+    db,
+    { source_key: "calendar:primary:moh-1", container: "primary", thread_id: "mohseries_R20261207T100000", payload },
+    settings,
+  );
+  assert.equal(manyCalls, 1);
+  assert.equal(missBrief.mode, "live");
+  assert.deepEqual(
+    missBrief.open_tasks.map((x) => x.id),
+    ["T-101"],
+  );
+  assert.deepEqual(
+    missBrief.waiting_on_others.map((w) => w.id),
+    ["W-001"],
+  );
+  assert.equal(missBrief.latest_meeting?.file_id, "doc-m1");
+
+  // 2. Deterministic/live Telegram alert formatting via tickNotificationsForUser.
+  const sentTexts: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sentTexts.push(JSON.parse(String(init.body)).text);
+    return Response.json({ ok: true });
+  });
+  const env = { TELEGRAM_BOT_TOKEN: "fixture" } as Env;
+  const user = { id: "u1", email: "ehsan@example.test" } as Parameters<typeof tickNotificationsForUser>[2];
+
+  // With tight budget (limit 5 -> initial read(1) + live-verify check(1) => budgetLeft=3 < 4),
+  // alert still sends without spending a context lookup.
+  const tightBudget = { used: 0, limit: 5 };
+  manyCalls = 0;
+  await tickNotificationsForUser(env, db, user, "chat", settings, {}, nowMs, false, tightBudget);
+  assert.equal(manyCalls, 1);
+  assert.equal(sentTexts.length, 1);
+  assert.ok(!sentTexts[0]?.includes("You owe this meeting"));
+  assert.ok(tightBudget.used <= tightBudget.limit);
+
+  // Clear dedup and run with ample budget -> deterministic fallback format renders commitments, waiting, and last session.
+  sql.exec("DELETE FROM notification_log");
+  sentTexts.length = 0;
+  const ampleBudget = { used: 0, limit: 10 };
+  manyCalls = 0;
+  await tickNotificationsForUser(env, db, user, "chat", settings, {}, nowMs, false, ampleBudget);
+  assert.equal(manyCalls, 2); // 1 initial tick read + 1 getMeetingBriefForAlert
+  assert.equal(sentTexts.length, 1);
+  const detHtml = sentTexts[0] ?? "";
+  assert.ok(detHtml.includes("<b>You owe this meeting</b>"));
+  assert.ok(detHtml.includes("Verify WIF on UAT <code>T-101</code>"));
+  assert.ok(!detHtml.includes("T-102"));
+  assert.ok(!detHtml.includes("T-103"));
+  assert.ok(detHtml.includes("<b>Waiting on others</b>"));
+  assert.ok(detHtml.includes("Push Mohona PR 104"));
+  assert.ok(detHtml.includes("<b>Last session (2026-12-11)</b>"));
+  assert.ok(detHtml.includes("Can we verify WIF on UAT?"));
+
+  // 3. Cached AI brief hit uses 1 ws.many() call and renders compact Prep points with inline <code>T-xxx</code>.
+  sql
+    .prepare(
+      `INSERT INTO meeting_briefs(brief_key, series_key, event_key, input_hash, mode, brief_json, generated_at, updated_at)
+       VALUES ('primary|mohseries', 'primary|mohseries', 'calendar:primary:moh-old', 'h1', 'ai', ?, '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
+    )
+    .run(
+      JSON.stringify({
+        version: 1,
+        project: "MOH",
+        prev_occurrence_at: "2026-12-11T10:00:00Z",
+        series_docs: [],
+        series_meeting_ids: ["doc-m1"],
+        related_meeting_ids: [],
+        prep_bullets: [
+          { text: "Confirm UAT WIF verification status", refs: ["T-101"] },
+          { text: "Personal task bullet must be dropped", refs: ["T-102"] },
+          { text: "Check open UAT question from last session", refs: ["last_meeting"] },
+        ],
+        open_tasks: [
+          { id: "T-101", edge: "series", reason: "Asked by Ishmamur" },
+          { id: "T-102", edge: "attendee", reason: "Personal leak" },
+        ],
+        waiting_on_others: [{ id: "W-001", edge: "series", reason: "PR 104" }],
+        done_since_last: [],
+        notes: [],
+      }),
+    );
+
+  sql.exec("DELETE FROM notification_log");
+  sentTexts.length = 0;
+  manyCalls = 0;
+  const aiBudget = { used: 0, limit: 10 };
+  await tickNotificationsForUser(env, db, user, "chat", settings, {}, nowMs, false, aiBudget);
+  assert.equal(manyCalls, 2); // 1 initial tick read + 1 single-subrequest brief read
+  assert.equal(sentTexts.length, 1);
+  const aiHtml = sentTexts[0] ?? "";
+  assert.ok(aiHtml.includes("<b>Prep points</b>"));
+  assert.ok(aiHtml.includes("Confirm UAT WIF verification status <code>T-101</code>"));
+  assert.ok(aiHtml.includes("Check open UAT question from last session"));
+  assert.ok(!aiHtml.includes("T-102"));
+  assert.ok(!aiHtml.includes("You owe this meeting"));
+
+  // 4. Pre-0019 workspace (no meeting_briefs / calendar_series_id) runs cleanly in 1 ws.many() call inside tickNotificationsForUser.
+  const preSql = new DatabaseSync(":memory:");
+  t.after(() => preSql.close());
+  for (const m of migrations.workspace) {
+    if (m.version > 18) continue;
+    for (const s of m.statements) preSql.exec(s);
+  }
+  preSql.exec("UPDATE google_connection SET generation = 3, status = 'connected'");
+  preSql
+    .prepare(
+      `INSERT INTO raw_items(source_key, source_type, container, thread_id, item_timestamp, modified_token, payload_json, fetched_at)
+       VALUES ('calendar:primary:moh-1', 'calendar', 'primary', 'mohseries', ?, 'tok', ?, 'now')`,
+    )
+    .run(startIso, JSON.stringify(payload));
+  preSql
+    .prepare(
+      `INSERT INTO tasks(id, title, project, scope, kind, source_id, status, requester, sources_json, created_at, updated_at, last_activity)
+       VALUES ('T-201', 'Pre-0019 commitment', 'MOH', 'work', 'task', NULL, 'open', 'Ishmamur Rahman', '[]', '2026-12-11T00:00:00Z', '2026-12-11T12:00:00Z', '2026-12-11T12:00:00Z')`,
+    )
+    .run();
+  let preManyCalls = 0;
+  const runPre = (q: string, args: readonly unknown[] = []): Row[] => {
+    const stmt = preSql.prepare(q);
+    if (stmt.columns().length) return stmt.all(...(args as (string | number | null)[])) as Row[];
+    stmt.run(...(args as (string | number | null)[]));
+    return [];
+  };
+  const preDb = {
+    all: async (q: string, args?: readonly unknown[]) => runPre(q, args),
+    one: async (q: string, args?: readonly unknown[]) => runPre(q, args)[0],
+    run: async (q: string, args?: readonly unknown[]) => {
+      runPre(q, args);
+    },
+    many: async (stmts: readonly Stmt[]) => {
+      preManyCalls++;
+      return stmts.map((s) => runPre(s.sql, s.args));
+    },
+  } as unknown as Db;
+
+  sentTexts.length = 0;
+  await tickNotificationsForUser(env, preDb, user, "chat", settings, {}, nowMs, false, { used: 0, limit: 10 });
+  assert.equal(preManyCalls, 2); // 1 initial tick read + 1 pre-0019 fallback alert read (zero retries!)
+  assert.equal(sentTexts.length, 1);
+  assert.ok(sentTexts[0]?.includes("Pre-0019 commitment <code>T-201</code>"));
 });

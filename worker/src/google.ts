@@ -161,6 +161,9 @@ export async function saveConnection(
 ) {
   const expected = observed ?? (await connection(ws));
   const sealed = await seal(env.APP_KEY, `google:${user.id}`, refresh);
+  const hasMeetingBriefs = Boolean(
+    await ws.one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meeting_briefs'"),
+  );
   const change = await publication.beginChange(ws, user);
   await ws.tx(
     [
@@ -182,6 +185,16 @@ export async function saveConnection(
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
         args: [email],
       },
+      // Clear cached pre-meeting briefs on any account change regardless of the switching flag.
+      ...(hasMeetingBriefs
+        ? [
+            {
+              sql: `DELETE FROM meeting_briefs
+                    WHERE EXISTS (SELECT 1 FROM google_connection WHERE id = 1 AND email <> '' AND email <> ?)`,
+              args: [email],
+            },
+          ]
+        : []),
       {
         sql: "UPDATE google_connection SET refresh_token_enc = ?, scopes = ?, email = ?, generation = generation + 1, connected_at = ?, status = 'connected' WHERE id = 1",
         args: [sealed, scopes, email, now()],
