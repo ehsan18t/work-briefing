@@ -238,7 +238,9 @@ export type Evidence = {
   title: string;
   who: string;
   excerpt: string;
+  why?: string;
   link: string;
+  calendar_series_id?: string;
 };
 
 export type TaskDetail = {
