@@ -299,6 +299,83 @@ class Snapshot(unittest.TestCase):
         snapshot.write_back(self.remote, self.base, self.local)
         self.assertEqual(self.remote_task("T-001")["notes"], "mine")
 
+    def test_meeting_briefs_round_trip_and_collision_renumbering(self):
+        # Seed an existing brief remotely so download() copies it, then update + insert locally with colliding task IDs.
+        initial_brief = {
+            "version": 1,
+            "project": "MOH",
+            "prev_occurrence_at": "",
+            "series_docs": [],
+            "series_meeting_ids": [],
+            "related_meeting_ids": [],
+            "prep_bullets": [],
+            "open_tasks": [{"id": "T-001", "edge": "series", "reason": "Existing"}],
+            "waiting_on_others": [],
+            "done_since_last": [],
+            "notes": [],
+        }
+        self.remote.execute(
+            "INSERT INTO meeting_briefs(brief_key, series_key, event_key, input_hash, mode, brief_json, generated_at, updated_at) "
+            "VALUES ('primary|existing', 'primary|existing', 'calendar:primary:e0', 'h0', 'deterministic', ?, 't0', 't0')",
+            (json.dumps(initial_brief),),
+        )
+        counts = snapshot.download(self.remote, self.local)
+        self.assertEqual(counts["meeting_briefs"], 1)
+        snapshot.copy(self.local, self.base)
+
+        # Website adds a personal task taking T-003 while runner creates work tasks T-003 & T-004 and cites them in a brief.
+        add_task(self.remote, "T-003", "Website personal task", scope="personal")
+        self.remote.execute("UPDATE sync_state SET value = '4' WHERE key = 'next_task_seq'")
+
+        self.local_exec(
+            "INSERT INTO tasks (id, title, status, created_at, updated_at) VALUES ('T-003', 'Runner open ask', 'open', 'x', 'x')"
+        )
+        self.local_exec(
+            "INSERT INTO tasks (id, title, status, created_at, updated_at) VALUES ('T-004', 'Runner completed', 'completed', 'x', 'x')"
+        )
+        self.local_exec("UPDATE sync_state SET value = '5' WHERE key = 'next_task_seq'")
+        new_brief = {
+            "version": 1,
+            "project": "MOH",
+            "prev_occurrence_at": "2026-12-11T05:00:00Z",
+            "series_docs": [],
+            "series_meeting_ids": [],
+            "related_meeting_ids": [],
+            "prep_bullets": [
+                {"text": "Confirm open ask with team", "refs": ["T-003", "last_meeting"]},
+                {"text": "Mention completed task", "refs": ["T-004"]},
+            ],
+            "open_tasks": [{"id": "T-003", "edge": "series", "reason": "From last standup"}],
+            "waiting_on_others": [{"id": "W-001", "edge": "attendee", "reason": "Waiting on Adib"}],
+            "done_since_last": [{"id": "T-004", "reason": "Completed since Dec 11"}],
+            "notes": [],
+        }
+        self.local_exec(
+            "INSERT INTO meeting_briefs(brief_key, series_key, event_key, input_hash, mode, brief_json, generated_at, updated_at) "
+            "VALUES ('primary|new', 'primary|new', 'calendar:primary:e1', 'h1', 'ai', ?, 't1', 't1')",
+            (json.dumps(new_brief),),
+        )
+        self.local_exec("DELETE FROM meeting_briefs WHERE brief_key = 'primary|existing'")
+
+        result = snapshot.write_back(self.remote, self.base, self.local)
+        self.assertEqual(result.renumbered, [("T-003", "T-005")])
+        self.assertEqual(result.written.get("meeting_briefs"), 1)
+        self.assertEqual(result.deleted.get("meeting_briefs"), 1)
+
+        rows = {
+            r["brief_key"]: json.loads(r["brief_json"])
+            for r in self.remote.execute("SELECT brief_key, brief_json FROM meeting_briefs")
+        }
+        self.assertEqual(set(rows.keys()), {"primary|new"})
+        remapped = rows["primary|new"]
+        self.assertEqual([t["id"] for t in remapped["open_tasks"]], ["T-005"])
+        self.assertEqual([d["id"] for d in remapped["done_since_last"]], ["T-004"])
+        self.assertEqual(remapped["prep_bullets"][0]["refs"], ["T-005", "last_meeting"])
+        self.assertEqual(remapped["prep_bullets"][1]["refs"], ["T-004"])
+        # Website's personal task at T-003 stays untouched and is NOT referenced by the brief.
+        self.assertEqual(self.remote_task("T-003")["scope"], "personal")
+        self.assertEqual(self.remote_task("T-005")["title"], "Runner open ask")
+
     def edit_during_write(self, sql: str, args: Any = ()) -> Any:
         """Runs a website edit just after the job has read the remote rows, once."""
         real = snapshot._fetch_remote

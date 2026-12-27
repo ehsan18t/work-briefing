@@ -20,6 +20,7 @@ from core import about, localtime, review
 from core.db import WorkspaceDB, utc_now_iso
 from core.extract import PatchError, Report, apply, build_prompt, get_batch, next_batch, parse_reply
 from core.groups import build_groups, estimate_tokens, plan_chunks
+from core.meeting_briefs import build_meeting_briefs
 from core.meeting_links import link_transcripts_to_series
 from core.meeting_progress import WorkKey
 from core.models import DailyCounter, DailyLimitReached, ModelSpec, load_profile
@@ -401,6 +402,7 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
     else:
         fresh = prepare(args, config, db)
 
+    brief_client: Any = None
     try:
         pending = [] if args.skip_transcripts else db.get_pending_transcripts(**window(args))
         if args.max_transcripts is not None:
@@ -442,16 +444,20 @@ def cmd_auto(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) 
             print(f"[sync] {line}")
         if sent_any:
             review_open(config, db, client)
+        brief_client = client
     except DailyLimitReached as exc:
+        brief_client = None
         print(f"[auto] Stopped: {exc}")
     finally:
         # Whatever was applied, and any source failure, must reach the page.
         if not args.dry_run:
+            build_meeting_briefs(db, config, ai_client=brief_client)
             print(f"[page] {render(db, config)}")
 
 
 def cmd_page(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB) -> None:
     prepare(args, config, db)
+    build_meeting_briefs(db, config, ai_client=None)
     print(f"[page] {render(db, config)}")
 
 
@@ -570,6 +576,7 @@ def cmd_daily(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB)
                 "[Enter] apply | [c] copy again | [q] finish > "
             )
             if choice == "q":
+                build_meeting_briefs(db, config, ai_client=None)
                 print(f"[page] {render(db, config)}")
                 return
             if choice == "c":
@@ -580,6 +587,7 @@ def cmd_daily(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB)
                 break
             except PatchError as exc:
                 print(f"\n[daily] Not applied:\n{exc}\n")
+    build_meeting_briefs(db, config, ai_client=None)
     print(f"[page] {render(db, config)}")
 
 
@@ -628,6 +636,7 @@ def cmd_apply(args: argparse.Namespace, config: dict[str, Any], db: WorkspaceDB)
         print(f"[apply] Not applied:\n{exc}")
         sys.exit(1)
     if not args.dry_run:
+        build_meeting_briefs(db, config, ai_client=None)
         print(f"[page] {render(db, config)}")
 
 

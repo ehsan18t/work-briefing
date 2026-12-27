@@ -658,6 +658,7 @@ class Job:
         import app
         from core import localtime
         from core.db import WorkspaceDB
+        from core.meeting_briefs import build_meeting_briefs
         from core.meeting_links import link_transcripts_to_series
         from core.structured import sync_structured
         from jobs.snapshot import copy, download
@@ -704,41 +705,48 @@ class Job:
         self.checkpoint("sync")
         self.save_discovered(config)
 
+        brief_ai_client: Any = None
         if self.sources_only:
             # Source checkpoint and discovery are complete. Do not enter extraction, token
             # counting or evidence review, even when credentials and backlogs are present.
             self.sources["ai"] = {"state": "off", "detail": "Sync only: AI was not requested."}
-            return "partial" if any(s["state"] not in ("ok", "off") for s in self.sources.values()) else "succeeded"
-        api_url, job_key = env("BRIEFING_API_URL"), env("BRIEFING_JOB_KEY")
-        if not (api_url and job_key):
-            self.sources["ai"] = {
-                "state": "not_configured",
-                "detail": "Add BRIEFING_API_URL and BRIEFING_JOB_KEY to the runner repository's secrets, and assign AI presets in Settings.",
-            }
-            self.ai_done = False
         else:
-            from jobs.broker import BrokerError, fetch_ai_routes
-
-            try:
-                resolved = fetch_ai_routes(api_url, job_key, context=ai_context)
-            except BrokerError as exc:
-                self.sources["ai"] = {"state": "failed", "detail": str(exc)[:200]}
-                self.log.event(run=self.run_id, stage="ai", state="failed", category="ai_broker", detail=str(exc))
+            api_url, job_key = env("BRIEFING_API_URL"), env("BRIEFING_JOB_KEY")
+            if not (api_url and job_key):
+                self.sources["ai"] = {
+                    "state": "not_configured",
+                    "detail": "Add BRIEFING_API_URL and BRIEFING_JOB_KEY to the runner repository's secrets, and assign AI presets in Settings.",
+                }
                 self.ai_done = False
             else:
-                stages = resolved.get("stages") if isinstance(resolved, dict) else None
-                has_routes = isinstance(stages, dict) and any(
-                    isinstance(v, dict) and bool(v.get("routes")) for v in stages.values()
-                )
-                if not has_routes:
-                    self.sources["ai"] = {
-                        "state": "not_configured",
-                        "detail": "Assign AI presets in Settings → AI connections and presets.",
-                    }
+                from jobs.broker import BrokerError, fetch_ai_routes
+
+                try:
+                    resolved = fetch_ai_routes(api_url, job_key, context=ai_context)
+                except BrokerError as exc:
+                    self.sources["ai"] = {"state": "failed", "detail": str(exc)[:200]}
+                    self.log.event(run=self.run_id, stage="ai", state="failed", category="ai_broker", detail=str(exc))
                     self.ai_done = False
                 else:
-                    self.stage("ai")
-                    self.extract(wdb, config, fresh, ai_routes=stages, ai_context=ai_context)
+                    stages = resolved.get("stages") if isinstance(resolved, dict) else None
+                    has_routes = isinstance(stages, dict) and any(
+                        isinstance(v, dict) and bool(v.get("routes")) for v in stages.values()
+                    )
+                    if not has_routes:
+                        self.sources["ai"] = {
+                            "state": "not_configured",
+                            "detail": "Assign AI presets in Settings → AI connections and presets.",
+                        }
+                        self.ai_done = False
+                    else:
+                        self.stage("ai")
+                        brief_ai_client = self.extract(wdb, config, fresh, ai_routes=stages, ai_context=ai_context)
+        self.stage("briefs")
+        with self.log.engine():
+            build_meeting_briefs(wdb, config, ai_client=brief_ai_client)
+        self.checkpoint("briefs")
+        if self.sources_only:
+            return "partial" if any(s["state"] not in ("ok", "off") for s in self.sources.values()) else "succeeded"
         if wdb.get_sync_value(REVIEW_PENDING) == "1" and "ai" in self.sources:
             self.sources["ai"]["detail"] += " Evidence review pending."
         failed = [n for n, s in self.sources.items() if s["state"] not in ("ok", "off")]
@@ -763,7 +771,7 @@ class Job:
         *,
         ai_routes: dict[str, Any] | None = None,
         ai_context: str = "interactive",
-    ) -> None:
+    ) -> Any:
         """Processes pending transcripts, briefing chunks, and evidence review strictly via assigned AI presets."""
         import app
         from core.extract import PatchError, next_batch
@@ -962,6 +970,10 @@ class Job:
             self.sources["ai"] = {"state": state, "detail": "; ".join(problems) + ". They wait for the next run."}
         else:
             self.sources["ai"] = {"state": "ok", "detail": f"{chunks_done} chunk(s)"}
+        for candidate in (review_client, extract_client):
+            if candidate is not None and candidate.has_quota():
+                return candidate
+        return None
 
 
 def check_version(db: Hrana) -> int:
