@@ -2,6 +2,7 @@
 import dayjs from "dayjs";
 
 const TZ_OFFSET = /(?:[zZ]|[+-]\d{2}:?\d{2})$/;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Converts a date or ISO timestamp to a YYYY-MM-DD calendar day in `tz` (matching Worker `dueDay`). */
 export function localDayKey(value: string | null | undefined, tz?: string): string {
@@ -32,9 +33,11 @@ export function day(value: string | null | undefined, tz?: string): string {
 
 export function when(value: string | null | undefined, tz?: string): string {
   if (!value) return "";
+  const trimmed = value.trim();
+  if (DATE_ONLY.test(trimmed)) return day(trimmed, tz);
   if (tz) {
     try {
-      const d = new Date(value);
+      const d = new Date(trimmed);
       if (!Number.isNaN(d.getTime())) {
         const parts = new Intl.DateTimeFormat("en-GB", {
           timeZone: tz,
@@ -52,7 +55,7 @@ export function when(value: string | null | undefined, tz?: string): string {
       // fall through
     }
   }
-  return dayjs(value).format("D MMM, HH:mm");
+  return dayjs(trimmed).format("D MMM, HH:mm");
 }
 
 export function meetingTime(start: string, end: string, tz: string, allDay: boolean): string {
@@ -95,6 +98,22 @@ export const ORIGIN_LABEL: Record<string, string> = {
   email: "Email",
   calendar: "Calendar",
 };
+
+export const EVIDENCE_TYPE_LABEL: Record<string, string> = {
+  ...ORIGIN_LABEL,
+  chat: "Chat",
+  gmail: "Email",
+  transcript: "Meeting",
+  drive: "Meeting notes",
+  jira: "Jira",
+  github: "GitHub",
+};
+
+export function evidenceOriginLabel(type: string): string {
+  const key = type.trim().toLowerCase();
+  if (!key) return "";
+  return EVIDENCE_TYPE_LABEL[key] ?? type.replaceAll("_", " ");
+}
 
 export function newOpId(): string {
   return crypto.randomUUID();

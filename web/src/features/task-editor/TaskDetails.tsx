@@ -18,6 +18,7 @@ import { day, PRIORITY_META, REPEAT_LABEL, when } from "../../format";
 import { useTaskDetails } from "./hooks/useTaskDetails";
 import { TaskActivity } from "./TaskActivity";
 import styles from "./TaskEditor.module.css";
+import { TaskSourceCard } from "./TaskSourceCard";
 
 export function TaskDetails({
   detail,
@@ -38,6 +39,8 @@ export function TaskDetails({
     task,
     onClose,
   );
+  const primaryEvidence = detail.evidence[0];
+  const showTopLink = Boolean(task.link && task.link !== primaryEvidence?.link);
   const fields = [
     { Icon: IconCalendarEvent, label: "Planned for", value: day(task.planned_date, timezone) || "Unscheduled" },
     { Icon: IconCalendarDue, label: "Deadline", value: day(task.due_date, timezone) || "None set" },
@@ -66,7 +69,7 @@ export function TaskDetails({
                 {task.reason}
               </Text>
             )}
-            {task.link && (
+            {showTopLink && (
               <Anchor
                 href={task.link}
                 target="_blank"
@@ -78,6 +81,7 @@ export function TaskDetails({
               </Anchor>
             )}
           </div>
+          {primaryEvidence && <TaskSourceCard evidence={primaryEvidence} timezone={timezone} />}
           <dl className="tw:m-0 tw:grid tw:grid-cols-2 tw:gap-4 tw:border-y tw:border-rule tw:py-5 tw:*:min-w-0">
             {fields.map(({ Icon, label, value }) => (
               <div key={label}>
